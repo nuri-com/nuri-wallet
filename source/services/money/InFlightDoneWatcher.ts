@@ -8,9 +8,10 @@
 // on the next pass.
 import { getBaseTransactionOutcome } from "../base/BaseTokenTransferService";
 import { PendingBitcoinSendsStore } from "../bitcoin/PendingBitcoinSendsStore";
-import { PendingPurchasesStore } from "../app/PendingPurchasesStore";
 import { SwapKitV2OrderStore } from "../swapkit/SwapKitV2OrderStore";
 import { SWAPKIT_V2_TERMINAL_STATUSES } from "../swapkit/SwapKitV2Service";
+import { isSwapLoopActive } from "../swapkit/SwapKitLoopRegistry";
+import { refreshSwapKitV2OrderStatus } from "../swapkit/SwapKitV2PendingTracker";
 import { wirexService } from "../wirex/WirexService";
 import { EventBus } from "../events/AppEventBusService";
 import { createForegroundPoller, type ForegroundPoller } from "../app/ForegroundPoller";
@@ -73,7 +74,15 @@ export async function judgeInFlight(
       }
       const order = SwapKitV2OrderStore.get(rule.orderId);
       if (!order) return unknown(young(record) ? null : true);
-      const status = String(order.status || "").toUpperCase();
+      let status = String(order.status || "").toUpperCase();
+      // The stored status only moves while a loop follows the order. Nobody
+      // following it: the server is asked, so an order it expired or finished
+      // never stays "running" here.
+      if (!SWAPKIT_V2_TERMINAL_STATUSES.has(status) && !isSwapLoopActive(rule.orderId)) {
+        const live = await serverStatusOf(rule.orderId);
+        if (live === "UNKNOWN_ORDER") return unknown(true);
+        if (live) status = live;
+      }
       if (!SWAPKIT_V2_TERMINAL_STATUSES.has(status)) return unknown(false);
       return { done: true, outcome: status === "COMPLETED" ? "completed" : "failed" };
     }
@@ -90,12 +99,6 @@ export async function judgeInFlight(
       const id = rule.txid.trim().toLowerCase();
       if (sends.some((send) => String(send.txid).trim().toLowerCase() === id))
         return unknown(false);
-      return unknown(young(record) ? null : true);
-    }
-    case "purchase": {
-      // The purchase store removes a purchase when its sats arrive.
-      await PendingPurchasesStore.hydrate();
-      if (PendingPurchasesStore.list().some((p) => p.id === rule.id)) return unknown(false);
       return unknown(young(record) ? null : true);
     }
     case "cardWithdraw": {
@@ -123,6 +126,17 @@ export async function judgeInFlight(
       return { done: true, outcome: state };
     }
   }
+}
+
+const SERVER_STATUS_EVERY_MS = 30_000;
+const serverAskedAt = new Map<string, number>();
+
+/** The server's status of an order no loop follows, at most twice a minute. */
+async function serverStatusOf(orderId: string): Promise<string | null> {
+  const now = Date.now();
+  if (now - (serverAskedAt.get(orderId) ?? 0) < SERVER_STATUS_EVERY_MS) return null;
+  serverAskedAt.set(orderId, now);
+  return refreshSwapKitV2OrderStatus(orderId);
 }
 
 let scanning = false;
@@ -192,15 +206,12 @@ export function startInFlightDoneWatcher(): void {
       canTick: () => !getNetworkStatus().isWaitingForNetwork,
     });
   poller.start();
-  // A finished order, a removed send or purchase is answered at once rather
+  // A finished order or a removed send is answered at once rather
   // than an interval later.
   offChanged =
     offChanged ??
     (() => {
-      const offs = [
-        EventBus.on("bitcoin:pendingSendsChanged", () => void checkInFlightOnce()),
-        EventBus.on("bitcoin:pendingPurchasesChanged", () => void checkInFlightOnce()),
-      ];
+      const offs = [EventBus.on("bitcoin:pendingSendsChanged", () => void checkInFlightOnce())];
       return () => {
         for (const off of offs) {
           try {

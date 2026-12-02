@@ -1,14 +1,6 @@
-import {
-  networks as arkadeNetworks,
-  OnchainWallet,
-  SingleKey,
-  Transaction,
-  Unroll,
-  VtxoScript,
-} from "@arkade-os/sdk";
+import { networks as arkadeNetworks, Transaction, Unroll, VtxoScript } from "@arkade-os/sdk";
 import * as musig2 from "@scure/btc-signer/musig2.js";
 import { bytesToHex } from "../../../lib/bytes";
-import { zeroize } from "../../../lib/crypto";
 import { shortTime } from "../../../lib/logShared";
 import { authStateManager } from "../../auth/AuthStateService";
 import {
@@ -110,6 +102,13 @@ import { arkadeServerConfigService } from "../ArkadeServerConfigService";
 import type { BoltzSwap } from "../internal/legacySwapTypes";
 import { getArkadeLnurlAssertion, getOrCreateArkadeIdentity } from "../internal/identity";
 import { getOrCreateWallet, resetArkadeWalletCacheState } from "../internal/walletCache";
+import {
+  getClientSingleKeyIdentity,
+  getClientXOnlyHex,
+  getExitFeeWallet,
+  watchOnlyClientIdentity,
+  xOnlyFromCompressedPk33,
+} from "../internal/exitKeys";
 import { getOrCreateLightning, resetArkadeLightningCacheState } from "../internal/lightningCache";
 import { stopArkadeIncomingFundsSubscription } from "../internal/subscriptions";
 import { formatPendingVtxoDebugLine, formatVtxoDebugLine } from "../internal/vtxoFormat";
@@ -1271,13 +1270,6 @@ function clearVerifiedArkadeClientRecoveryProof(reason: string): void {
   cachedVerifiedArkadeClientRecoveryProofSource = "";
 }
 
-function xOnlyFromCompressedPk33(pk33: string): string {
-  const normalized = String(pk33 || "")
-    .trim()
-    .toLowerCase();
-  return /^[0-9a-f]{66}$/.test(normalized) ? normalized.slice(2) : "";
-}
-
 function scriptIncludesXOnly(script: Uint8Array | undefined, xonlyHex: string): boolean {
   if (!(script instanceof Uint8Array)) return false;
   const normalized = String(xonlyHex || "")
@@ -1461,23 +1453,6 @@ function formatUnrollStepType(type: unknown): string {
   return "unknown";
 }
 
-async function getClientSingleKeyIdentity(): Promise<any> {
-  const identity = await getOrCreateArkadeIdentity();
-  const pubCtx = await identity.getSigningPublicContext();
-  const priv = await identity.getSigningKeyCopy(pubCtx.clientPk33);
-  try {
-    logArkadeWalletSignTrace("client_exit_key_ready", {
-      source: "passkey_prf",
-      client_pk: truncateForLog(pubCtx.clientPk33, 18),
-      expected_next: "build_client_only_exit_identity",
-    });
-    return SingleKey.fromPrivateKey(priv.slice());
-  } finally {
-    zeroize(priv);
-    identity.clearClientSigningKey("client_exit_identity_created");
-  }
-}
-
 async function broadcastArkadeUnrollPackage(
   anchorWallet: any,
   tx: any,
@@ -1544,29 +1519,11 @@ async function broadcastArkadeUnrollPackage(
 }
 
 async function getExitAnchorWallet(wallet: ArkadeWalletLike): Promise<any> {
-  const identity = await getClientSingleKeyIdentity();
-  const networkName = String(
-    (wallet as unknown as { networkName?: unknown })?.networkName || "",
-  ).trim();
-  if (!networkName) {
-    throw new Error("arkade wallet network unavailable");
-  }
-  return OnchainWallet.create(identity, networkName as any, wallet.onchainProvider);
+  return getExitFeeWallet(wallet, await getClientSingleKeyIdentity());
 }
 
 async function getExitAnchorWatchWallet(wallet: ArkadeWalletLike): Promise<any> {
-  const remoteIdentity = wallet.identity as ArkadeRemoteIdentity;
-  const pubCtx = await remoteIdentity.getSigningPublicContext();
-  const networkName = String(
-    (wallet as unknown as { networkName?: unknown })?.networkName || "",
-  ).trim();
-  if (!networkName) {
-    throw new Error("arkade wallet network unavailable");
-  }
-  const identity = {
-    xOnlyPublicKey: async () => xOnlyFromCompressedPk33(pubCtx.clientPk33),
-  };
-  return OnchainWallet.create(identity as any, networkName as any, wallet.onchainProvider);
+  return getExitFeeWallet(wallet, watchOnlyClientIdentity(await getClientXOnlyHex(wallet)));
 }
 
 function cacheExitDebugSummary(summary: ArkadeExitDebugSummary): ArkadeExitDebugSummary {
@@ -1750,6 +1707,9 @@ export async function broadcastArkadeExitUnrollStep(): Promise<ArkadeExitDebugSu
     anchorWallet,
     anchorWallet.provider,
     wallet.indexerProvider,
+    // Captured branch first (#1652 T1): the exit still builds when the
+    // indexer is down; a miss falls back to the indexer as before.
+    wallet.virtualTxRepository,
   );
   const step = await session.next();
   const stepName = formatUnrollStepType(step.type);

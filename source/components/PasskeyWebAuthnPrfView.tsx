@@ -58,6 +58,10 @@ export type PasskeyWebAuthnPrfProps = {
   onCreateResult?: (result: PasskeyWebAuthnPrfCreateResult) => void;
   onAssertionResult?: (result: PasskeyWebAuthnPrfAssertionResult) => void;
   onError: (message: string) => void;
+  /** The page never loaded or its WebView process died: no in-page tap can
+   *  start a ceremony any more. Hosts layering this over a native button use
+   *  it to retire the overlay so the button underneath takes the tap. */
+  onLoadFailure?: () => void;
 };
 
 const escapeHtml = (value: string): string =>
@@ -311,6 +315,7 @@ function PasskeyWebAuthnPrfViewInner({
   onCreateResult,
   onAssertionResult,
   onError,
+  onLoadFailure,
 }: PasskeyWebAuthnPrfProps) {
   const prfRef = useRef<Uint8Array | null>(null);
   const [unsupported, setUnsupported] = useState(false);
@@ -461,6 +466,10 @@ function PasskeyWebAuthnPrfViewInner({
       javaScriptEnabled
       domStorageEnabled
       onMessage={handleMessage}
+      onError={onLoadFailure ? () => onLoadFailure() : undefined}
+      onHttpError={onLoadFailure ? () => onLoadFailure() : undefined}
+      onContentProcessDidTerminate={onLoadFailure ? () => onLoadFailure() : undefined}
+      onRenderProcessGone={onLoadFailure ? () => onLoadFailure() : undefined}
       style={overlay ? styles.webviewOverlay : fillScreen ? styles.webviewFill : styles.webview}
       containerStyle={
         overlay ? styles.webviewOverlay : fillScreen ? styles.webviewFill : styles.webviewContainer
@@ -483,7 +492,7 @@ const styles = StyleSheet.create({
     backgroundColor: "transparent",
   },
   webviewOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: "transparent",
   },
 });

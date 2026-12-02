@@ -1,33 +1,26 @@
 // @screen wirex.uk-payout-amount
-// How many pounds go to a saved UK bank account. Send asks the server for a
-// quote, refuses one that does not fit the balance, then signs that exact
-// quote. The card holds euros or dollars, so Wirex converts: the quote states
-// what leaves the balance.
+// How many pounds go to a saved UK bank account: the one send amount screen
+// (operation.html boards 1 and 2). The account holds euros or dollars, so
+// Wirex converts: Review asks for its price, the review sheet states what
+// leaves the account and the pounds that arrive, and its Send signs that
+// exact price.
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Button,
-  Header,
-  IconButton,
-  Scroll,
-  Text,
-  Topbar,
-  TopbarTitle,
-  TopbarTrailing,
-  View,
-} from "@ds";
+
 import { clampCentsInput } from "../../../lib/amounts";
-import AmountDisplay, { GBP_FLAG } from "../../../components/AmountDisplay";
-import AmountKeypad from "../../../components/AmountKeypad";
-import DsSheetHost from "../../../components/DsSheetHost";
-import AppFooter from "../../../components/AppFooter";
+import PayoutAmountScreen from "../../../components/send/PayoutAmountScreen";
 import { t } from "../../../lib/i18n";
-import { useKeypadFit } from "../../../lib/useKeypadFit";
+import { VISA_LOGO } from "../../../lib/railMarks";
 import {
   isPayoutCurrencyToken,
   payoutDebitCandidates,
   type PayoutCurrency,
   type PayoutDebitToken,
 } from "../../../lib/wirex/cardPayout";
+import {
+  PAYOUT_PRICE_FRESH_MS,
+  payoutReview,
+  samePayoutDebit,
+} from "../../../lib/wirex/payoutReview";
 import { formatSortCodeInput } from "../../../lib/wirex/ukPayments";
 import { startSepaInFlight } from "../../../services/money/announce";
 import { startMovePill } from "../../../services/wallet/CardTransferPill";
@@ -40,14 +33,32 @@ import {
   type WirexUkTransferQuote,
 } from "../../../services/wirex/WirexService";
 
+// The unconfirmed earlier payment holds this one (a quote refused for it holds
+// too): said on the screen, and nothing is quoted or signed.
+function isUnconfirmedHold(error: unknown): boolean {
+  const code = error instanceof WirexApiError ? error.code : "";
+  return (
+    error instanceof WirexUkTransferUnconfirmedError ||
+    code.startsWith(UK_TRANSFER_UNCONFIRMED_CODE)
+  );
+}
+
 type Props = {
   visible: boolean;
   onClose: () => void;
   wallet: string;
   payee: WirexUkPayee | null;
-  /** The card's own currency: its balance pays first. */
+  /** The account's own currency: its balance pays first. */
   currency: PayoutCurrency;
   onSuccess: () => void;
+};
+
+/** A price the review states: the quote, the token that pays it, when it was asked. */
+type Priced = {
+  quote: WirexUkTransferQuote;
+  token: PayoutDebitToken;
+  debit: { amount: number; currency: string };
+  at: number;
 };
 
 const UkPayoutAmountModal: React.FC<Props> = ({
@@ -63,12 +74,13 @@ const UkPayoutAmountModal: React.FC<Props> = ({
   // Bumped on every open and close: an answer that arrives for an earlier
   // opening never signs, and never closes or speaks for the sheet now open.
   const opening = useRef(0);
+  const [pricing, setPricing] = useState(false);
+  const [priced, setPriced] = useState<Priced | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   // An earlier UK payment may have gone and is not settled yet: nothing new is
   // quoted or signed until it is. null while that is being checked.
   const [held, setHeld] = useState<boolean | null>(null);
-  const keypadFit = useKeypadFit();
 
   useEffect(() => {
     opening.current += 1;
@@ -76,6 +88,8 @@ const UkPayoutAmountModal: React.FC<Props> = ({
     setAmount("");
     setSendError(null);
     setSubmitting(false);
+    setPricing(false);
+    setPriced(null);
     setTokens(null);
     setHeld(null);
     let cancelled = false;
@@ -102,26 +116,28 @@ const UkPayoutAmountModal: React.FC<Props> = ({
 
   const typed = amount || "0";
   const value = Number(typed);
-  // No balance is held in pounds, so every token is judged by its quote (the
-  // fee-inclusive debit in that token), never against the pound figure.
-  const disabled = submitting || held !== false || !payee || !tokens?.length || !(value > 0);
+  const block =
+    tokens != null && tokens.length === 0
+      ? t("screen.SepaAmountConfirmationModal.noTokenHint")
+      : null;
 
   const edit = (next: string) => {
-    if (submitting) return;
+    if (submitting || pricing) return;
     setSendError(null);
+    setPriced(null);
     setAmount(clampCentsInput(next));
   };
 
-  const send = useCallback(async () => {
-    if (disabled || !payee || !tokens) return;
+  // Review. No balance is held in pounds, so every token is judged by its
+  // quote (the fee-inclusive debit in that token), never against the pounds;
+  // a quote that does not say what leaves the balance is never signed.
+  const price = useCallback(async () => {
+    if (!payee || !tokens?.length || !(value > 0) || held !== false) return;
     const mine = opening.current;
     const current = () => opening.current === mine;
-    setSubmitting(true);
+    setPricing(true);
     try {
-      // The first token whose quote fits pays: the debit includes the fee and
-      // is stated in that token, so it is compared with that token's balance.
-      let quote: WirexUkTransferQuote | null = null;
-      let paidWith: PayoutDebitToken | null = null;
+      let found: Priced | null = null;
       for (const token of tokens) {
         const estimate = await wirexService.ukTransferEstimate({
           payeeId: payee.payeeId,
@@ -129,19 +145,68 @@ const UkPayoutAmountModal: React.FC<Props> = ({
           tokenAddress: token.tokenAddress,
         });
         if (!current()) return;
-        // A quote that does not say what leaves the balance is never signed.
         if (estimate.debitAmount != null && estimate.debitAmount <= token.balance) {
-          quote = estimate;
-          paidWith = token;
+          found = {
+            quote: estimate,
+            token,
+            debit: { amount: estimate.debitAmount, currency: token.tokenSymbol },
+            at: Date.now(),
+          };
           break;
         }
       }
-      if (!quote || !paidWith) {
+      if (!found) {
         setSendError(t("screen.UkPayment.feeHint"));
         return;
       }
-      // Closed or reopened while quoting: nothing is signed for it.
+      setPriced(found);
+    } catch (error) {
+      console.warn("[UkPayoutAmountModal] price failed");
       if (!current()) return;
+      if (isUnconfirmedHold(error)) setHeld(true);
+      setSendError(
+        t(
+          isUnconfirmedHold(error)
+            ? "screen.UkPayment.unconfirmedHint"
+            : "screen.UkPayment.sendFailedHint",
+        ),
+      );
+    } finally {
+      if (current()) setPricing(false);
+    }
+  }, [payee, tokens, value, held, typed]);
+
+  // The review's Send: signs the price the review states. One that has run
+  // out is asked again first; a changed figure is shown, never signed unseen.
+  const send = useCallback(async () => {
+    if (!payee || !priced || submitting) return;
+    const mine = opening.current;
+    const current = () => opening.current === mine;
+    setSubmitting(true);
+    try {
+      let quote = priced.quote;
+      if (Date.now() - priced.at > PAYOUT_PRICE_FRESH_MS) {
+        const fresh = await wirexService.ukTransferEstimate({
+          payeeId: payee.payeeId,
+          amount: typed,
+          tokenAddress: priced.token.tokenAddress,
+        });
+        if (!current()) return;
+        const freshDebit =
+          fresh.debitAmount != null
+            ? { amount: fresh.debitAmount, currency: priced.token.tokenSymbol }
+            : null;
+        if (!freshDebit || freshDebit.amount > priced.token.balance) {
+          setPriced(null);
+          setSendError(t("screen.UkPayment.feeHint"));
+          return;
+        }
+        if (!samePayoutDebit(priced.debit, freshDebit)) {
+          setPriced({ ...priced, quote: fresh, debit: freshDebit, at: Date.now() });
+          return;
+        }
+        quote = fresh;
+      }
       // Off while it is sent: only an unconfirmed send keeps it off after.
       setHeld(true);
       const transfer = await wirexService.ukTransfer(quote);
@@ -151,22 +216,19 @@ const UkPayoutAmountModal: React.FC<Props> = ({
         void startSepaInFlight({
           transferId: transfer.transferId,
           amount: quote.debitAmount,
-          fiat: isPayoutCurrencyToken(paidWith, "USD") ? "USD" : "EUR",
+          fiat: isPayoutCurrencyToken(priced.token, "USD") ? "USD" : "EUR",
         }).catch(() => {});
       }
       startMovePill().settleByRows(transfer.transferId);
       if (current()) onSuccess();
     } catch (error) {
-      // Keep the sheet open and say so. Never log account or amount details.
+      // Back on the amount, saying so. Never log account or amount details.
       console.warn("[UkPayoutAmountModal] send failed");
       if (!current()) return;
+      setPriced(null);
       // ukTransfer throws anything but WirexUkTransferUnconfirmedError only when
-      // nothing went; a quote refused for an earlier unconfirmed payment holds too.
-      const code = error instanceof WirexApiError ? error.code : "";
-      if (
-        error instanceof WirexUkTransferUnconfirmedError ||
-        code.startsWith(UK_TRANSFER_UNCONFIRMED_CODE)
-      ) {
+      // nothing went.
+      if (isUnconfirmedHold(error)) {
         setHeld(true);
         setSendError(t("screen.UkPayment.unconfirmedHint"));
       } else {
@@ -176,91 +238,52 @@ const UkPayoutAmountModal: React.FC<Props> = ({
     } finally {
       if (current()) setSubmitting(false);
     }
-  }, [disabled, payee, tokens, typed, onSuccess]);
+  }, [payee, priced, submitting, typed, onSuccess]);
 
-  const hint =
-    held === true && !sendError
-      ? t("screen.UkPayment.unconfirmedHint")
-      : tokens != null && tokens.length === 0
-        ? t("screen.SepaAmountConfirmationModal.noTokenHint")
-        : sendError;
   const payeeRow = payee
     ? t("screen.UkPayment.payeeRow", {
         sortCode: formatSortCodeInput(payee.sortCode),
         last4: payee.accountNumber.slice(-4),
       })
-    : "";
-  const name = payee?.name || payeeRow;
+    : null;
+  const message = held === true && !sendError ? t("screen.UkPayment.unconfirmedHint") : sendError;
+  // What pays: the account's own currency first, as the quote tries it.
 
   return (
-    <DsSheetHost visible={visible} onClose={onClose} mode="full">
-      <Header safeAreaTop chrome="canvas">
-        <Topbar surface="transparent" layout="fluid">
-          <TopbarTitle>{t("screen.UkPayment.amountTitle")}</TopbarTitle>
-          <TopbarTrailing>
-            <IconButton
-              icon="cross"
-              variant="soft"
-              accessibilityLabel={t("common.close")}
-              onPress={onClose}
-            />
-          </TopbarTrailing>
-        </Topbar>
-      </Header>
-
-      <Scroll onLayout={keypadFit.onViewportLayout}>
-        <View
-          onLayout={keypadFit.onContentLayout}
-          direction="column"
-          align="stretch"
-          justify="between"
-          gap="sm"
-          paddingX="lg"
-          paddingBottom={keypadFit.compact ? "sm" : "lg"}
-          fill="grow"
-        >
-          <View variant="soft" radius="md" padding="lg" direction="column" align="stretch" gap="xs">
-            <Text size="md" emphasis>
-              {name}
-            </Text>
-            <Text size="md" muted>
-              {payeeRow}
-            </Text>
-          </View>
-
-          <AmountDisplay
-            primaryAmount={amount || "0"}
-            primaryImage={GBP_FLAG}
-            primaryUnit="GBP"
-            message={hint ? { text: hint, tone: sendError ? "alert" : "info" } : null}
-          />
-
-          <View direction="column" align="stretch" justify="end" gap="lg">
-            <AmountKeypad
-              compact={keypadFit.compact}
-              onDigit={(d) => edit(amount + d)}
-              onDecimal={() => edit(`${amount || "0"}.`)}
-              onDelete={() => edit(amount.slice(0, -1))}
-            />
-          </View>
-        </View>
-      </Scroll>
-
-      <AppFooter canvas>
-        <Button
-          size="lg"
-          variant="solid"
-          accent="lilac"
-          onPress={send}
-          disabled={disabled}
-          accessibilityLabel={t("screen.SepaAmountConfirmationModal.sendA11yLabel")}
-        >
-          {value > 0
-            ? t("screen.UkPayment.sendCtaLabel", { amount: typed, name })
-            : t("screen.UkPayment.sendCtaLabelNoAmount", { name })}
-        </Button>
-      </AppFooter>
-    </DsSheetHost>
+    <PayoutAmountScreen
+      visible={visible}
+      onClose={onClose}
+      header={{ title: "send-to", name: payee?.name || null, detail: payeeRow }}
+      figure={`\u00a3 ${amount || "0.00"}`}
+      figureA11y={`${amount || "0"} GBP`}
+      from={{
+        label: t("screen.MoveSheet.from"),
+        value: t("screen.HomeScreen.bankAndCard"),
+        image: VISA_LOGO,
+      }}
+      message={message ? { text: message, tone: sendError ? "alert" : "info" } : null}
+      onDigit={(d) => edit(amount + d)}
+      onDecimal={() => edit(`${amount || "0"}.`)}
+      onDelete={() => edit(amount.slice(0, -1))}
+      block={block}
+      disabled={held !== false || !payee || !tokens?.length || !(value > 0)}
+      pricing={pricing}
+      onReview={() => void price()}
+      review={
+        priced
+          ? payoutReview({
+              name: payee?.name || null,
+              detail: payeeRow,
+              amount: value,
+              currency: "GBP",
+              debit: priced.debit,
+            })
+          : null
+      }
+      onCloseReview={() => setPriced(null)}
+      sending={submitting}
+      onSend={() => void send()}
+    />
   );
 };
 

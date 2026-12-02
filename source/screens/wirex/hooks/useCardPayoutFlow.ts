@@ -67,6 +67,15 @@ export function useCardPayoutFlow(handOff: (open: () => void) => void) {
     [handOff],
   );
 
+  /** Someone new from the send flow's recipient step: straight to adding their card. */
+  const startNew = useCallback(() => {
+    generation.current += 1;
+    handOff(() => {
+      setPrefill(null);
+      setAddVisible(true);
+    });
+  }, [handOff]);
+
   const pick = useCallback(
     (key: string) => {
       const chosen = cards?.find((c) => c.recipientId === key) ?? null;
@@ -111,6 +120,7 @@ export function useCardPayoutFlow(handOff: (open: () => void) => void) {
     prefill,
     savedCards,
     startWith,
+    startNew,
     added,
     card,
     closeAmount: () => setCard(null),

@@ -170,17 +170,21 @@ function emitLightningSendSubmitted(payload: ArkadeLightningSendSubmittedPayload
  * quote is only reused if the send asks for exactly the same thing. Any error
  * is swallowed; the send then quotes as before.
  */
-export async function prefetchArkadeLightningQuote(invoice: string): Promise<void> {
+export async function prefetchArkadeLightningQuote(
+  invoice: string,
+): Promise<{ paySats: number; receiveSats: number } | null> {
   try {
     const request = normalizeLightningInput(String(invoice || ""));
-    if (!request || isLnurlPaymentInput(request)) return;
+    if (!request || isLnurlPaymentInput(request)) return null;
     const wallet = await getOrCreateWallet();
     const refundKey = await provisionRefundKey(wallet);
-    await prefetchArkadeIntentsLightningQuote({
+    return await prefetchArkadeIntentsLightningQuote({
       invoice: request,
       refundAddress: refundKey.address,
     });
-  } catch {}
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -229,6 +233,12 @@ async function payArkadeLightningInvoiceTimed(
     invoice: string;
     amountSats?: number;
     maxFeeSats?: number;
+    /**
+     * A Lightning address's invoice already fetched for exactly `amountSats`
+     * (the one the review was priced on): paid as is, so what the user reviewed
+     * is what is paid. It passes the same amount check as a fresh one.
+     */
+    lnurlInvoice?: string;
     /** The payee's own pay-by moment (epoch ms), such as a remit price hold that
      * ends long before the BOLT11 does. Rechecked at the funding boundary. */
     payBy?: number | null;
@@ -295,7 +305,9 @@ async function payArkadeLightningInvoiceTimed(
       if (requestedAmountSats > maxSendableSats) {
         throw new Error(`lightning address amount must be <= ${maxSendableSats} sats`);
       }
-      invoice = await requestLnurlInvoice(lnurl.callback, requestedAmountSats);
+      invoice =
+        String(_params.lnurlInvoice || "").trim() ||
+        (await requestLnurlInvoice(lnurl.callback, requestedAmountSats));
       const lnurlInvoiceSats = decodeBolt11Facts(invoice).amountSats;
       if (!lnurlInvoiceSats || lnurlInvoiceSats !== requestedAmountSats) {
         logArkadeWalletSignTrace("ln_pay_lnurl_invoice", {
@@ -631,6 +643,19 @@ async function payArkadeLightningInvoiceTimed(
                   source: "debug_arkade",
                   approvalScope: "direct_send_session",
                   swapIntentId,
+                  // The irreversible boundary, as on an Ark send: once the
+                  // transaction is signed (after the passkey) and before it is
+                  // submitted. A dismissed passkey never reaches it, so the
+                  // caller's "may have sent" mark is not left behind by a
+                  // refusal that moved nothing.
+                  ...(_params.onBeforeBroadcast
+                    ? {
+                        onSigned: async () => {
+                          await _params.onBeforeBroadcast?.();
+                          ctx.assertBeforeDeadline?.();
+                        },
+                      }
+                    : {}),
                 },
                 async () => {
                   // Last check before the sats move. Everything between the decode and
@@ -644,7 +669,6 @@ async function payArkadeLightningInvoiceTimed(
                   // The server ends funding before the solver's cutoff; an
                   // approval that took longer must not fund a dead lockup.
                   ctx.assertBeforeDeadline?.();
-                  await _params.onBeforeBroadcast?.();
                   // Feature checks at the boundary (an eSIM order records the
                   // send in its backed-up record); one that throws sends nothing.
                   await runLightningFundingGuards(payTrace.paymentHash);
@@ -681,7 +705,8 @@ async function payArkadeLightningInvoiceTimed(
                 {
                   opId: payTrace.opId,
                   detail: `flow=arkade.confirm arkade_tx=${payTrace.opId} kind=${requestKind} finalAmount=${invoiceSats} fundingAmount=${fundingAmountSats} recipient=${truncateForLog(rawRequest, 100)}`,
-                  onSubmitted: emitSubmittedEvent,
+                  // Not at the broadcast: the screen lets go (and the app may be
+                  // closed) once the server was told too, below.
                 },
               ),
             );

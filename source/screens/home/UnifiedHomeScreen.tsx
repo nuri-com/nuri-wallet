@@ -19,12 +19,10 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { type ImageSourcePropType, Platform, StyleSheet, View as RNView } from "react-native";
+import { type ImageSourcePropType, Platform } from "react-native";
 import { formatUnits } from "viem";
 import {
   type Accent,
-  Button,
-  ButtonText,
   Header,
   IconButton,
   List,
@@ -34,7 +32,6 @@ import {
   ListActionTextMuted,
   ListActionTrailIcon,
   ListActionTrailingText,
-  ListSeparator,
   Pressable,
   Screen,
   Scroll,
@@ -43,13 +40,29 @@ import {
   TopbarTitle,
   TopbarTrailing,
   View,
+  TopbarCenter,
+  TopbarLeading,
 } from "@ds";
-import BalanceRegion from "../../components/BalanceRegion";
-import HomeCardCarousel from "../../components/HomeCardCarousel";
+import HomeActions from "../../components/HomeActions";
+import MenuSheet from "../../components/MenuSheet";
+import BankCardsCard from "../../components/BankCardsCard";
+import WalletBlock, { type WalletBlockRow } from "../../components/WalletBlock";
+import BankCardPage from "./BankCardPage";
+import { holdBackgroundTime } from "../../lib/backgroundTime";
+import DsSheetHost from "../../components/DsSheetHost";
+import ActivityList from "../../components/ActivityList";
+import { activityOrder } from "../../lib/addressBook/activityPerson";
+import { useContactActivity } from "../addressBook/useContactActivity";
 import ChoiceSheet from "../../components/ChoiceSheet";
-import ReceiveModal from "../../components/ReceiveModal";
-import LightningInvoiceSheet from "../../components/LightningInvoiceSheet";
-import NotificationBadge from "../../components/NotificationBadge";
+import { PAY_LINK_ORIGIN } from "../../config/endpoints";
+import { payLinkUrl } from "../../lib/pay/payLinkPath";
+import { checkReceiveAmountSats } from "../../services/arkade/internal/receiveLimits";
+import { useArkadeLightningLimits } from "../../services/arkade/lightningLimits";
+import ReceiveBankScreen from "../../components/receive/ReceiveBankScreen";
+import ReceiveMenuScreen from "../../components/receive/ReceiveMenuScreen";
+import ReceiveBitcoinSheet from "../../components/receive/ReceiveBitcoinSheet";
+import ReceivePayLinkSheet from "../../components/receive/ReceivePayLinkSheet";
+import HomeMenuButton from "../../components/HomeMenuButton";
 import { useSupportUnreadCount } from "../../lib/nostr/useSupportUnreadCount";
 import { createArkadeLightningInvoice } from "../../services/arkade/ArkadeLightningReceiveService";
 import { groupCount } from "../../lib/formatting";
@@ -76,7 +89,13 @@ import {
   satsToFiatIn,
   sumAvailable,
 } from "../../lib/currency/displayFiat";
+import { useBalanceInBitcoin } from "../../lib/currency/balanceUnit";
 import { useHomeCurrency } from "../../lib/currency/useHomeCurrency";
+import { useHeldCurrency, useHeldCurrencyChosen } from "../../lib/currency/useHeldCurrency";
+import { defaultHeldCurrency, heldCurrencyService } from "../../lib/currency/HeldCurrencyService";
+import type { DisplayCurrency } from "../../lib/currency/homeCurrencyStore";
+import { cashSwapAmount, cashSwapStep } from "../../lib/send/cashAutoSwap";
+import { autoSwapStable } from "../../services/swapkit/stableAutoSwap";
 import { t } from "../../lib/i18n";
 import { BASE_CHAIN_ID, BASE_EURC, BASE_USDC } from "../../config/network";
 
@@ -107,11 +126,22 @@ import { walletService } from "../../services/bitcoin/WalletService";
 import {
   boardOnchainToArkade,
   getOnchainToArkadeTransferableSats,
+  offboardArkadeToOnchain,
 } from "../../services/bitcoin/BtcRailTransferService";
-import { getArkadeArkSendMinimumSats } from "../../services/arkade/ArkadeSendService";
+import {
+  getArkadeArkSendMinimumSats,
+  readArkadeExitCost,
+} from "../../services/arkade/ArkadeSendService";
+import { exitSpendSats } from "../../services/arkade/internal/exitCost";
+import { moveExits } from "./moveSpend";
 import { arkadeSendableSats } from "../../services/arkade/internal/sendMinimums";
-import { sendArkadeToBitcoinViaLightning } from "../../services/swapkit/SwapKitV2ArkadeToBtcService";
-import { hydrateMusig2Address } from "../../services/bitcoin/BitcoinBootstrapService";
+import {
+  prefetchArkadeToBitcoinQuote,
+  sendArkadeToBitcoinViaLightning,
+} from "../../services/swapkit/SwapKitV2ArkadeToBtcService";
+import { estimateOnchainSendFeeSats } from "../../services/bitcoin/OnchainSendService";
+import { whenV2MovePaid } from "../../services/swapkit/SwapKitV2MoveStatus";
+import type { ReviewConsent } from "../../services/auth/reviewConsent";
 import { EventBus } from "../../services/events/AppEventBusService";
 import { useWirexCard } from "../wirex/hooks/useWirexCard";
 import { useWalletSendFlow } from "../wallet/hooks/useWalletSendFlow";
@@ -121,7 +151,9 @@ import { useAddressBookContacts } from "../../components/AddressBookSuggestions"
 import { contactAvatar } from "../../lib/addressBook/petAvatar";
 import type { Contact, Destination } from "../../lib/addressBook/contact";
 import { checkEvmRecipient } from "../../lib/send/evmRecipientCheck";
-import { scannedSend } from "../../lib/send/scannedSend";
+import { sendHeader } from "../../lib/send/sendHeader";
+import { isCompleteInvoice, scannedSend } from "../../lib/send/scannedSend";
+import { SCAN_STAYS_OPEN } from "../../components/qrScanHold";
 import { namesEvmNetwork, networkOfChainId, networkOfPrefix } from "../../lib/send/evmNetworks";
 import { evmRecipientLookup } from "../../services/pay/evmRecipientLookup";
 import { type PayIntent, payIntentBalances, payIntentRecipient } from "../../lib/pay/payIntent";
@@ -142,7 +174,6 @@ import {
   SEND_BALANCES,
   type SendBalance,
   type SendRecipient,
-  cardSendStart,
   categorySendBalance,
   defaultSendBalance,
   isBitcoinBalance,
@@ -152,6 +183,9 @@ import {
   routeFor,
   tokenDestination,
 } from "../../lib/send/sendRouting";
+import { nameableScan } from "../../lib/send/newRecipient";
+import { createSendSaveSlot } from "../../lib/send/sendSaveSlot";
+import { originBookForSave, saveSentRecipient } from "../../services/send/saveSentRecipient";
 import WalletSendStablecoinModal from "../wallet/modals/WalletSendStablecoinModal";
 import QrScannerModal from "../../components/QrScannerModal";
 import { tanQrDestination, type ZapRemitDestination } from "../../lib/remit/zapremitForm";
@@ -177,10 +211,12 @@ import {
   isAwaitingReplacementCard,
   isWirexBankReady,
   isWirexCardReady,
+  isWirexReceiveDetailsReady,
 } from "../../lib/wirex/cardState";
 import {
   mayRevealCardSecrets,
   visibleBankDetails,
+  visibleSwiftBankDetails,
   visibleUkBankDetails,
 } from "../../lib/wirex/accountBlocked";
 import { useWirexOnboarding } from "../wirex/hooks/useWirexOnboarding";
@@ -200,18 +236,7 @@ import {
   DIRECT_SWAP_SETTLED_EVENT,
   type DirectSwapSettled,
 } from "../../services/swapkit/SwapKitDirectEvmSwapService";
-import AssetScreen, {
-  AssetActivityList,
-  type WealthAssetView,
-  type WealthBalanceRow,
-  type WealthPendingRow,
-} from "./AssetScreen";
-import {
-  MONEY_RAILS,
-  MoneyInFlightStore,
-  type MoneyInFlight,
-  type MoneyRail,
-} from "../../services/money/MoneyInFlightStore";
+import { MoneyInFlightStore, type MoneyInFlight } from "../../services/money/MoneyInFlightStore";
 import { inFlightAsWalletTransfers, inFlightRowsFor } from "../../services/money/inFlightRows";
 import {
   clearPendingHomeRail,
@@ -219,7 +244,7 @@ import {
   type RailKey,
   takePendingHomeRail,
 } from "./rails";
-import { homeCarouselEligibleKey, sortByValueDescending, ungroupedCount } from "./homeCarousel";
+import { sortByValueDescending, ungroupedCount } from "./homeCarousel";
 import { applyVerifiedHomeHandle } from "./homeIdentity";
 import SettingsScreen from "../settings/SettingsScreen";
 import AddressBookScreen from "../addressBook/AddressBookScreen";
@@ -228,6 +253,7 @@ import { startEsimTracking } from "../../services/esim/EsimService";
 import {
   type PayCategory,
   payCategoryOf,
+  routeDestination,
   type SaveOffer,
   type SendRoute,
 } from "../addressBook/addressBookModel";
@@ -235,11 +261,9 @@ import { isValidEvmAddress } from "../../lib/validation";
 import { getAddressBook } from "../../services/addressBook/AddressBookService";
 import { verificationRow, wirexActivationStep } from "../settings/settingsModel";
 import { closeSettings, openSettings, useSettingsOpen } from "../settings/settingsVisibility";
-import { homeGroupOf, homeOverviewGroups, overviewFigure } from "./homeOverview";
+import { homeOverviewGroups, overviewFigure } from "./homeOverview";
 import { useCardDetailDeepLink } from "./hooks/useCardDetailDeepLink";
 import { useWirexCardReadyPoll } from "./hooks/useWirexCardReadyPoll";
-import { useBitcoinBuyFlow } from "../bitcoin/hooks/useBitcoinBuyFlow";
-import MercuryoBuyBitcoinModal from "../bitcoin/modals/MercuryoBuyBitcoinModal";
 import SweepClaimSheet from "../swapkit/SweepClaimSheet";
 import { checkSwapKitSweep } from "../../services/swapkit/SwapKitV2SweepService";
 import type { SwapKitV2SweepResult } from "../../services/swapkit/SwapKitV2SweepService";
@@ -344,6 +368,7 @@ type SendSwapTarget = {
 // How long an amount screen takes to cover the screen it opened over, before
 // that one closes underneath it (the sheet's entering animation).
 const SEND_SCREEN_HANDOVER_MS = 400;
+/** How many payments All balances shows before "See all". */
 /** Which amount screen pays a recipient from a balance. */
 const sendScreenOf = (
   balance: SendBalance,
@@ -364,15 +389,6 @@ const RAIL_SWAP_ASSET: Partial<Record<RailKey, SwapAssetId>> = {
   arkade: BTC_ONCHAIN_ASSET,
   onchain: BTC_ONCHAIN_ASSET,
 };
-
-/**
- * The history a rail's own row opens. Both bitcoin rails open the one Bitcoin
- * history, which lists them together; the card's dollar pocket opens the card.
- */
-function historyRailFor(rowRail: RailKey): RailKey | "bitcoin" {
-  if (rowRail === "onchain" || rowRail === "arkade") return "bitcoin";
-  return rowRail === "visaUsd" ? "visa" : rowRail;
-}
 
 // One figure, two writings. Everywhere an amount shares its line with other
 // text — a row, a sheet, a history entry — it states the ISO code, which reads
@@ -397,10 +413,6 @@ export type UnifiedHomeScreenProps = {
 };
 
 const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle }) => {
-  // Parity: Carousel is the only home layout on every platform. It was web-only,
-  // so Android/iOS kept the old vertical list — but HomeCardCarousel is native
-  // RN (horizontal ScrollView + snapToInterval) and runs identically on native.
-  const homeCarouselEnabled = true;
   // Every figure comes from the headless drivers, so the screen needs no parent
   // to feed it and nothing has to stay mounted for a balance to stay fresh.
   const balances = useSyncExternalStore(subscribeBalances, getBalancesSnapshot);
@@ -412,18 +424,20 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   // briefly still be quoted in the previous one after a switch; the helpers
   // bridge that with FX (or say "unknown") until the store re-reads it.
   const home = useHomeCurrency();
+  // The cash currency: the stable held and paid from, and the card's. Figures
+  // are written in the display currency (`home`); money moves in this one.
+  const heldFiat = useHeldCurrency();
+  const heldChosen = useHeldCurrencyChosen();
   const btcRateCurrency = resolveFiatCode(balances.btcFiatCurrency);
   const [homeIdentity, setHomeIdentity] = useState(() =>
     applyVerifiedHomeHandle(null, signedInHandle, ENS_PARENT_DOMAIN),
   );
   const username = homeIdentity?.username ?? null;
-  const ensName = homeIdentity?.ensName ?? null;
-  const [openRail, setOpenRail] = useState<RailKey | null>(null);
-  // Explicit group/X navigation and app-wide resets cancel old carousel work.
-  // Swipes update selection without interrupting the active gesture.
-  const [carouselNavigationRevision, setCarouselNavigationRevision] = useState(0);
-  const [receiveRail, setReceiveRail] = useState<RailKey | null>(null);
-  const [showLightningInvoiceSheet, setShowLightningInvoiceSheet] = useState(false);
+  // Receive's own screens (home-receive-add.html): from a bitcoin wallet, your
+  // bank, or the payment link; Back returns to the Receive menu.
+  const [receiveScreen, setReceiveScreen] = useState<"bitcoin" | "link" | "bank" | null>(null);
+  // The Lightning corridor's live limits, read while the bitcoin receive screen is up.
+  const receiveLimits = useArkadeLightningLimits(receiveScreen === "bitcoin").receive;
   const [evmAddress, setEvmAddress] = useState<string | null>(null);
 
   const [fxRates, setFxRates] = useState<FxRates | null>(null);
@@ -517,6 +531,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   const walletSend = useWalletSendFlow();
   // Withdraw + SEPA for the two Wirex faces.
   const wirexBankReady = isWirexBankReady(wirex);
+  // Receiving shows the IBAN or the SWIFT account (#264), so either opens it.
+  const wirexReceiveReady = isWirexReceiveDetailsReady(wirex);
   const wirexSend = useWirexSendFlow({ bankReady: wirexBankReady });
   const cardPayout = useCardPayoutFlow(handOff);
   const ukPayout = useUkPayoutFlow(handOff);
@@ -554,13 +570,22 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   const [recipientSheetOpen, setRecipientSheetOpen] = useState(false);
   // Text the scanner's Paste read but could not route (a Nuri username): the
   // recipient field opens with it once, so one Paste is enough (#1705).
-  const [recipientPrefill, setRecipientPrefill] = useState<string | undefined>(undefined);
+  const [recipientEntryPrefill, setRecipientEntryPrefill] = useState<string | undefined>(undefined);
   useEffect(() => {
-    if (!recipientSheetOpen) setRecipientPrefill(undefined);
+    if (!recipientSheetOpen) setRecipientEntryPrefill(undefined);
   }, [recipientSheetOpen]);
   const [scanFromSend, setScanFromSend] = useState(false);
   const [send, setSend] = useState<{ recipient: SendRecipient; balance: SendBalance } | null>(null);
   const sendStartRef = useRef<readonly SendBalance[]>([]);
+  // A scanned address no one has yet: the recipient step reopens on its form
+  // so the user can name it.
+  const [recipientPrefill, setRecipientPrefill] = useState<string | null>(null);
+  // A recipient the user named is saved as a contact once their send went
+  // out, into the book taken when they were chosen: bound to the send attempt
+  // (lib/send/sendSaveSlot).
+  const saveSlotRef = useRef(
+    createSendSaveSlot<SendRecipient, ReturnType<typeof originBookForSave>>(),
+  );
   // A send that swaps on the way runs on the Move card, with the recipient as
   // its fixed destination.
   const [sendSwap, setSendSwap] = useState<SendSwapTarget | null>(null);
@@ -570,11 +595,33 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   const [swapTo, setSwapTo] = useState<RailKey | null>(null);
   // Add money fixes the card's end as the destination, Send as the source.
   const [moveLock, setMoveLock] = useState<"to" | null>(null);
-  // The two buttons: which card's Add money or Send list is open, and which list
-  // waits for a card to be picked (the total has none).
-  type HomeCard = "onchain" | "wallet" | "visa";
-  const [cardSheet, setCardSheet] = useState<{ kind: "add" | "send"; card: HomeCard } | null>(null);
-  const [cardPickFor, setCardPickFor] = useState<"add" | "send" | null>(null);
+  // The balances the Move sheet's "From" chip offers; null = every one that reaches it.
+  const [moveSources, setMoveSources] = useState<string[] | null>(null);
+  // The amount the Move sheet opens with, and the cash currency it switches
+  // to once its swap went out (Settings > Cash currency).
+  const [movePreset, setMovePreset] = useState<number | undefined>(undefined);
+  const [cashSwitch, setCashSwitch] = useState<DisplayCurrency | null>(null);
+  // The relays were asked for this wallet's cash currency (newest choice wins
+  // on every device); nothing swaps by itself before that.
+  // Only a read that completed counts (sentinel review of #1875, 26 Nov
+  // 2026): a timeout leaves it false, and the home asks again on its next
+  // mount, so nothing swaps on a choice that may be stale.
+  const [heldSynced, setHeldSynced] = useState(heldCurrencyService.isSynced());
+  useEffect(() => {
+    let live = true;
+    void heldCurrencyService.syncFromRelays().then((answered) => {
+      if (live && answered) setHeldSynced(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  // All balances' Receive and Exchange menus.
+  const [homeMenu, setHomeMenu] = useState<"receive" | "exchange" | null>(null);
+  // The Bank & card page, opened from the home's Bank & card card.
+  const [bankPageOpen, setBankPageOpen] = useState(false);
+  // The whole combined history, opened from "See all".
+  const [activityOpen, setActivityOpen] = useState(false);
   const [onchainToArkadeAvailableSats, setOnchainToArkadeAvailableSats] = useState<number | null>(
     null,
   );
@@ -587,9 +634,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   // destination rail the move named is the only thing that says which.
   // Sats the Move sheet already collected. Null when the top-up was opened on
   // its own (Add money), where the keypad is where the amount comes from.
-  // Buying bitcoin through Mercuryo. The order outlives this sheet, so nothing
-  // about a purchase depends on it staying open.
-  const buyFlow = useBitcoinBuyFlow();
   // Balances stranded on other chains, found by a throttled scan. A null result
   // (nothing found, or the scan failed) shows nothing.
   const [sweepResult, setSweepResult] = useState<SwapKitV2SweepResult | null>(null);
@@ -834,6 +878,11 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   // The app has one scanner. The home's scan button and a euro/dollar screen's
   // Send both open it, and it routes on what the code is, never on the page.
   const closeScanner = useCallback(() => setScanVisible(false), []);
+  // A scanned invoice that states its amount is reviewed over the scanner
+  // (operation.html 9): the scanner stays open, reading nothing, under it.
+  const [btcOverScanner, setBtcOverScanner] = useState(false);
+  // Which amount screen the last openSend opened.
+  const openedSendRef = useRef<"bitcoin" | "other">("other");
   // Each opening and closing of the scanner is a new session: a scan whose
   // recipient check outlives its session is dropped (#1783).
   const scanSessionRef = useRef(0);
@@ -883,12 +932,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     };
     list.push(bitcoinRail("onchain", t("screen.HomeScreen.railBitcoin"), BTC_LOGO, onchainSats));
     list.push(
-      bitcoinRail(
-        "arkade",
-        t("screen.HomeScreen.railBitcoinLightning"),
-        LIGHTNING_LOGO,
-        arkadeSats,
-      ),
+      bitcoinRail("arkade", t("screen.HomeScreen.railBitcoinLightning"), BTC_LOGO, arkadeSats),
     );
     // Listed unconditionally: gating it on the first read made the row appear
     // late and shove the rows under it down. Until the chain answers its figure
@@ -1013,87 +1057,28 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   // Which stable a Move from Cash spends: with money in one, that one; else the
   // main one.
   const cashOnly: "wallet" | "dollar" =
-    walletEur > 0 ? "wallet" : (usdcBalance ?? 0) > 0 ? "dollar" : cardSettleWalletRail(home);
+    walletEur > 0 ? "wallet" : (usdcBalance ?? 0) > 0 ? "dollar" : cardSettleWalletRail(heldFiat);
   const cashRail: "wallet" | "dollar" = cashOnly;
   // Which bitcoin rail a Move from Bitcoin spends: the funded one.
   const btcRail: "onchain" | "arkade" = onchainActive && onchainSats > 0 ? "onchain" : "arkade";
   const overviewImages = { bitcoin: BTC_LOGO, cash: EUR_FLAG, banking: VISA_LOGO };
   // The total counts what is known: a source that cannot be read is left out
-  // rather than turning the whole balance into a dash.
-  const total = formatFiat(sumAvailable(overviewGroups.map((group) => group.amountHome)), home, {
-    style: "glyph",
-  });
-  const homeFlag = home === "USD" ? USD_FLAG : EUR_FLAG;
-
-  const railOf = useCallback(
-    (key: RailKey | null) => homeRails.find((rail) => rail.key === key) ?? null,
-    [homeRails],
-  );
-
-  // A BTC->EUR swap is one movement seen from two rails: money LEAVING the
-  // bitcoin side and ARRIVING on the euro or card side. Each rail renders its
-  // own sign, which is why this cannot be one shared list.
-  const pendingFor = useCallback(
-    (key: RailKey | null): WealthPendingRow[] => {
-      if (!key) return [];
-      const rows: WealthPendingRow[] = [];
-      // THE RULE: a move shows on the screen it leaves and the screen it
-      // arrives on, and every screen asks the same list. The home has ONE card
-      // screen holding both pockets, so it asks for both: a move into the
-      // dollar pocket was written correctly and never drawn anywhere. The IBAN
-      // face states the card's euro pocket.
-      const railsHere: MoneyRail[] =
-        key === "visa"
-          ? ["visa", "visaUsd"]
-          : key === "onchain"
-            ? ["onchain", "arkade"]
-            : key === "wallet"
-              ? ["wallet", "dollar"]
-              : MONEY_RAILS.includes(key as MoneyRail)
-                ? [key as MoneyRail]
-                : [];
-      if (railsHere.length > 0) {
-        for (const row of inFlightRowsFor(moneyInFlight, railsHere)) {
-          const amount = row.leg.amount;
-          if (!(amount > 0)) continue;
-          const sign = row.direction === "out" ? "\u2212" : "+";
-          let figure: string;
-          let converted: string;
-          if (row.leg.unit === "sats") {
-            const sats = Math.max(0, Math.trunc(amount));
-            const value = satsToHome(sats);
-            figure = satsStr(sats);
-            converted = value === null ? UNKNOWN_FIGURE : `${sign} ${homeStr(value)}`;
-          } else {
-            const sats = fiatToSats(amount, row.leg.unit);
-            figure = heldStr(amount, row.leg.unit);
-            converted = sats === null ? UNKNOWN_FIGURE : `${sign} ${satsStr(sats)}`;
-          }
-          const rowRail = row.key.slice(row.key.lastIndexOf("-") + 1) as RailKey;
-          rows.push({
-            key: row.key,
-            onPress: () => setHistoryRail(historyRailFor(rowRail)),
-            label: t(`screen.HomeScreen.${row.label}`),
-            amount: `${sign} ${figure}`,
-            converted,
-          });
-        }
-      }
-      // The arkade rail's unspendable sats, as the board draws them: one
-      // spinner row above the history entry.
-      if (key === "onchain" && pendingVtxoSats > 0) {
-        rows.push({
-          key: "pending-vtxo-balance",
-          onPress: () => setHistoryRail("bitcoin"),
-          label: t("screen.BitcoinTransactionsModal.pendingBalanceLabel"),
-          amount: satsStr(pendingVtxoSats),
-          converted: homeStr(satsToHome(pendingVtxoSats)),
-        });
-      }
-      return rows;
-    },
-    [moneyInFlight, pendingVtxoSats, satsStr, heldStr, homeStr, satsToHome, fiatToSats],
-  );
+  // rather than turning the whole balance into a dash. The card counts once it
+  // is active (it reads 0 before), as home.html draws it.
+  const totalHome = sumAvailable(overviewGroups.map((group) => group.amountHome));
+  const total = formatFiat(totalHome, home, { style: "glyph" });
+  // Balances in bitcoin (Settings, display currency "Bitcoin"; Lennard, 24 Nov
+  // 2026): every home figure is written in sats. Otherwise the total keeps the
+  // display currency with the whole balance in sats under it, as Muun does it
+  // the other way round.
+  const inBitcoin = useBalanceInBitcoin();
+  const totalSats = totalHome === null ? null : fiatToSats(totalHome, home);
+  const unitGlyph = (homeValue: number | null) =>
+    inBitcoin
+      ? homeValue === null
+        ? UNKNOWN_FIGURE
+        : satsOrUnknown(fiatToSats(homeValue, home), true)
+      : homeGlyph(homeValue);
 
   // The transfer sheet is opened with the balance that pays (a send, a scan,
   // Send again); that decision lives and dies with the sheet.
@@ -1101,9 +1086,20 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
 
   // ── The one send flow ──────────────────────────────────────────────────
   // Balances a send can be paid from, in the order a tie is broken.
+  // One cash currency: the one set in Settings. The other stable is not a
+  // balance to pay from; money held in it is offered back as found money.
+  const mainCash = cardSettleWalletRail(heldFiat);
+  const otherCash: "wallet" | "dollar" = mainCash === "wallet" ? "dollar" : "wallet";
+  // A wallet nobody chose a cash currency for keeps paying from both stables,
+  // as before the setting: its other stable is never swapped away, so it
+  // must stay spendable.
   const sendBalances = useMemo(
-    () => SEND_BALANCES.filter((balance) => balance !== "onchain" || onchainActive),
-    [onchainActive],
+    () =>
+      SEND_BALANCES.filter(
+        (balance) =>
+          (balance !== "onchain" || onchainActive) && (!heldChosen || balance !== otherCash),
+      ),
+    [onchainActive, otherCash, heldChosen],
   );
   const sendHeld: Record<SendBalance, number> = {
     wallet: walletEur,
@@ -1111,6 +1107,9 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     arkade: arkadeSats,
     onchain: onchainActive ? onchainSats : 0,
   };
+  // What each balance holds, as "Pay from" writes it: "€ 100.00", "₿ 318 000 · € 299.86".
+  const satsWithHome = (sats: number) =>
+    `${satsGlyph(sats)} \u00b7 ${formatFiat(satsToHome(sats), home, { style: "glyph" })}`;
   // The same balances largest first, in the display currency (#1728): the
   // pickers list them so, and with no card to start from a send opens on the
   // largest that can pay. A balance with no rate yet keeps its place at the end.
@@ -1128,22 +1127,22 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     wallet: {
       label: t("screen.HomeScreen.railEuro"),
       image: EUR_FLAG,
-      held: heldStr(walletEur, "EUR"),
+      held: heldGlyph(walletEur, "EUR"),
     },
     dollar: {
       label: t("screen.HomeScreen.railDollar"),
       image: USD_FLAG,
-      held: heldStr(usdcBalance ?? 0, "USD"),
+      held: heldGlyph(usdcBalance ?? 0, "USD"),
     },
     arkade: {
       label: t("screen.HomeScreen.railBitcoinLightning"),
-      image: LIGHTNING_LOGO,
-      held: satsStr(arkadeSats),
+      image: BTC_LOGO,
+      held: satsWithHome(arkadeSats),
     },
     onchain: {
       label: t("screen.HomeScreen.railBitcoin"),
       image: BTC_LOGO,
-      held: satsStr(onchainSats),
+      held: satsWithHome(onchainSats),
     },
   };
   // Only the balances that can pay this recipient; the rest are not offered.
@@ -1157,11 +1156,38 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         image: sendBalanceLook[balance].image,
       }));
 
+  // `keepScanner`: a review over the scanner was closed, back to the camera.
+  const closeBtcSend = (keepScanner?: boolean) => {
+    setSend(null);
+    setBtcSendSource(null);
+    setBtcSendPrefill(undefined);
+    setBtcSendPayout(undefined);
+    setBtcSendAmountSats(undefined);
+    if (btcOverScanner) {
+      setBtcOverScanner(false);
+      if (keepScanner !== true) closeScanner();
+    }
+  };
+  const closeWalletSend = () => {
+    setSend(null);
+    walletSend.setIsSendToWalletVisible(false);
+    walletSend.setSendToWalletRail(null);
+    walletSend.setSendToWalletPayout(null);
+  };
+  // An amount screen's Back: the recipient step opens on top, then the amount
+  // screen closes underneath once the step has slid in (no flash of the home).
+  const backToRecipientStep = (closeAmount: () => void) => {
+    setRecipientPrefill(null);
+    setRecipientSheetOpen(true);
+    setTimeout(closeAmount, SEND_SCREEN_HANDOVER_MS);
+  };
+
   // The amount screen that pays `recipient` from `balance`: the transfer sheet,
   // the Bitcoin send, or the Move card when it swaps on the way.
   const openSend = (recipient: SendRecipient, balance: SendBalance): boolean => {
     const route = recipientRoute(balance, recipient);
     if (!route) return false;
+    openedSendRef.current = route.kind === "bitcoin-direct" ? "bitcoin" : "other";
     setSend({ recipient, balance });
     if (route.kind === "payout-direct") {
       if (!recipient.payout) return false;
@@ -1203,7 +1229,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
           ? settleAsset.startsWith("EUR")
             ? "EUR"
             : "USD"
-          : route.asset === "USDC" || (route.asset === null && home === "USD")
+          : route.asset === "USDC" || (route.asset === null && heldFiat === "USD")
             ? "USD"
             : "EUR";
     // A request that names its amount is received exactly, whatever pays it.
@@ -1224,6 +1250,9 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         : {}),
     });
     setMoveLock("to");
+    setMoveSources(null);
+    setMovePreset(undefined);
+    setCashSwitch(null);
     setSwapFrom(balance);
     setSwapTo(SEND_RECIPIENT_RAIL as RailKey);
     setSwapVisible(true);
@@ -1293,6 +1322,20 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     }
   };
 
+  // The attempt that saves a recipient the user named. The token rides on the
+  // recipient, so a balance switch keeps the attempt.
+  const saveToken = send?.recipient.saveToken;
+  const saveContactOffer =
+    send?.recipient.saveName && saveToken != null ? { token: saveToken } : null;
+  // A send reported success with the attempt it was confirmed with: that
+  // attempt's named recipient becomes a contact. A
+  // payment opened any other way (eSIM invoice, scan, Send again) reports no
+  // token and saves nothing.
+  const saveSentContact = (token: number | undefined) => {
+    const pending = saveSlotRef.current.take(token);
+    if (pending) void saveSentRecipient(pending.book, pending.recipient);
+  };
+
   // For callbacks handed to other screens: always the current routeSend.
   const routeSendRef = useRef(routeSend);
   routeSendRef.current = routeSend;
@@ -1306,7 +1349,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       category,
       recipient,
       held: sendHeld,
-      main: cardSettleWalletRail(home),
+      main: cardSettleWalletRail(heldFiat),
     });
     return balance ? openSend(recipient, balance) : false;
   };
@@ -1402,85 +1445,107 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   const sendScanned = async (
     input: SendRecipient | (() => Promise<SendRecipient | string>),
     started?: readonly SendBalance[],
-  ): Promise<string | undefined> => {
+  ): Promise<string | undefined | typeof SCAN_STAYS_OPEN> => {
     const from = started ?? sendStartRef.current;
+    let overScanner = false;
     const result = await scannedSend(input, {
       session: () => scanSessionRef.current,
       check: checkSendRecipient,
-      route: (recipient) => routeSend(recipient, from),
+      route: (recipient) => {
+        // Scanned from the recipient step, an address no one has yet: back to
+        // the step on its Bitcoin wallet form, so it can be named first.
+        const address = scanFromSend ? nameableScan(recipient) : null;
+        if (!address) {
+          const opened = routeSend(recipient, from);
+          // Everything is given and Bitcoin pays it: straight to its review.
+          overScanner =
+            opened &&
+            openedSendRef.current === "bitcoin" &&
+            isCompleteInvoice(
+              recipient.destinations.map((d) => d.raw),
+              Date.now(),
+            );
+          return opened;
+        }
+        setRecipientPrefill(address);
+        setRecipientSheetOpen(true);
+        return true;
+      },
     });
     if (result.kind === "stale") return undefined;
     if (result.kind === "refused") return result.message;
     if (result.kind === "unroutable") return t("screen.HomeScreen.scanNothingToSend");
+    if (overScanner) {
+      setBtcOverScanner(true);
+      return SCAN_STAYS_OPEN;
+    }
     setTimeout(closeScanner, SEND_SCREEN_HANDOVER_MS);
     return undefined;
   };
 
-  // What the open home card holds, one row per rail: Bitcoin = Onchain and
-  // Lightning, Cash = euro and dollar, Visa & Banking = the money on the card in
-  // each currency it holds. Tapping a row opens its rail's history, except the
-  // bitcoin rows: Bitcoin has one history for both rails, opened below them.
-  const groupBalanceRows: WealthBalanceRow[] = useMemo(() => {
-    if (openRail === "onchain") {
-      // The two bitcoin rows state their own balances only: the one history
-      // below lists both rails together, so a row of its own is not a way in.
-      // Largest first (#1728); both are sats, so they compare as they are.
-      const bySats: Record<string, number> = { onchain: onchainSats, arkade: arkadeSats };
-      return sortByValueDescending<WealthBalanceRow>(
-        [
-          {
-            key: "onchain",
-            label: t("screen.HomeScreen.rowOnchain"),
-            image: BTC_LOGO,
-            figure: listSatsStr(onchainSats),
-          },
-          {
-            key: "arkade",
-            label: t("screen.HomeScreen.rowLightning"),
-            image: LIGHTNING_LOGO,
-            figure: listSatsStr(arkadeSats),
-          },
-        ],
-        (row) => bySats[row.key],
-      );
-    }
-    if (openRail === "wallet") {
-      // Euro and dollar compare in the display currency; without a rate they
-      // keep their order (#1728).
-      const byHome: Record<string, number | null> = {
-        wallet: toHome(walletEur, "EUR"),
-        dollar: toHome(usdcBalance ?? 0, "USD"),
-      };
-      return sortByValueDescending<WealthBalanceRow>(
-        [
-          {
-            key: "wallet",
-            label: t("screen.HomeScreen.railEuro"),
-            image: EUR_FLAG,
-            figure: heldList(walletEur, "EUR"),
-            onPress: () => setHistoryRail("wallet"),
-          },
-          {
-            key: "dollar",
-            label: t("screen.HomeScreen.railDollar"),
-            image: USD_FLAG,
-            figure: heldList(usdcBalance ?? 0, "USD"),
-            onPress: () => setHistoryRail("dollar"),
-          },
-        ],
-        (row) => byHome[row.key],
-      );
-    }
-    // Visa & Banking states its balance on the card itself.
-    return [];
-  }, [openRail, onchainSats, arkadeSats, walletEur, usdcBalance, listSatsStr, heldList, toHome]);
+  // A wallet nobody chose a cash currency for takes the stable it already
+  // holds most of, once, and keeps it (never the display currency, which is
+  // purely display; Lennard, 26 Nov 2026). Only once both balances and the
+  // rate between them are known, and after the relays answered, so a choice
+  // made on another device wins first.
+  useEffect(() => {
+    if (!heldSynced || !heldCurrencyService.needsDefault()) return;
+    const pick = defaultHeldCurrency({
+      euro: walletBalance,
+      dollar: usdcBalance === null ? null : convertFiat(usdcBalance, "USD", "EUR", fxRates),
+    });
+    if (pick) void heldCurrencyService.adoptDefault(pick);
+  }, [heldSynced, walletBalance, usdcBalance, fxRates]);
+
+  // Money in the other stable (sent in it, or held from before a switch) is
+  // swapped into the cash currency by itself: no row, no question. One swap at
+  // a time, never twice for the same reading, not while money already leaves
+  // it, and only once this wallet's cash currency was read from the relays.
+  // Only for a cash currency the user chose: a default never moves money
+  // (sentinel review of #1875, 26 Nov 2026).
+  const otherCashReading = otherCash === "wallet" ? walletBalance : usdcBalance;
+  const cashSwapTakenRef = useRef<string | null>(null);
+  const cashSwapRunningRef = useRef(false);
+  const [cashSwapEnded, setCashSwapEnded] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `cashSwapEnded` re-checks when a swap ends
+  useEffect(() => {
+    if (!heldSynced || !heldChosen || cashSwitch) return;
+    const key = `${otherCash}:${otherCashReading ?? 0}`;
+    const step = cashSwapStep({
+      running: cashSwapRunningRef.current,
+      leaving: inFlightRowsFor(moneyInFlight, [otherCash]).length > 0,
+      reading: otherCashReading,
+      key,
+      taken: cashSwapTakenRef.current,
+    });
+    if (step === "reset") cashSwapTakenRef.current = null;
+    const amount = cashSwapAmount(otherCashReading);
+    const from = RAIL_SWAP_ASSET[otherCash];
+    const to = RAIL_SWAP_ASSET[mainCash];
+    if (step !== "start" || amount === null || !from || !to) return;
+    cashSwapTakenRef.current = key;
+    cashSwapRunningRef.current = true;
+    void autoSwapStable({ from, to, amount }).finally(() => {
+      cashSwapRunningRef.current = false;
+      setCashSwapEnded((n) => n + 1);
+    });
+  }, [
+    heldSynced,
+    heldChosen,
+    cashSwitch,
+    otherCash,
+    mainCash,
+    otherCashReading,
+    moneyInFlight,
+    cashSwapEnded,
+  ]);
 
   // Money on the card in the currency it does not settle in. It cannot be
   // spent through the card's one currency, so it is offered back as found
   // money, whatever the amount: withdrawn to the wallet holding that currency.
   // The app no longer swaps it through Wirex FX, which took the payment and
   // then refused to run the swap.
-  const cardOtherFiat: FiatCode = home === "USD" ? "EUR" : "USD";
+  const cardOtherFiat: FiatCode = heldFiat === "USD" ? "EUR" : "USD";
   const cardOtherReading = cardActive ? wirex.balancesByFiat?.[cardOtherFiat] : undefined;
 
   const cardOtherHeld = foundMoneyAmount(cardOtherReading) ?? 0;
@@ -1521,8 +1586,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     // Null until a /wallet read establishes it. The total on its own says
     // NOTHING about the split, so the settlement balance may not be stated from it.
     const byFiat = cardActive ? wirex.balancesByFiat : null;
-    const held = byFiat ? (byFiat[home] ?? 0) : null;
-    const heldSats = held === null ? null : fiatToSats(held, home);
+    const held = byFiat ? (byFiat[heldFiat] ?? 0) : null;
+    const heldSats = held === null ? null : fiatToSats(held, heldFiat);
     return rails.flatMap((rail): Rail[] => {
       if (rail.key === "onchain" && moveReservesOnchainFee(swapFrom, swapTo)) {
         const available = onchainToArkadeAvailableSats;
@@ -1560,20 +1625,20 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         {
           ...rail,
           available: held,
-          amount: held === null ? UNKNOWN_FIGURE : heldStr(held, home),
+          amount: held === null ? UNKNOWN_FIGURE : heldStr(held, heldFiat),
           converted: satsOrUnknown(heldSats),
-          listFigure: held === null ? UNKNOWN_FIGURE : heldList(held, home),
+          listFigure: held === null ? UNKNOWN_FIGURE : heldList(held, heldFiat),
           homeValue: held,
           glyph:
             held === null
               ? { amount: UNKNOWN_FIGURE, converted: UNKNOWN_FIGURE }
-              : { amount: heldGlyph(held, home), converted: satsOrUnknown(heldSats, true) },
+              : { amount: heldGlyph(held, heldFiat), converted: satsOrUnknown(heldSats, true) },
         },
       ];
     });
   }, [
     rails,
-    home,
+    heldFiat,
     swapFrom,
     swapTo,
     onchainToArkadeAvailableSats,
@@ -1590,33 +1655,20 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     satsOrUnknown,
   ]);
 
-  // The home's three cards: Bitcoin, Cash, Visa & Banking. Each card's figure
-  // is its overview group's, in the display currency.
-  const carouselRails = overviewGroups.map((group) => ({
-    key: group.rail as RailKey,
-    label: overviewLabels[group.key],
-    image: overviewImages[group.key],
-    // Cash holds both pockets, so its card shows both flags, display currency first.
-    images:
-      group.key === "cash"
-        ? [homeFlag, homeFlag === USD_FLAG ? EUR_FLAG : USD_FLAG]
-        : [group.key === "bitcoin" ? BTC_LOGO : VISA_LOGO],
-    accent: group.key === "bitcoin" ? "orange" : group.key === "cash" ? "lilac" : "neutral",
-    amount: overviewFigure(group.amountHome, home),
-  })) satisfies { key: RailKey; accent: Accent }[];
+  // The partner account (Visa & Banking): its figure on the Bank & card card
+  // and page. Bitcoin and Cash are rows in the wallet block.
+  const carouselRails = overviewGroups
+    .filter((group) => group.key === "banking")
+    .map((group) => ({
+      key: group.rail as RailKey,
+      label: overviewLabels[group.key],
+      image: overviewImages[group.key],
+      images: [VISA_LOGO],
+      accent: "neutral" as const,
+      amount: overviewFigure(group.amountHome, home),
+      homeValue: group.amountHome,
+    })) satisfies { key: RailKey; accent: Accent }[];
 
-  // Total Balance is the starting/reset state; balances never select a rail.
-  const selectOverviewRail = useCallback((key: RailKey | null) => {
-    setOpenRail(key);
-    setCarouselNavigationRevision((revision) => revision + 1);
-  }, []);
-
-  const carouselRailKey = homeCarouselEligibleKey(
-    carouselRails.map((rail) => rail.key),
-    openRail,
-  );
-  const openedRail = railOf(openRail);
-  const carouselOpenedRail = carouselRails.find((rail) => rail.key === carouselRailKey) ?? null;
   // Activation CTA gate: the rails are "inactive" until the card is actually
   // USABLE — `isApproved` alone flips true the moment Sumsub approves, while
   // card/balance/smart-account provision moments later. In that window the
@@ -1634,40 +1686,28 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   };
   const wirexActivation = wirexActivationStep(wirexActivationInput);
   const wirexRailsNeedActivation = wirexActivation !== "ready";
-  const inactiveWirexRailSelected =
-    wirexRailsNeedActivation && (carouselRailKey === "visa" || carouselRailKey === "iban");
-  // The detail screen leads with whichever currency the home is showing, and
-  // flips with the same control.
-  const assetView: WealthAssetView | null = openedRail
-    ? {
-        label: openedRail.label,
-        accent: openedRail.accent,
-        primary: openedRail.glyph.amount,
-        secondary: openedRail.glyph.converted,
-      }
-    : null;
 
   // Funds the server has classified as sweep_ready but that no sweep has moved
   // yet. The sweep is client-only and runs from the unlock modal alone, so a
   // modal that was dismissed (or never opened) leaves nothing on screen saying
   // sats are waiting. This row is that surface, and tapping it reopens the modal.
-  const cardFoundExtra =
-    openRail === "visa" && cardFoundClaimable ? (
-      <List>
-        <ListAction
-          accessibilityLabel={t("screen.SweepClaimSheet.title")}
-          onPress={() => setCardFoundVisible(true)}
-        >
-          <ListActionLeadingAvatar source={cardOtherFiat === "USD" ? USD_FLAG : EUR_FLAG} />
-          <ListActionText>{t("screen.SweepClaimSheet.title")}</ListActionText>
-          <ListActionTextMuted>{heldList(cardOtherHeld, cardOtherFiat)}</ListActionTextMuted>
-          <ListActionTrailIcon name="chevron-right" />
-        </ListAction>
-      </List>
-    ) : null;
+  const cardFoundExtra = cardFoundClaimable ? (
+    <List>
+      <ListAction
+        accessibilityLabel={t("screen.SweepClaimSheet.title")}
+        onPress={() => setCardFoundVisible(true)}
+      >
+        <ListActionLeadingAvatar source={cardOtherFiat === "USD" ? USD_FLAG : EUR_FLAG} />
+        <ListActionText>{t("screen.SweepClaimSheet.title")}</ListActionText>
+        <ListActionTextMuted>{heldList(cardOtherHeld, cardOtherFiat)}</ListActionTextMuted>
+        <ListActionTrailIcon name="chevron-right" />
+      </ListAction>
+    </List>
+  ) : null;
 
   const pendingSweepExtra =
-    openRail === "onchain" && unlockState.boardingSweepReadyCount > 0 ? (
+    // Bitcoin has no page of its own: the row sits on the home.
+    unlockState.boardingSweepReadyCount > 0 ? (
       <List>
         <ListAction
           accessibilityLabel={t("screen.AssetScreen.pendingSweepA11yLabel", {
@@ -1686,72 +1726,27 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       </List>
     ) : null;
 
-  const receiveAddress = (() => {
-    switch (receiveRail) {
-      // The Lightning address first: any Lightning wallet can pay it, and it
-      // lands in Arkade (server-owned receive, claimed with the app closed).
-      case "arkade":
-        return {
-          primary: {
-            label: t("screen.HomeScreen.receiveLabelLightning"),
-            value: username ? nuriLightningAddress(username) : null,
-          },
-          secondary: {
-            label: t("screen.HomeScreen.receiveLabelInstant"),
-            value: addressSnapshot.currentAddress,
-          },
-          ...(addressSnapshot.musig2Address
-            ? {
-                more: [
-                  {
-                    label: t("screen.HomeScreen.receiveLabelOnchain"),
-                    value: addressSnapshot.musig2Address,
-                  },
-                ],
-              }
-            : {}),
-        };
-      case "onchain":
-        return {
-          primary: {
-            label: t("screen.HomeScreen.receiveLabelOnchain"),
-            value: addressSnapshot.musig2Address,
-          },
-        };
-      // The EVM rails answer with the NAME first and keep the address behind the
-      // flip: the name is the half a person can read back. With no handle
-      // registered the sheet falls through to the address on its own.
-      case "wallet":
-      case "dollar":
-        return {
-          // The QR carries the 0x address on both faces: every wallet can scan it.
-          primary: {
-            label: t("screen.WalletScreen.ensNameLabel"),
-            value: ensName,
-            qrValue: evmAddress,
-          },
-          secondary: { label: t("screen.HomeScreen.receiveLabelEvm"), value: evmAddress },
-        };
-      default:
-        return { primary: { label: "", value: null } };
-    }
-  })();
-
-  // A bitcoin rail opened without its address loads one instead of waiting to
-  // be asked. The retry below covers a generation that FAILED; this covers the
-  // case where none ever ran here — the startup hydrate was the only attempt
-  // per launch, and a login clears both address caches before hydrating, so one
-  // failed wallet init left the sheet empty until the app restarted. The rail
-  // and both addresses are the deps, so a failed attempt cannot re-trigger
-  // itself, and reopening the sheet is a fresh attempt. No biometrics.
+  // The Lightning balance's address is made when the bitcoin receive screen
+  // opens without one: the startup hydrate was the only other attempt, and a
+  // failed wallet init left the screen empty until the app restarted. No
+  // biometrics.
   useEffect(() => {
-    if (receiveRail === "arkade" && !addressSnapshot.currentAddress) {
+    if (receiveScreen === "bitcoin" && !addressSnapshot.currentAddress) {
       void walletService.generateNewAddress();
     }
-    if (receiveRail === "onchain" && !addressSnapshot.musig2Address) {
-      void hydrateMusig2Address();
-    }
-  }, [receiveRail, addressSnapshot.currentAddress, addressSnapshot.musig2Address]);
+  }, [receiveScreen, addressSnapshot.currentAddress]);
+  // The payment link everyone can open (the one Settings shows).
+  // The pay page has its own address (pay.nuri.com, #2020), on web too.
+  const receivePayLink = username ? payLinkUrl(PAY_LINK_ORIGIN, username) : null;
+  // Back on a receive screen: its menu opens on top, then the screen closes.
+  const backToReceiveMenu = () => {
+    setHomeMenu("receive");
+    setTimeout(() => setReceiveScreen(null), SEND_SCREEN_HANDOVER_MS);
+  };
+  const openReceiveScreen = (screen: "bitcoin" | "link" | "bank") => {
+    setReceiveScreen(screen);
+    setTimeout(() => setHomeMenu(null), SEND_SCREEN_HANDOVER_MS);
+  };
 
   // The Wirex faces have nothing to show before there is an account, so they
   // start the signup instead of opening an empty detail screen. An account that
@@ -1770,7 +1765,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         else onboarding.start();
         return;
       }
-      setOpenRail(homeGroupOf(key));
+      // One screen now: the card's own place is the Bank & card page.
+      if (key === "iban" || key === "visa" || key === "visaUsd") setBankPageOpen(true);
     },
     [
       wirexRailsNeedActivation,
@@ -1800,17 +1796,15 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         try {
           lifecycle.closeAll();
           cancelMoveHandoff();
-          setOpenRail(null);
-          setCarouselNavigationRevision((revision) => revision + 1);
           closeSettings();
           setAddressBookOpen(false);
           setEsimOpen(false);
-          setReceiveRail(null);
+          setReceiveScreen(null);
           setHistoryRail(null);
           setScanVisible(false);
+          setBtcOverScanner(false);
           setSwapVisible(false);
-          setCardSheet(null);
-          setCardPickFor(null);
+          setHomeMenu(null);
           setRecipientSheetOpen(false);
           setSend(null);
           setBtcSendSource(null);
@@ -1818,7 +1812,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
           setBtcSendPayout(undefined);
           setSweepResult(null);
           setCardFoundVisible(false);
-          setDetailsChoiceVisible(false);
+          setBankPageOpen(false);
           // A link parked for a home that never opened it must not fire after the
           // takeover that just asked everything to close.
           clearPendingHomeRail();
@@ -1830,6 +1824,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
           walletSend.closeAll();
           onboarding.cancel();
           cardPayout.closeAll();
+          // A takeover (lock, reset, sign-out) ends every armed attempt.
+          saveSlotRef.current.clear();
           ukPayout.closeAll();
         } catch {}
       }),
@@ -1863,19 +1859,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     return void reveal.reveal({ id: cardId });
   }, [reveal.open, reveal.reveal, wirex.card?.id, wirex.isAccountBlocked, wirex.isFrozen]);
   const openBankDetails = useCallback(() => reveal.open("bank"), [reveal.open]);
-  // Details on Visa & Banking asks which one first.
-  const [detailsChoiceVisible, setDetailsChoiceVisible] = useState(false);
-
-  // Details on a home card: Visa & Banking opens its details sheet, Bitcoin and
-  // Cash their receive addresses.
-  const receiveFromRail = useCallback(
-    (key: RailKey | null) => {
-      if (key === "visa") return openCardDetails();
-      if (key === "iban") return openBankDetails();
-      setReceiveRail(key === "onchain" ? "arkade" : key);
-    },
-    [openCardDetails, openBankDetails],
-  );
 
   // A support deep link (`show-iban` / `show-card-number`) parks its target and
   // this drains it once the matching Wirex data exists. App opens the rail's
@@ -2041,6 +2024,30 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     [sendAgainFromContact, handleSendAgain],
   );
 
+  // The wallet's one history on All balances: every Cash, Bitcoin and bank
+  // payment, read the way a contact's page reads them (never a prompt), pending
+  // first, then newest. Read on open and when a payment refreshes the lists.
+  const walletActivity = useContactActivity(true, true, {
+    onSendAgainCash: (address, rail) => {
+      setActivityOpen(false);
+      routeSendRef.current({ destinations: [baseDestination(address)], person: null }, [rail]);
+    },
+    onSendAgainBank: (counterparty) => {
+      setActivityOpen(false);
+      handleSendAgain(counterparty);
+    },
+  });
+  // Through a ref: `load` is a new function every time a read starts or ends,
+  // so an effect keyed on it read the whole history again after every read,
+  // without end.
+  const loadWalletActivityRef = useRef(walletActivity.load);
+  loadWalletActivityRef.current = walletActivity.load;
+  useEffect(() => {
+    loadWalletActivityRef.current();
+    return EventBus.on("transactions:refresh", () => loadWalletActivityRef.current());
+  }, []);
+  const walletHistory = useMemo(() => activityOrder(walletActivity.items), [walletActivity.items]);
+
   // "Add to address book" on an activity row: close the history and open the
   // book's add form on that recipient.
   const [addressBookSaveRequest, setAddressBookSaveRequest] = useState<SaveOffer | null>(null);
@@ -2068,8 +2075,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   );
   const railFiatOf = useCallback(
     (key: string | null | undefined): FiatCode =>
-      key === SEND_RECIPIENT_RAIL ? (sendSwap?.fiat ?? home) : railFiat(key, home),
-    [sendSwap, home],
+      key === SEND_RECIPIENT_RAIL ? (sendSwap?.fiat ?? heldFiat) : railFiat(key, heldFiat),
+    [sendSwap, heldFiat],
   );
   const swapCounterValue = useCallback(
     (typed: number, focus: "from" | "to"): number | null => {
@@ -2113,8 +2120,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   // Wirex's own load, and a Move opened before that answer would otherwise cache
   // "no card destination" and keep it after the address was there all along.
   const cardSwapTargetOf = useCallback(
-    (toRailKey: string) => cardSwapTargetFor(swapFrom, toRailKey, wirex.depositAddress, home),
-    [swapFrom, wirex.depositAddress, home],
+    (toRailKey: string) => cardSwapTargetFor(swapFrom, toRailKey, wirex.depositAddress, heldFiat),
+    [swapFrom, wirex.depositAddress, heldFiat],
   );
 
   // A chooser hands over to the Move card the way every other sheet hand-off
@@ -2131,40 +2138,32 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       const source = from === "iban" ? "visa" : from;
       const target = to === "iban" ? "visa" : to;
       setSwapFrom(source);
-      const allowed = moveDestinationsForKey(source, home) as RailKey[] | null;
+      const allowed = moveDestinationsForKey(source, heldFiat) as RailKey[] | null;
       setSwapTo(allowed && (!target || !allowed.includes(target)) ? allowed[0] : target);
     },
-    [home],
+    [heldFiat],
   );
 
   useEffect(() => cancelMoveHandoff, [cancelMoveHandoff]);
-
-  const openSwap = useCallback(
-    (from: RailKey | null) => {
-      const isBtc = (k: RailKey) => k === "arkade" || k === "onchain";
-      // A home card names its group; the move starts on the rail that spends.
-      const source = from === "onchain" ? btcRail : from === "wallet" || !from ? cashRail : from;
-      // Named, not "the first row that isn't bitcoin": the euro wallet is the
-      // counterparty a bitcoin move defaults to, and row order is the product's
-      // to change without moving that default onto the dollar.
-      const target = isBtc(source) ? "wallet" : (rails.find((r) => isBtc(r.key))?.key ?? "arkade");
-      setSendSwap(null);
-      setMoveLock(null);
-      setMovePair(source, target);
-      setSwapVisible(true);
-    },
-    [rails, setMovePair, btcRail, cashRail],
-  );
 
   // The Move sheet opened from a card: Add money fixes the card as the
   // destination; Send only preselects the card as the source, and every
   // source stays pickable (null).
   const openLockedMove = useCallback(
-    (from: RailKey, to: RailKey, lock: "to" | null) => {
+    (
+      from: RailKey,
+      to: RailKey,
+      lock: "to" | null,
+      sources: RailKey[] | null = null,
+      preset: { amount: number; cashSwitch: DisplayCurrency } | null = null,
+    ) => {
       cancelMoveHandoff();
       moveHandoffTimerRef.current = setTimeout(() => {
         moveHandoffTimerRef.current = null;
         setSendSwap(null);
+        setMoveSources(sources);
+        setMovePreset(preset?.amount);
+        setCashSwitch(preset?.cashSwitch ?? null);
         setMoveLock(lock);
         setMovePair(from, to);
         setSwapVisible(true);
@@ -2172,96 +2171,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     },
     [cancelMoveHandoff, setMovePair],
   );
-
-  const settleWallet = cardSettleWalletRail(home);
-  // The two buttons on a card. Send on Cash or Bitcoin is the one send flow:
-  // its recipient step first, and the card's own balances preferred to pay.
-  const openCardSheet = useCallback(
-    (kind: "add" | "send", card: HomeCard) => {
-      if (kind === "send" && (card === "wallet" || card === "onchain")) {
-        sendStartRef.current = cardSendStart(card, settleWallet);
-        return handOff(() => setRecipientSheetOpen(true));
-      }
-      setCardSheet({ kind, card });
-    },
-    [settleWallet, handOff],
-  );
-  const onCardButton = useCallback(
-    (kind: "add" | "send") => {
-      const card = carouselRailKey as HomeCard | null;
-      // Send from the total goes straight to the recipient: the balance that
-      // pays is picked on the amount screen.
-      if (!card && kind === "send") {
-        sendStartRef.current = [];
-        return setRecipientSheetOpen(true);
-      }
-      if (!card) return setCardPickFor(kind);
-      openCardSheet(kind, card);
-    },
-    [carouselRailKey, openCardSheet],
-  );
-
-  const addMoneyItems = (card: HomeCard) => [
-    {
-      key: "balances",
-      icon: "transfer-vertical" as const,
-      accent: "lilac" as const,
-      label: t("screen.HomeScreen.addFromBalances"),
-    },
-    card === "visa"
-      ? {
-          key: "bank",
-          icon: "bank" as const,
-          accent: "lilac" as const,
-          label: t("screen.HomeScreen.addByBankTransfer"),
-          // Bank details need the IBAN, which can come after the card.
-          disabled: !wirexBankReady,
-        }
-      : {
-          key: "receive",
-          icon: "qr" as const,
-          accent: "lilac" as const,
-          label: t("screen.HomeScreen.addReceive"),
-        },
-    ...(card === "onchain"
-      ? [
-          {
-            key: "buy",
-            icon: "apple" as const,
-            accent: "neutral" as const,
-            label: t("screen.HomeScreen.addMoneyPay"),
-          },
-        ]
-      : []),
-  ];
-
-  const onAddMoney = (card: HomeCard, key: string) => {
-    setCardSheet(null);
-    switch (key) {
-      case "balances": {
-        const to: RailKey =
-          card === "onchain" ? "arkade" : card === "wallet" ? settleWallet : "visa";
-        const from: RailKey =
-          card === "onchain" ? cashRail : card === "wallet" ? btcRail : settleWallet;
-        return openLockedMove(from, to, "to");
-      }
-      case "receive":
-        return handOff(() => setReceiveRail(card === "onchain" ? "arkade" : settleWallet));
-      case "bank":
-        return handOff(openBankDetails);
-      case "buy":
-        return buyFlow.open();
-    }
-  };
-
-  // Send on Visa & Banking: Cash and Bitcoin go through the one send flow.
-  const onSend = (key: string) => {
-    setCardSheet(null);
-    if (key === "balances") return openLockedMove("visa", settleWallet, null);
-    if (key === "card") return void cardPayout.start();
-    if (key === "uk") return void ukPayout.start();
-    return wirexSend.startSepa();
-  };
 
   // The moves with no exchange in them. The Move sheet prices and runs every
   // pair the swap contract names on both ends; what reaches here is the rest —
@@ -2303,11 +2212,15 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   // hold that state and refuse another attempt rather than inviting the user to
   // withdraw the same money twice.
   const runCardToWallet = useCallback(
-    async (amount: number, asset: WirexWithdrawAsset) => {
+    async (amount: number, asset: WirexWithdrawAsset, onSubmitted?: () => void) => {
       if (!(amount > 0)) return;
+      // The second approval is asked for seconds after the first and signed by
+      // this app: where the phone grants it, leaving the app in between still
+      // finishes the withdrawal.
+      const release = holdBackgroundTime("card-withdraw");
       try {
         await withCardTransferPill(
-          () => wirexSend.handleWithdraw(stableAmountText(amount), asset),
+          () => wirexSend.handleWithdraw(stableAmountText(amount), asset, { onSubmitted }),
           null,
           // Completed on the pill and the rows leaving are one moment.
           { completesOnResolve: true, inFlightIdOf: (done) => done?.inFlightId },
@@ -2328,6 +2241,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         }).catch(() => {});
         if (unresolved) throw Object.assign(error, { unresolved: true });
         throw error;
+      } finally {
+        release();
       }
     },
     [wirexSend.handleWithdraw],
@@ -2336,8 +2251,52 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   // The amount travels with every hand-off that still needs a screen: a real
   // swap keeps its own, and opens on the figure the Move sheet already stated
   // instead of starting again at zero.
+  // Lightning <-> Onchain, asked when the Move review opens: what arrives and
+  // what it costs. Lightning to Onchain is the swap service's quote (held for
+  // the send, so the review's order uses the same price); Onchain to Lightning
+  // pays the miner fee on top of the amount.
+  // The exit total the Move review showed, so the exit can refuse to take more.
+  const reviewedExitRef = useRef<{ sats: number; debitSats: number } | null>(null);
+  const prepareBitcoinMove = useCallback(
+    async (sats: number): Promise<{ receiveSats: number; feeSats: number } | null> => {
+      const amount = Math.max(0, Math.trunc(sats));
+      if (!(amount > 0)) return null;
+      if (swapFrom === "arkade" && swapTo === "onchain") {
+        const toAddress = addressSnapshot.musig2Address.trim();
+        // Above the Lightning ceiling the move is a collaborative exit: the
+        // amount arrives exactly and the operator's exit fees come on top.
+        if (toAddress && moveExits(amount, swapFrom, swapTo)) {
+          reviewedExitRef.current = null;
+          const exitCost = await readArkadeExitCost();
+          const debitSats = exitCost ? exitSpendSats(amount, toAddress, exitCost) : Number.NaN;
+          if (!Number.isFinite(debitSats)) return null;
+          reviewedExitRef.current = { sats: amount, debitSats };
+          return { receiveSats: amount, feeSats: debitSats - amount };
+        }
+        const owner = (evmAddress || "").trim();
+        if (!toAddress || !owner) return null;
+        const cost = await prefetchArkadeToBitcoinQuote({ toAddress, sats: amount, owner });
+        return cost
+          ? {
+              receiveSats: cost.receiveSats,
+              feeSats: Math.max(0, cost.sendSats - cost.receiveSats),
+            }
+          : null;
+      }
+      if (swapFrom === "onchain" && swapTo === "arkade") {
+        return { receiveSats: amount, feeSats: await estimateOnchainSendFeeSats() };
+      }
+      return null;
+    },
+    [swapFrom, swapTo, addressSnapshot.musig2Address, evmAddress],
+  );
+
   const confirmSwap = useCallback(
-    async (sourceAmount: number): Promise<MoveOutcome> => {
+    async (
+      sourceAmount: number,
+      onSafeToLeave?: () => void,
+      consent?: ReviewConsent,
+    ): Promise<MoveOutcome> => {
       if (!swapFrom || !swapTo) return "unhandled";
 
       // Euro wallet ↔ card is the SAME euro on both ends. There is no rate, no
@@ -2347,32 +2306,73 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       // Returned, not fired and forgotten: the sheet holds the screen until the
       // transfer resolves and shows its own failure state, and it closes itself
       // on success.
-      const settleWallet = cardSettleWalletRail(home);
+      const settleWallet = cardSettleWalletRail(heldFiat);
       if (swapFrom === settleWallet && isCardRail(swapTo)) {
-        return (home === "USD" ? runDollarToCard : runEuroToCard)(sourceAmount).then(
+        return (heldFiat === "USD" ? runDollarToCard : runEuroToCard)(sourceAmount).then(
           () => "transferred" as const,
         );
       }
       // Out of the card, into the wallet holding its currency: the card unwraps
       // its settlement synthetic (WEUR to EURC, WUSD to USDC).
       if (isCardRail(swapFrom) && swapTo === settleWallet) {
-        return runCardToWallet(sourceAmount, home === "USD" ? "USDC" : "EURC").then(
-          () => "transferred" as const,
-        );
+        return runCardToWallet(
+          sourceAmount,
+          heldFiat === "USD" ? "USDC" : "EURC",
+          onSafeToLeave,
+        ).then(() => "transferred" as const);
       }
       // Bitcoin ↔ Bitcoin is not a swap — the two rails share one asset. Moving
       // arkade → on-chain is the SAME operation as sending arkade to an external
       // Bitcoin address, only the destination is this wallet's own MuSig2
-      // address: route it Lightning→Bitcoin (never a collaborative-exit
-      // offboard, which some vtxos cannot do instantly). The reverse direction
+      // address: route it Lightning→Bitcoin up to the live Lightning send
+      // ceiling, and above it by a collaborative exit (the operator charges a
+      // fee for fresh coins instead of refusing them). The reverse direction
       // still boards straight to the arkade boarding address.
       if (swapFrom === "arkade" && swapTo === "onchain") {
         const sats = Math.max(0, Math.trunc(sourceAmount));
         const toAddress = addressSnapshot.musig2Address.trim();
+        if (sats > 0 && toAddress && moveExits(sats, swapFrom, swapTo)) {
+          return withCardTransferPill(
+            () =>
+              offboardArkadeToOnchain({
+                toAddress,
+                amountSats: sats,
+                // No more than the review's total for exactly this amount.
+                maxDebitSats:
+                  reviewedExitRef.current?.sats === sats ? reviewedExitRef.current.debitSats : null,
+                ...(consent ? { onBeforeBroadcast: () => consent.whenConfirmed() } : {}),
+              }),
+            null,
+            {
+              preparing: true,
+              inFlightIdOf: (sent) => sent.txid,
+              // Prepared: its passkey waits for the review's tap, and the pill
+              // shows only after it.
+              ...(consent ? { liveAfter: consent.whenConfirmed() } : {}),
+            },
+          ).then(() => "transferred" as const);
+        }
         const owner = (evmAddress || "").trim();
         if (!(sats > 0) || !toAddress || !owner) return "unhandled";
-        // Route Lightning→Bitcoin (never a collaborative-exit offboard, which
-        // some vtxos cannot do instantly). runTransfer closes the sheet snappy
+        if (consent) {
+          // Prepared under the review: the order exists but shows and holds
+          // nothing, and its funding waits for the tap. The order's own pill
+          // carries it after that; the review lets go once the wallet's part
+          // is out (or after the cap), as a Bitcoin send's does.
+          const { orderId } = await sendArkadeToBitcoinViaLightning({
+            toAddress,
+            sats,
+            owner,
+            consent: { given: consent.given },
+          });
+          await consent.whenConfirmed();
+          await Promise.race([
+            whenV2MovePaid(orderId),
+            new Promise<void>((resolve) => setTimeout(resolve, 180_000)),
+          ]);
+          return "transferred";
+        }
+        // Up to the ceiling, route Lightning→Bitcoin. runTransfer closes the sheet snappy
         // and owns failure recovery; this resolves once the order is committed.
         return withCardTransferPill(
           () => sendArkadeToBitcoinViaLightning({ toAddress, sats, owner }),
@@ -2397,9 +2397,16 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
               toAddress,
               amountSats: sats,
               onchainSpendableSats,
+              ...(consent ? { beforeBroadcast: () => consent.whenConfirmed() } : {}),
             }),
           null,
-          { preparing: true, inFlightIdOf: (sent) => sent.txid },
+          {
+            preparing: true,
+            inFlightIdOf: (sent) => sent.txid,
+            // Prepared: built under the review, its passkey waits for the tap,
+            // and the pill shows only after it.
+            ...(consent ? { liveAfter: consent.whenConfirmed() } : {}),
+          },
         ).then(() => "transferred" as const);
       }
       // Every other unpriceable pair — the card out to bitcoin, for one — has no
@@ -2416,9 +2423,102 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       addressSnapshot.musig2Address,
       addressSnapshot.currentAddress,
       onchainSpendableSats,
-      home,
+      heldFiat,
     ],
   );
+
+  // What the Move sheet says, from the pair: Buy bitcoin, Sell bitcoin, Top up,
+  // Withdraw from, Move to <balance>, or Send to <someone> (operation.html 11-16).
+  const moveWords = (() => {
+    const cardName = t("screen.MoveSheet.visaCard");
+    const cardDigits = wirex.card?.last4 ? `\u00b7\u00b7\u00b7${wirex.card.last4}` : null;
+    const toLabel = moveRails.find((rail) => rail.key === swapTo)?.label ?? "";
+    if (cashSwitch) {
+      const title = t("screen.MoveSheet.titleSwitch", { currency: toLabel });
+      return {
+        heading: { title },
+        reviewTitle: title,
+        verb: t("screen.MoveSheet.verbSwitch"),
+        sendLabel: t("screen.MoveSheet.youSell"),
+      };
+    }
+    if (sendSwap) {
+      const who = sendHeader({
+        person: sendSwap.recipient.person,
+        identifier: sendSwap.address,
+      });
+      return {
+        heading: { title: t("component.SendToTopbar.sendTo"), name: who.name, detail: who.detail },
+        reviewTitle: t("component.SendReviewSheet.send"),
+        verb: t("component.SendReviewSheet.send"),
+        sendLabel: t("component.SendReviewSheet.youSend"),
+        reviewTo: { name: who.name, detail: who.detail },
+      };
+    }
+    if (isCardRail(swapTo)) {
+      return {
+        heading: { title: t("screen.MoveSheet.titleTopUp"), name: cardName, detail: cardDigits },
+        reviewTitle: t("screen.MoveSheet.titleTopUp"),
+        verb: t("screen.MoveSheet.titleTopUp"),
+        sendLabel: t("component.SendReviewSheet.youSend"),
+        sameOnArrival: !isBtcRail(swapFrom),
+      };
+    }
+    if (isCardRail(swapFrom)) {
+      return {
+        heading: { title: t("screen.MoveSheet.titleWithdraw"), name: cardName, detail: cardDigits },
+        reviewTitle: t("screen.MoveSheet.verbWithdraw"),
+        verb: t("screen.MoveSheet.verbWithdraw"),
+        sendLabel: t("component.SendReviewSheet.youSend"),
+        sameOnArrival: true,
+        fixedTo: { label: toLabel, image: mainCash === "wallet" ? EUR_FLAG : USD_FLAG },
+      };
+    }
+    const fromBtc = isBtcRail(swapFrom);
+    const toBtc = isBtcRail(swapTo);
+    if (toBtc && !fromBtc) {
+      return {
+        heading: { title: t("screen.MoveSheet.titleBuy") },
+        reviewTitle: t("screen.MoveSheet.titleBuy"),
+        verb: t("screen.MoveSheet.verbBuy"),
+        sendLabel: t("component.SendReviewSheet.youPay"),
+        bareWhenOneSource: true,
+      };
+    }
+    if (fromBtc && !toBtc) {
+      return {
+        heading: { title: t("screen.MoveSheet.titleSell") },
+        reviewTitle: t("screen.MoveSheet.titleSell"),
+        verb: t("screen.MoveSheet.verbSell"),
+        sendLabel: t("screen.MoveSheet.youSell"),
+        bareWhenOneSource: true,
+      };
+    }
+    // Between two of the user's own balances of one kind.
+    const title = t("screen.MoveSheet.titleMove", {
+      balance: toBtc
+        ? t(
+            swapTo === "onchain"
+              ? "screen.HomeScreen.railBitcoin"
+              : "screen.HomeScreen.railBitcoinLightning",
+          )
+        : toLabel,
+    });
+    return {
+      heading: { title },
+      reviewTitle: title,
+      verb: t("screen.MoveSheet.verbMove"),
+      sendLabel: t("component.SendReviewSheet.youSend"),
+    };
+  })();
+  // A bitcoin figure's value in the display currency, for the review's rows.
+  const moveHomeValue = (value: number, railKey: string): string | null => {
+    if (!isBtcRail(railKey) && !(railKey === SEND_RECIPIENT_RAIL && sendSwap?.fiat === null)) {
+      return null;
+    }
+    const fiat = satsToHome(value);
+    return fiat === null ? null : formatFiat(fiat, home, { style: "glyph" });
+  };
 
   // A home rail as the Move card states it.
   const toMoveRail = (rail: Rail) => {
@@ -2426,12 +2526,22 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     const cardTarget = cardSwapTargetOf(rail.key);
     return {
       key: rail.key,
-      label: rail.label,
+      // The two bitcoin wallets as every picker names them (#2094).
+      label: btc
+        ? t(
+            rail.key === "onchain"
+              ? "screen.HomeScreen.railBitcoin"
+              : "screen.HomeScreen.railBitcoinLightning",
+          )
+        : rail.label,
       image: rail.image,
       accent: rail.accent,
       amount: rail.amount,
+      held: btc
+        ? satsWithHome(rail.available ?? 0)
+        : heldGlyph(rail.available ?? null, railFiat(rail.key, heldFiat)),
       ...(rail.available != null ? { available: rail.available } : {}),
-      unit: btc ? BTC_GLYPH : CURRENCIES[railFiat(rail.key, home)].fiatSymbol,
+      unit: btc ? BTC_GLYPH : CURRENCIES[railFiat(rail.key, heldFiat)].fiatSymbol,
       whole: btc,
       ...(RAIL_SWAP_ASSET[rail.key] ? { asset: RAIL_SWAP_ASSET[rail.key] } : {}),
       ...(cardTarget ?? {}),
@@ -2472,6 +2582,76 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     if ((await requestUserLogout()) === "failed") setLogoutBusy(false);
   }, []);
 
+  // The home (home.html): the history icon spins while anything is in flight;
+  // the profile carries the username's initial; the Bank & card card has three
+  // states; the wallet block lists the cash balance, Bitcoin (Lightning), and
+  // Bitcoin onchain only while it holds bitcoin.
+  const paymentInProgress = moneyInFlight.length > 0 || pendingVtxoSats > 0;
+  const bankCard: "active" | "continue" | "activate" = !wirexRailsNeedActivation
+    ? "active"
+    : wirexPendingVerification
+      ? "continue"
+      : "activate";
+  const cardBalanceText = carouselRails[0]?.amount ?? null;
+  // The home row writes it like the wallet block's values (glyph, in the unit).
+  const cardBalanceRow = carouselRails[0] ? unitGlyph(carouselRails[0].homeValue ?? null) : null;
+  const cashRow = (key: "wallet" | "dollar"): WalletBlockRow & { homeValue: number | null } => {
+    const held = key === "wallet" ? walletBalance : usdcBalance;
+    const code = key === "wallet" ? "EUR" : "USD";
+    return {
+      homeValue: toHome(held, code),
+      key,
+      image: key === "wallet" ? EUR_FLAG : USD_FLAG,
+      label: t(key === "wallet" ? "screen.HomeScreen.railEuro" : "screen.HomeScreen.railDollar"),
+      // In a fiat unit the cash keeps the currency it is held in.
+      value: inBitcoin
+        ? held === null
+          ? UNKNOWN_FIGURE
+          : unitGlyph(toHome(held, code))
+        : heldGlyph(held, code),
+    };
+  };
+  // A wallet nobody chose a cash currency for keeps both stables (its other
+  // one is never swapped away), so money held in the other one stays on the
+  // home as its own row instead of being hidden.
+  // Highest value on top, as on dev (each row compared in the home currency).
+  // Bitcoin by name and logo, so nobody has to know what Lightning is (#2094):
+  // a lone Lightning balance is just "Bitcoin"; beside an onchain balance the
+  // two read "Bitcoin Lightning" and "Bitcoin", as in every balance picker.
+  const onchainRowShown = onchainActive && onchainSats > 0;
+  const walletBlockRowsUnsorted: (WalletBlockRow & { homeValue: number | null })[] = [
+    cashRow(mainCash),
+    ...(!heldChosen && (otherCashReading ?? 0) > 0 ? [cashRow(otherCash)] : []),
+    {
+      key: "arkade",
+      homeValue: arkadeSats === 0 ? 0 : satsToHome(arkadeSats),
+      image: BTC_LOGO,
+      label: t(
+        onchainRowShown
+          ? "screen.HomeScreen.railBitcoinLightning"
+          : "screen.HomeScreen.railBitcoin",
+      ),
+      // One line per row (Lennard, 24 Nov 2026): the sats line under the
+      // converted value made bitcoin rows taller than the cash row.
+      value: inBitcoin ? satsGlyph(arkadeSats) : homeGlyph(satsToHome(arkadeSats)),
+    },
+    ...(onchainRowShown
+      ? [
+          {
+            key: "onchain",
+            homeValue: satsToHome(onchainSats),
+            image: BTC_LOGO,
+            label: t("screen.HomeScreen.railBitcoin"),
+            value: inBitcoin ? satsGlyph(onchainSats) : homeGlyph(satsToHome(onchainSats)),
+          },
+        ]
+      : []),
+  ];
+  const walletBlockRows: WalletBlockRow[] = sortByValueDescending(
+    walletBlockRowsUnsorted,
+    (row) => row.homeValue,
+  ).map(({ homeValue: _value, ...row }) => row);
+
   return (
     <>
       <Screen>
@@ -2481,169 +2661,153 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
             PWA. Same defect DsSheetHost pins for full modals; this screen is not
             one, so it has to shrink on its own. */}
         <View chrome="canvas" direction="column" align="stretch" fill="grow-shrink">
-          <Header safeAreaTop chrome="canvas">
-            <Topbar layout="fluid" surface="transparent">
-              <TopbarTitle>
-                {/* Eight taps here open the debug hub — the gesture the Nuri
-                    logo carried while the tabs existed. */}
-                <Pressable onPress={handleGreetingPress}>
-                  {/* A name is stated only when one is known. Until the identity
-                      resolves the line keeps its height and states nothing:
-                      "Welcome there!" read as a healthy app greeting a person
-                      whose name had simply not loaded (#1430). */}
-                  {username ? (
-                    <Text size="lg" emphasis>
-                      {t("screen.HomeScreen.greeting", { name: username })}
-                    </Text>
-                  ) : (
-                    <RNView style={styles.greetingReserve} />
-                  )}
-                </Pressable>
-              </TopbarTitle>
-              {/* The scanner, on every card. */}
-              <TopbarTrailing>
-                <IconButton
-                  icon="qr-scan"
-                  variant="soft"
-                  accessibilityLabel={t("screen.HomeScreen.scanA11yLabel")}
-                  onPress={() => {
-                    sendStartRef.current = [];
-                    setScanFromSend(false);
-                    setScanVisible(true);
-                  }}
-                />
-              </TopbarTrailing>
-            </Topbar>
-          </Header>
-
+          {/* The status bar's strip; the top bar is the scroll's first row and
+              goes away with the content (home.html). */}
+          <Header safeAreaTop chrome="canvas" />
           <Scroll safeAreaBottom>
-            <View direction="column" align="stretch" gap="lg" paddingY="md">
-              {homeCarouselEnabled ? (
-                <HomeCardCarousel
-                  navigationRevision={carouselNavigationRevision}
-                  totalLabel={t("screen.HomeScreen.totalBalance")}
-                  totalAmount={total}
-                  totalImages={carouselRails.map((rail) => rail.images[0])}
-                  items={carouselRails.map((rail) => ({
-                    key: rail.key,
-                    label: rail.label,
-                    images: rail.images,
-                    amount: rail.amount,
-                    inactiveVisaArtwork: wirexRailsNeedActivation && rail.key === "visa",
-                    ...(rail.key !== "visa" || wirexRailsNeedActivation
-                      ? {}
-                      : {
-                          detailsLabel: t("screen.HomeScreen.details"),
-                          onDetails: () => setDetailsChoiceVisible(true),
-                        }),
-                  }))}
-                  selectedKey={carouselRailKey}
-                  onSelect={(key) => setOpenRail(key as RailKey | null)}
-                />
-              ) : (
-                <BalanceRegion
-                  amount={total}
-                  onSwap={() => openSwap(null)}
-                  swapA11yLabel={t("screen.HomeScreen.swapA11yLabel")}
-                />
-              )}
+            <View direction="column" align="stretch" fill="grow">
+              <Topbar surface="transparent" layout="centered">
+                <TopbarLeading>
+                  <IconButton
+                    icon="qr-scan"
+                    variant="soft"
+                    accessibilityLabel={t("screen.HomeScreen.scanA11yLabel")}
+                    onPress={() => {
+                      sendStartRef.current = [];
+                      setScanFromSend(false);
+                      setScanVisible(true);
+                    }}
+                  />
+                </TopbarLeading>
+                {/* The username between the buttons (Lennard, 23 Nov 2026; not on
+                    home.html): who this is, and what others type to pay; shown
+                    only once known. */}
+                <TopbarCenter>
+                  {username ? (
+                    <Text size="lg" emphasis align="center" flow="truncate" lines={1}>
+                      {`@${username}`}
+                    </Text>
+                  ) : null}
+                </TopbarCenter>
+                <TopbarTrailing>
+                  {/* One button: settings, a spinner while a payment is in
+                      progress; it opens Transaction history and Settings. */}
+                  <HomeMenuButton
+                    paymentInProgress={paymentInProgress}
+                    supportUnread={supportUnread}
+                    onHistory={() => setActivityOpen(true)}
+                    onSettings={openSettings}
+                  />
+                </TopbarTrailing>
+              </Topbar>
 
-              {homeCarouselEnabled ? (
-                inactiveWirexRailSelected ? (
-                  <View align="stretch" paddingX="lg">
-                    <Button size="lg" variant="solid" onPress={() => openRailRow(carouselRailKey)}>
-                      <ButtonText>{t("screen.HomeScreen.activateCardBank")}</ButtonText>
-                    </Button>
-                  </View>
-                ) : (
-                  <View direction="row" align="center" gap="sm" distribute="even" paddingX="lg">
-                    {/* Two direct children, never a fragment: the row's even
-                        split counts its children, and a fragment counts as one,
-                        which stacked the buttons. Add money always sits right. */}
-                    <Button size="lg" variant="soft" onPress={() => onCardButton("send")}>
-                      <ButtonText>{t("actions.send")}</ButtonText>
-                    </Button>
-                    <Button size="lg" variant="solid" onPress={() => onCardButton("add")}>
-                      <ButtonText>{t("screen.HomeScreen.addMoney")}</ButtonText>
-                    </Button>
-                  </View>
-                )
-              ) : (
-                <View direction="column" align="stretch" paddingX="lg">
-                  <Button size="lg" variant="solid" onPress={() => onCardButton("add")}>
-                    <ButtonText>{t("screen.HomeScreen.addMoney")}</ButtonText>
-                  </Button>
+              {/* Four equal spaces share the spare height: top bar to the total,
+                  the total to the actions, the actions to the blocks, the card
+                  to the bottom (home.html). */}
+              <View fill="grow" />
+              <View direction="column" align="center" paddingX="lg">
+                {/* Eight taps here open the debug hub. */}
+                <Pressable
+                  onPress={handleGreetingPress}
+                  accessibilityLabel={`${t("screen.HomeScreen.nuriBalance")}, ${total}`}
+                >
+                  <Text size="3xl" align="center">
+                    {inBitcoin ? satsOrUnknown(totalSats, true) : total}
+                  </Text>
+                  {/* The other unit under the total: sats under a fiat total, and
+                      the display-currency value under a bitcoin one (#2059);
+                      left out while the price is unknown. */}
+                  {totalSats !== null ? (
+                    <Text size="md" muted align="center">
+                      {inBitcoin ? total : satsGlyph(totalSats)}
+                    </Text>
+                  ) : null}
+                </Pressable>
+              </View>
+              <View fill="grow" paddingTop="sm" />
+              <HomeActions
+                actions={[
+                  {
+                    key: "send",
+                    icon: "arrow-up",
+                    label: t("actions.send"),
+                    onPress: () => {
+                      sendStartRef.current = [];
+                      setRecipientSheetOpen(true);
+                    },
+                  },
+                  {
+                    key: "receive",
+                    icon: "arrow-down",
+                    label: t("actions.receive"),
+                    onPress: () => setHomeMenu("receive"),
+                  },
+                  {
+                    key: "exchange",
+                    icon: "transfer-horizontal",
+                    label: t("screen.HomeScreen.exchange"),
+                    onPress: () => setHomeMenu("exchange"),
+                  },
+                ]}
+              />
+              <View fill="grow" paddingTop="sm" />
+              <View direction="column" align="stretch" gap="sm">
+                {/* Sats a dismissed sweep left waiting: its row reopens it. */}
+                {pendingSweepExtra}
+                <View paddingX="lg">
+                  <WalletBlock
+                    rows={walletBlockRows}
+                    onRowPress={() => setActivityOpen(true)}
+                    rowPressLabel={t("screen.AssetScreen.transactionHistory")}
+                  />
                 </View>
-              )}
-
-              {homeCarouselEnabled && carouselOpenedRail && !inactiveWirexRailSelected ? (
-                <AssetActivityList
-                  assetLabel={carouselOpenedRail.label}
-                  pending={pendingFor(carouselRailKey)}
-                  balances={groupBalanceRows}
-                  onHistory={() =>
-                    setHistoryRail(
-                      carouselRailKey === "visa"
-                        ? "visa"
-                        : carouselRailKey === "onchain"
-                          ? "bitcoin"
-                          : cashRail,
-                    )
-                  }
-                  extra={pendingSweepExtra ?? cardFoundExtra}
-                />
-              ) : (
-                <List>
-                  {sortByValueDescending(overviewGroups, (group) => group.amountHome).map(
-                    (group, index) => (
-                      <React.Fragment key={group.key}>
-                        {index > 0 ? <ListSeparator /> : null}
-                        <ListAction
-                          accessibilityLabel={`${overviewLabels[group.key]}, ${overviewFigure(group.amountHome, home)}`}
-                          onPress={() => selectOverviewRail(group.rail)}
-                        >
-                          <ListActionLeadingAvatar source={overviewImages[group.key]} />
-                          <ListActionText>{overviewLabels[group.key]}</ListActionText>
-                          <ListActionTextMuted>
-                            {overviewFigure(group.amountHome, home)}
-                          </ListActionTextMuted>
-                          <ListActionTrailIcon name="chevron-right" />
-                        </ListAction>
-                      </React.Fragment>
-                    ),
+                <View paddingX="lg">
+                  {bankCard === "active" ? (
+                    <BankCardsCard
+                      title={t("screen.HomeScreen.bankAndCard")}
+                      balance={cardBalanceRow}
+                      action={t("screen.HomeScreen.manage")}
+                      onPress={() => setBankPageOpen(true)}
+                    />
+                  ) : bankCard === "continue" ? (
+                    <BankCardsCard
+                      title={t("screen.Settings.bankCards")}
+                      body={t("screen.HomeScreen.bankCardsContinueBody")}
+                      action={t("screen.HomeScreen.continue")}
+                      onPress={() => void onboarding.continueVerification()}
+                    />
+                  ) : (
+                    <BankCardsCard
+                      title={t("screen.Settings.bankCards")}
+                      body={t("screen.Settings.bankCardsBody")}
+                      action={t("screen.Settings.activate")}
+                      onPress={() => openRailRow("visa")}
+                    />
                   )}
-                </List>
-              )}
+                </View>
+              </View>
+              <View fill="grow" paddingTop="sm" />
             </View>
           </Scroll>
-
-          {/* Settings floats over the body, bottom-right — the slot support
-                  held. Support lives inside Settings now, so its unread badge
-                  stays on this button: an unanswered reply is still visible
-                  from the home. */}
-          <RNView pointerEvents="box-none" style={styles.settingsFloat}>
-            <IconButton
-              icon="settings"
-              variant="soft"
-              accessibilityLabel={t("screen.HomeScreen.settingsA11yLabel")}
-              onPress={openSettings}
-            />
-            <NotificationBadge count={supportUnread} />
-          </RNView>
         </View>
       </Screen>
 
-      <AssetScreen
-        visible={!homeCarouselEnabled && Boolean(assetView)}
-        asset={assetView}
-        onClose={() => setOpenRail(null)}
-        onSwap={() => openSwap(openRail)}
-        pending={pendingFor(openRail)}
-        balances={groupBalanceRows}
-        onReceive={() => receiveFromRail(openRail)}
-        onSend={() => onCardButton("send")}
-        onHistory={() => setHistoryRail(openRail === "onchain" ? "bitcoin" : openRail)}
-        extra={pendingSweepExtra ?? cardFoundExtra}
+      <BankCardPage
+        visible={bankPageOpen}
+        onClose={() => setBankPageOpen(false)}
+        balance={cardBalanceText ?? UNKNOWN_FIGURE}
+        // Every balance a payment can come from tops the card up (#2091): the
+        // cash currency is a plain transfer, bitcoin and the other stable are
+        // priced swaps into the card's settlement currency. Cash is the default.
+        onTopUp={() => openLockedMove(mainCash, "visa", "to", sendBalances)}
+        onWithdraw={() => openLockedMove("visa", mainCash, "to", ["visa"])}
+        onCardDetails={openCardDetails}
+        onBankDetails={openBankDetails}
+        // The details sheet shows the IBAN or the SWIFT account (#264).
+        bankReady={wirexReceiveReady}
+        frozen={lifecycle.activeCard?.isFrozen ?? wirex.isFrozen ?? null}
+        onToggleFreeze={() => wirex.toggleFreeze(lifecycle.activeCard?.id)}
+        extra={cardFoundExtra}
       />
 
       <SettingsScreen
@@ -2665,6 +2829,20 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         onOpenAddressBook={() => setAddressBookOpen(true)}
         onOpenEsim={() => setEsimOpen(true)}
         onLogout={() => setLogoutConfirmVisible(true)}
+        onPickCashCurrency={(currency) => {
+          closeSettings();
+          const amount = cashSwapAmount(mainCash === "wallet" ? walletBalance : usdcBalance);
+          // Nothing held: nothing to swap, the switch is immediate.
+          if (amount === null) {
+            void heldCurrencyService.setHeldCurrency(currency);
+            return;
+          }
+          // All of it into the other stable, reviewed like any exchange.
+          openLockedMove(mainCash, currency === "USD" ? "dollar" : "wallet", "to", [mainCash], {
+            amount,
+            cashSwitch: currency,
+          });
+        }}
       />
 
       {/* An eSIM order's invoice opens the SAME Bitcoin send sheet a scanned
@@ -2696,43 +2874,20 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         onSendAgainBank={sendAgainBankFromContact}
       />
 
-      <ReceiveModal
-        visible={Boolean(receiveRail)}
-        onClose={() => setReceiveRail(null)}
-        // No rail in the title: "Receive Bitcoin Lightning" truncates, and the
-        // address row below already names the rail.
-        title={t("screen.HomeScreen.receiveTitle")}
-        primary={receiveAddress.primary}
-        secondary={receiveAddress.secondary}
-        more={"more" in receiveAddress ? receiveAddress.more : undefined}
-        isGenerating={addressSnapshot.isGeneratingAddress}
-        emptyText={t("screen.HomeScreen.receiveEmpty")}
-        // Only the arkade rail derives its address here, so only it can fail
-        // here — and without the retry the sheet just says "no address yet".
-        errorText={
-          receiveRail === "arkade" && addressSnapshot.addressError
-            ? t("screen.BitcoinReceiveModal.walletGettingReady")
-            : undefined
-        }
-        onRetry={receiveRail === "arkade" ? retryArkadeAddress : undefined}
-        onRequest={
-          receiveRail === "arkade"
-            ? () => {
-                setReceiveRail(null);
-                setTimeout(() => setShowLightningInvoiceSheet(true), 0);
-              }
-            : undefined
-        }
-      />
-
-      <LightningInvoiceSheet
-        visible={showLightningInvoiceSheet}
+      <ReceiveBitcoinSheet
+        visible={receiveScreen === "bitcoin"}
+        onBack={backToReceiveMenu}
+        onClose={() => setReceiveScreen(null)}
         lightningAddress={username ? nuriLightningAddress(username) : null}
-        onClose={() => setShowLightningInvoiceSheet(false)}
-        onCreateInvoice={async (amountSats) => {
+        instantAddress={addressSnapshot.currentAddress || null}
+        onchainAddress={onchainActive ? addressSnapshot.musig2Address : null}
+        isGenerating={addressSnapshot.isGeneratingAddress}
+        addressFailed={Boolean(addressSnapshot.addressError)}
+        onRetry={retryArkadeAddress}
+        createInvoice={async (amountSats) => {
           // The server receive API states an expiry only when it has one; the
-          // sheet needs a concrete deadline to count down from, so fall back to
-          // the corridor's own 10-minute invoice life rather than showing none.
+          // screen counts down from a concrete deadline, so the corridor's own
+          // 10-minute invoice life stands in rather than none.
           const created = await createArkadeLightningInvoice({ amountSats });
           return {
             invoice: created.invoice,
@@ -2741,7 +2896,28 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
             paymentHash: created.paymentHash,
           };
         }}
+        lightningProblem={(sats) => {
+          // The corridor refuses amounts outside its range, and the payer's
+          // wallet only sees an opaque error: said before the invoice is made.
+          const problem = checkReceiveAmountSats(sats);
+          const limits = receiveLimits;
+          return problem === "below_min"
+            ? t("screen.LightningInvoiceSheet.amountBelowMin", { sats: groupCount(limits.minSats) })
+            : problem === "above_max"
+              ? t("screen.LightningInvoiceSheet.amountAboveMax", {
+                  sats: groupCount(limits.maxSats),
+                })
+              : null;
+        }}
       />
+      {receivePayLink ? (
+        <ReceivePayLinkSheet
+          visible={receiveScreen === "link"}
+          onBack={backToReceiveMenu}
+          onClose={() => setReceiveScreen(null)}
+          link={receivePayLink}
+        />
+      ) : null}
 
       <MoveSheet
         visible={swapVisible}
@@ -2792,10 +2968,14 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
               sortByValueDescending(moveRails, (rail) => rail.homeValue).map(toMoveRail)
         }
         destinationsFor={(key: string) =>
-          sendSwap ? [SEND_RECIPIENT_RAIL] : moveDestinationsForKey(key, home)
+          sendSwap ? [SEND_RECIPIENT_RAIL] : moveDestinationsForKey(key, heldFiat)
         }
-        locked={moveLock}
+        {...moveWords}
+        {...(moveSources ? { sources: moveSources } : {})}
+        {...(movePreset !== undefined ? { presetAmount: movePreset } : {})}
+        homeValue={moveHomeValue}
         {...(sendSwap?.exactReceive !== undefined ? { exactReceive: sendSwap.exactReceive } : {})}
+        saveContact={sendSwap ? saveContactOffer : null}
         fromKey={swapFrom}
         toKey={swapTo}
         // Any source may be picked: the destination stays when the new pair is
@@ -2814,38 +2994,42 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
             }
             return;
           }
-          // Add money: the card stays the destination; only the source changes.
+          // A fixed destination: only the source changes. Between the two
+          // bitcoin wallets, picking the receiving one turns the move around.
           if (moveLock === "to") {
             if (key !== swapTo) setSwapFrom(key as RailKey);
+            else if (isBtcRail(key) && isBtcRail(swapFrom)) {
+              setSwapTo(swapFrom);
+              setSwapFrom(key as RailKey);
+            }
             return;
           }
           const pair = moveSourcePick(
-            (from) => moveDestinationsForKey(from, home),
+            (from) => moveDestinationsForKey(from, heldFiat),
             { fromKey: swapFrom, toKey: swapTo },
             key,
           );
           setSwapFrom(pair.fromKey as RailKey);
           setSwapTo(pair.toKey as RailKey | null);
         }}
-        onPickTo={(key: string) => setSwapTo(key as RailKey)}
         counterAmount={swapCounterAmount}
         railAmount={swapRailAmount}
         counterValue={swapCounterValue}
-        onFlip={() => {
-          // Keep whichever side the user was typing in pointing at the same
-          // half of the card, so flipping re-reads as "the other direction"
-          // rather than jumping the cursor. Both ends stay what the user chose;
-          // a direction with no route is shown unavailable, never rewritten.
-          setSwapFrom(swapTo);
-          setSwapTo(swapFrom);
-        }}
         onConfirm={confirmSwap}
-        onExecuted={({ quote, execution }) => {
+        prepareBitcoinMove={prepareBitcoinMove}
+        onExecuted={({ quote, execution, saveToken: executedToken }) => {
+          // A swap on the way to someone the user named: they are saved now.
+          saveSentContact(executedToken);
+          // The swap into the new cash currency went out: the wallet holds it now.
+          if (cashSwitch) {
+            void heldCurrencyService.setHeldCurrency(cashSwitch);
+            setCashSwitch(null);
+          }
           // A move INTO the card has no other owner until Wirex settles it: the
           // order is with the durable tracker, so the card states what was
           // bought now and the order's own settlement confirms or takes it back
           // — this session or after a restart.
-          const credit = cardCreditForMove(swapTo, quote, execution, home);
+          const credit = cardCreditForMove(swapTo, quote, execution, heldFiat);
           if (!credit) return;
           // A direct swap runs to its end before it returns, so its outcome is often already
           // known here. Crediting then would stack the figure on a balance that may already hold
@@ -2936,7 +3120,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         onClose={cardPayout.closeAmount}
         wallet={wirex.wallet ?? ""}
         card={cardPayout.card}
-        currency={home === "USD" ? "USD" : "EUR"}
+        currency={heldFiat === "USD" ? "USD" : "EUR"}
         onSuccess={() => {
           cardPayout.closeAmount();
           void wirex.silentRefetch();
@@ -3000,6 +3184,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
           a screen that would reject them. */}
       <QrScannerModal
         visible={scanVisible}
+        paused={btcOverScanner}
         onClose={closeScanner}
         onResult={() => {}}
         onUnknown={async (raw) => {
@@ -3197,7 +3382,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
                 // Set with the open itself: a hand-off cancelled by a lock or
                 // reset leaves no stale text for the next recipient step.
                 handOff(() => {
-                  setRecipientPrefill(prefill);
+                  setRecipientPrefill(null);
+                  setRecipientEntryPrefill(prefill);
                   setRecipientSheetOpen(true);
                 });
               }
@@ -3207,25 +3393,70 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
 
       <SendRecipientSheet
         visible={recipientSheetOpen}
-        initialEntry={recipientPrefill}
-        onClose={() => setRecipientSheetOpen(false)}
+        onClose={() => {
+          setRecipientSheetOpen(false);
+          setRecipientPrefill(null);
+        }}
+        prefillAddress={recipientPrefill}
+        initialEntry={recipientEntryPrefill}
         // The amount screen opens over the recipient step, which then closes
         // underneath it: the home never shows in between.
-        onRecipient={(recipient) => {
-          if (!routeSend(recipient)) return false;
-          setTimeout(() => setRecipientSheetOpen(false), SEND_SCREEN_HANDOVER_MS);
+        onRecipient={(chosen) => {
+          // A named recipient is saved into this account's book once their
+          // send succeeds: the attempt's token travels with the recipient into
+          // the amount screen and comes back with its success.
+          const token = chosen.saveName
+            ? saveSlotRef.current.arm(chosen, originBookForSave())
+            : null;
+          const recipient = token != null ? { ...chosen, saveToken: token } : chosen;
+          if (!routeSend(recipient)) {
+            if (token != null) saveSlotRef.current.cancel(token);
+            return false;
+          }
+          setTimeout(() => {
+            setRecipientSheetOpen(false);
+            setRecipientPrefill(null);
+          }, SEND_SCREEN_HANDOVER_MS);
           return true;
+        }}
+        bankReady={wirexBankReady}
+        // A saved bank account or card is paid by Visa & Banking: its screen
+        // opens over the step, which closes underneath once it is covered.
+        onBankOrCard={(row) => {
+          const closeStep = () =>
+            setTimeout(
+              () => setRecipientSheetOpen(false),
+              SEND_SCREEN_HANDOVER_MS + MODAL_HANDOFF_DELAY_MS,
+            );
+          const route = routeDestination(row.destination, row.contact.label);
+          if (route.kind === "card") {
+            cardPayout.startWith({ name: route.holder, number: route.number });
+            closeStep();
+            return;
+          }
+          void wirexSend
+            .pickSaved({
+              contact: row.contact,
+              destination: row.destination,
+              index: row.contact.destinations.indexOf(row.destination),
+            })
+            .finally(closeStep);
+        }}
+        onNewBank={() => {
+          wirexSend.pickNew();
+          setTimeout(() => setRecipientSheetOpen(false), SEND_SCREEN_HANDOVER_MS);
+        }}
+        onNewCard={() => {
+          cardPayout.startNew();
+          setTimeout(
+            () => setRecipientSheetOpen(false),
+            SEND_SCREEN_HANDOVER_MS + MODAL_HANDOFF_DELAY_MS,
+          );
         }}
         onScan={() => {
           setRecipientSheetOpen(false);
           setScanFromSend(true);
           handOff(() => setScanVisible(true));
-        }}
-        onMoveToBalances={() => {
-          setRecipientSheetOpen(false);
-          const from = sendStartRef.current[0] ?? cashRail;
-          sendStartRef.current = [];
-          openLockedMove(from, isBitcoinBalance(from) ? "wallet" : "arkade", null);
         }}
         // The Visa & Banking transfers, with the same gates as its own Send
         // sheet; picking one runs that flow, which asks for the recipient,
@@ -3252,82 +3483,97 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         busy={logoutBusy}
       />
 
-      {/* The total has no card: both buttons ask which one first. */}
-      <ChoiceSheet
-        visible={cardPickFor !== null}
-        onClose={() => setCardPickFor(null)}
-        title={t(cardPickFor === "send" ? "actions.send" : "screen.HomeScreen.addMoney")}
-        items={sortByValueDescending(overviewGroups, (group) => group.amountHome).map((group) => ({
-          key: group.rail,
-          image: overviewImages[group.key],
-          label: overviewLabels[group.key],
-          sublabel: overviewFigure(group.amountHome, home),
-        }))}
-        onSelect={(key: string) => {
-          const kind = cardPickFor;
-          setCardPickFor(null);
-          if (!kind) return;
-          // A Visa & Banking with no ready account starts or resumes activation,
-          // as the card itself does.
-          if (key === "visa" && wirexRailsNeedActivation) return handOff(() => openRailRow("visa"));
-          handOff(() => openCardSheet(kind, key as HomeCard));
+      {/* The whole combined history. */}
+      <DsSheetHost visible={activityOpen} onClose={() => setActivityOpen(false)} mode="full">
+        <Header safeAreaTop chrome="canvas">
+          <Topbar surface="transparent" layout="fluid">
+            <TopbarTitle>{t("screen.AssetScreen.transactionHistory")}</TopbarTitle>
+            <TopbarTrailing>
+              <IconButton
+                icon="cross"
+                variant="soft"
+                accessibilityLabel={t("common.close")}
+                onPress={() => setActivityOpen(false)}
+              />
+            </TopbarTrailing>
+          </Topbar>
+        </Header>
+        <Scroll safeAreaBottom>
+          <ActivityList
+            active={activityOpen}
+            items={walletHistory}
+            loading={walletActivity.loading}
+            hideEmpty={walletActivity.failed}
+            emptyText={t("screen.HomeScreen.activityEmpty")}
+          />
+        </Scroll>
+      </DsSheetHost>
+
+      {/* Receive (home-receive-add.html), with From your bank among its
+          choices. Before Bank & card is active, that row opens its activation. */}
+      <ReceiveMenuScreen
+        visible={homeMenu === "receive"}
+        onClose={() => setHomeMenu(null)}
+        username={username}
+        hasPayLink={Boolean(receivePayLink)}
+        onSelect={(choice) => {
+          if (choice === "bank" && (bankCard !== "active" || !wirexReceiveReady)) {
+            setHomeMenu(null);
+            return handOff(() => openRailRow("visa"));
+          }
+          openReceiveScreen(choice);
         }}
       />
+      <ReceiveBankScreen
+        visible={receiveScreen === "bank"}
+        onBack={backToReceiveMenu}
+        onClose={() => setReceiveScreen(null)}
+        holderName={wirex.holderName ?? null}
+        {...visibleBankDetails(wirex.isAccountBlocked, wirex.iban)}
+        {...visibleUkBankDetails(wirex.isAccountBlocked, wirex.ukBank)}
+        {...visibleSwiftBankDetails(wirex.isAccountBlocked, wirex.swiftBank)}
+      />
 
-      {/* Add money / Send on a card. */}
-      <ChoiceSheet
-        visible={cardSheet !== null}
-        onClose={() => setCardSheet(null)}
-        title={t(cardSheet?.kind === "send" ? "actions.send" : "screen.HomeScreen.addMoney")}
-        items={
-          cardSheet?.kind === "add"
-            ? addMoneyItems(cardSheet.card)
-            : [
+      <MenuSheet<string>
+        visible={homeMenu === "exchange"}
+        onClose={() => setHomeMenu(null)}
+        title={t("screen.HomeScreen.exchange")}
+        items={[
+          { key: "buy", icon: "plus", label: t("screen.MoveSheet.titleBuy") },
+          { key: "sell", icon: "minus", label: t("screen.MoveSheet.titleSell") },
+          ...(onchainActive
+            ? [
                 {
-                  key: "balances",
+                  key: "move",
                   icon: "transfer-vertical" as const,
-                  accent: "lilac" as const,
-                  label: t("screen.HomeScreen.sendToBalances"),
+                  label: t("screen.HomeScreen.moveBitcoin"),
+                  sublabel: t("screen.HomeScreen.moveBitcoinHint"),
                 },
-                {
-                  key: "someone",
-                  icon: "arrow-up" as const,
-                  accent: "lilac" as const,
-                  label: t(
-                    cardSheet?.card === "visa"
-                      ? "screen.HomeScreen.sendToBank"
-                      : "screen.HomeScreen.sendToSomeone",
-                  ),
-                  // A bank transfer needs the IBAN, which can come after the card.
-                  disabled: cardSheet?.card === "visa" && !wirexBankReady,
-                },
-                ...(cardSheet?.card === "visa"
-                  ? [
-                      {
-                        key: "card",
-                        icon: "card" as const,
-                        accent: "lilac" as const,
-                        label: t("screen.CardPayout.sendToCard"),
-                      },
-                      // Only where Wirex switched sending to UK accounts on.
-                      ...(wirex.ukSend
-                        ? [
-                            {
-                              key: "uk",
-                              icon: "bank" as const,
-                              accent: "lilac" as const,
-                              label: t("screen.UkPayment.sendToUk"),
-                            },
-                          ]
-                        : []),
-                    ]
-                  : []),
               ]
-        }
-        onSelect={(key: string) => {
-          if (!cardSheet) return;
-          if (cardSheet.kind === "add") onAddMoney(cardSheet.card, key);
-          else onSend(key);
+            : []),
+        ]}
+        onSelect={(key) => {
+          setHomeMenu(null);
+          // Buy is paid from the one cash balance: nothing to pick (board 11).
+          if (key === "buy") return openLockedMove(mainCash, "arkade", "to", [mainCash]);
+          if (key === "sell") {
+            // Which bitcoin is sold is a choice only while both wallets hold some.
+            return openLockedMove(
+              btcRail,
+              mainCash,
+              "to",
+              onchainActive && onchainSats > 0 && arkadeSats > 0
+                ? ["arkade", "onchain"]
+                : [btcRail],
+            );
+          }
+          // Between the two bitcoin wallets: the chip picks which one pays, the
+          // other receives.
+          const from: RailKey = onchainSats > 0 ? "onchain" : "arkade";
+          openLockedMove(from, from === "onchain" ? "arkade" : "onchain", "to", [
+            "arkade",
+            "onchain",
+          ]);
         }}
       />
 
@@ -3340,20 +3586,21 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         person={send?.recipient.person ?? null}
         balanceOptions={send ? sendBalanceOptions(send.recipient) : undefined}
         onPickBalance={switchSendBalance}
-        onClose={() => {
-          setSend(null);
-          setBtcSendSource(null);
-          setBtcSendPrefill(undefined);
-          setBtcSendPayout(undefined);
-          setBtcSendAmountSats(undefined);
+        onClose={() => closeBtcSend()}
+        onBack={send ? () => backToRecipientStep(() => closeBtcSend()) : undefined}
+        saveContact={saveContactOffer}
+        reviewOverScanner={btcOverScanner}
+        onReviewDismiss={() => closeBtcSend(true)}
+        onLeaveScanner={() => {
+          setBtcOverScanner(false);
+          closeScanner();
         }}
-        onSendSuccess={() => {
+        onSendSuccess={(payload) => {
           // The send's own status pill reports it.
-          setSend(null);
-          setBtcSendSource(null);
-          setBtcSendPrefill(undefined);
-          setBtcSendPayout(undefined);
-          setBtcSendAmountSats(undefined);
+          saveSentContact(payload.saveToken);
+          // Reported after the screen closed: whatever is open now is another send.
+          if (payload.afterClose) return;
+          closeBtcSend();
         }}
       />
 
@@ -3397,22 +3644,33 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
 
       <WalletSendStablecoinModal
         visible={walletSend.isSendToWalletVisible}
-        onClose={() => {
-          setSend(null);
-          walletSend.setIsSendToWalletVisible(false);
-          walletSend.setSendToWalletRail(null);
-          walletSend.setSendToWalletPayout(null);
+        onClose={closeWalletSend}
+        onPayoutSwap={(target) => {
+          // The order's USDC, bought from Euro and received exactly at its address.
+          const recipient: SendRecipient = {
+            destinations: [tokenDestination(target.payTo, "USDC")],
+            person: { name: target.label },
+            amountStable: target.amount,
+          };
+          if (!openSend(recipient, "wallet")) return;
+          // The swap opens on top; the transfer screen steps away underneath.
+          setTimeout(() => {
+            walletSend.setIsSendToWalletVisible(false);
+            walletSend.setSendToWalletRail(null);
+            walletSend.setSendToWalletPayout(null);
+          }, SEND_SCREEN_HANDOVER_MS);
         }}
+        onBack={send ? () => backToRecipientStep(closeWalletSend) : undefined}
         prefilledAddress={walletSend.sendToWalletAddress}
         prefilledAmount={walletSend.sendToWalletAmount}
         presetPayout={walletSend.sendToWalletPayout}
         maxStablecoinAvailable={sendTokenRail === "dollar" ? (usdcBalance ?? 0) : walletEur}
-        toCard={walletSend.sendToWalletIsCard}
         person={send?.recipient.person ?? null}
         replacedAddress={send?.recipient.replacedAddress ?? null}
         balanceOptions={send ? sendBalanceOptions(send.recipient) : undefined}
         balance={sendTokenRail}
         onPickBalance={switchSendBalance}
+        saveContact={saveContactOffer}
         token={
           sendTokenRail === "dollar"
             ? {
@@ -3424,7 +3682,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
             : undefined
         }
         onSuccess={(payload) => {
-          const wasCardTopup = walletSend.sendToWalletIsCard;
+          saveSentContact(payload?.saveToken);
           const amount = payload?.amount ?? 0;
           walletSend.setIsSendToWalletVisible(false);
           walletSend.setSendToWalletAddress(null);
@@ -3443,18 +3701,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
               walletBalanceStore.applyOptimisticDebit(amount),
             );
           }
-          // A send to someone else is reported by its status pill (raised by
-          // the sheet); only a card top-up has more to do here.
-          if (!wasCardTopup || amount <= 0) return;
-          // The other side of the same move. The EURC still has to confirm on
-          // Base and Wirex still has to swap it EURC↔WEUR before the card
-          // balance really changes; the credit is held across all of that so the
-          // user is not shown money leaving one side and arriving minutes later
-          // on the other. Parked under its transaction, because an unconfirmed
-          // top-up can still be mined reverted — the receipt listener above
-          // claims the handle and takes the euros back.
-          const handle = wirexAccountService.applyOptimisticCredit(amount);
-          rememberOptimisticMove("card", payload?.txHash, handle);
+          // The send is reported by its status pill (raised by the sheet).
         }}
       />
 
@@ -3463,13 +3710,12 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         onClose={reveal.close}
         initialTab={reveal.initialTab}
         lockTab
-        loading={reveal.revealing}
-        cardNumber={reveal.details?.cardNumber ?? null}
+        revealCardId={reveal.revealCardId}
+        onRevealFailed={reveal.failed}
         holderName={wirex.holderName}
-        expiry={reveal.details?.expiry ?? null}
-        cvv={reveal.details?.cvv ?? null}
         {...visibleBankDetails(wirex.isAccountBlocked, wirex.iban)}
         {...visibleUkBankDetails(wirex.isAccountBlocked, wirex.ukBank)}
+        {...visibleSwiftBankDetails(wirex.isAccountBlocked, wirex.swiftBank)}
         wallet={wirex.wallet}
         cardId={detailsSheetCardId(wirex, lifecycle.activeCard?.id)}
         isFrozen={lifecycle.activeCard?.isFrozen ?? wirex.isFrozen}
@@ -3481,56 +3727,29 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         // Issue and close, each behind its own gate.
         {...lifecycle.detailsProps}
         onRequestReveal={() => {
-          if (!reveal.revealing) void lifecycle.revealCard();
-        }}
-      />
-
-      <ChoiceSheet
-        visible={detailsChoiceVisible}
-        onClose={() => setDetailsChoiceVisible(false)}
-        title={t("screen.HomeScreen.details")}
-        items={[
-          {
-            key: "bank",
-            icon: "bank" as const,
-            accent: "lilac" as const,
-            label: t("screen.HomeScreen.detailsBank"),
-          },
-          {
-            key: "card",
-            icon: "card" as const,
-            accent: "lilac" as const,
-            label: t("screen.HomeScreen.detailsCard"),
-          },
-        ]}
-        onSelect={(key: string) => {
-          setDetailsChoiceVisible(false);
-          handOff(() => (key === "card" ? openCardDetails() : openBankDetails()));
+          if (!reveal.revealCardId) void lifecycle.revealCard();
         }}
       />
 
       <WirexAppleWalletModal
         visible={lifecycle.appleWallet.visible}
         onClose={lifecycle.appleWallet.close}
-        revealing={lifecycle.appleWallet.revealing}
-        cardNumber={lifecycle.appleWallet.details?.cardNumber ?? null}
-        expiry={lifecycle.appleWallet.details?.expiry ?? null}
-        cvv={lifecycle.appleWallet.details?.cvv ?? null}
-        onCopyNumber={lifecycle.appleWallet.copyNumber}
+        cardId={lifecycle.appleWallet.cardId}
         onOpenWallet={lifecycle.appleWallet.openWalletApp}
-      />
-
-      <MercuryoBuyBitcoinModal
-        visible={buyFlow.visible}
-        onClose={buyFlow.close}
-        bitcoinAddress={buyFlow.bitcoinAddress}
       />
 
       {/* The card's other-currency money: withdrawn to the wallet holding it. */}
       <SweepClaimSheet
         visible={cardFoundVisible && sweepResult == null}
         result={null}
-        amountText={heldList(cardOtherHeld, cardOtherFiat)}
+        figure={{
+          amount: heldGlyph(cardOtherHeld, cardOtherFiat),
+          detail:
+            cardOtherFiat === home || toHome(cardOtherHeld, cardOtherFiat) === null
+              ? null
+              : homeGlyph(toHome(cardOtherHeld, cardOtherFiat)),
+          logo: cardOtherFiat === "EUR" ? EUR_FLAG : USD_FLAG,
+        }}
         onClaim={async () => {
           const amount = cardOtherHeld;
           // Taken before the withdrawal starts, so the row cannot start a second
@@ -3574,18 +3793,5 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
 };
 
 // Structural only: the floating settings button over the body.
-const styles = StyleSheet.create({
-  settingsFloat: {
-    position: "absolute",
-    zIndex: 2,
-    right: 20,
-    bottom: 28,
-  },
-  // The greeting line, held while no name is known: the lg type is 22px at a
-  // 1.27 line height, so the header does not jump when the name arrives.
-  greetingReserve: {
-    height: 28,
-  },
-});
 
 export default UnifiedHomeScreen;

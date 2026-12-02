@@ -1,6 +1,5 @@
 // @screen auth.login.native
-// biome-ignore lint/correctness/noUnusedImports: React needed for JSX fragments
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { WALLET_RP_ID } from "../config/passkey";
 import { CEREMONY_DEADLINE_CODE, withCeremonyDeadline } from "../lib/auth/passkeyCeremonyDeadline";
 import { normalizePrfOutput, zeroize } from "../lib/crypto";

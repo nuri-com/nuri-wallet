@@ -10,14 +10,11 @@
 // asset screen. Pickers are ChoiceSheets stacked above it.
 import * as React from "react";
 import { useCallback, useEffect, useState } from "react";
-import { Platform, View as RNView, StyleSheet } from "react-native";
+import { Platform } from "react-native";
 import {
-  Button,
-  ButtonText,
   Dock,
   Header,
   IconButton,
-  Image,
   List,
   ListAction,
   ListActionText,
@@ -35,6 +32,7 @@ import {
   TopbarTrailing,
   View,
 } from "@ds";
+import BankCardsCard from "../../components/BankCardsCard";
 import ChoiceSheet from "../../components/ChoiceSheet";
 import PayLinkCreateSheet from "../../components/PayLinkCreateSheet";
 import { Layer } from "../../components/LayerHost";
@@ -45,7 +43,10 @@ import {
   type DisplayCurrency,
   homeCurrencyService,
 } from "../../lib/currency/HomeCurrencyService";
+import { balanceUnitService, useBalanceInBitcoin } from "../../lib/currency/balanceUnit";
 import { useHomeCurrency } from "../../lib/currency/useHomeCurrency";
+import { BTC_LOGO } from "../../lib/railMarks";
+import { useHeldCurrency } from "../../lib/currency/useHeldCurrency";
 import { type AppLocale, SUPPORTED_LOCALES, t } from "../../lib/i18n";
 import { LANGUAGE_OPTIONS } from "../../lib/i18n/languages";
 import { useAppLocale } from "../../lib/i18n/useAppLocale";
@@ -65,12 +66,11 @@ import {
   type NotificationPreferences,
 } from "../../services/notifications/notificationPreferences";
 import { getPermission } from "../../services/notifications/NotificationService";
+import ArkadeExitScreen from "./ArkadeExitScreen";
 import { type NavigationRow, navigationRows, type VerificationRowState } from "./settingsModel";
 import { useInvitees } from "./useInvitees";
 
 const K = "screen.Settings";
-
-const BANK_AND_CARDS = require("../../assets/photos/bank-and-cards.png");
 
 const CURRENCY_FLAGS: Record<DisplayCurrency, number> = {
   EUR: require("../../assets/flags/eur.png"),
@@ -87,6 +87,11 @@ type Props = {
   onOpenEsim: () => void;
   /** Logs out right away. */
   onLogout: () => void;
+  /**
+   * Another cash currency picked: the home shows what the swap into it does
+   * and switches once it went out (nothing changes until then).
+   */
+  onPickCashCurrency: (currency: DisplayCurrency) => void;
 };
 
 // What the notification rows show: the stored choice per category, which of
@@ -139,12 +144,19 @@ const SettingsScreen: React.FC<Props> = ({
   onOpenAddressBook,
   onOpenEsim,
   onLogout,
+  onPickCashCurrency,
 }) => {
   const locale = useAppLocale();
   const currency = useHomeCurrency();
-  const [picker, setPicker] = useState<"language" | "currency" | null>(null);
+  // Bitcoin sits in the display currency list but is its own flag: prices and
+  // conversions keep the fiat currency picked last (balanceUnitStore.ts).
+  const inBitcoin = useBalanceInBitcoin();
+  const shownCurrency: DisplayCurrency | "BTC" = inBitcoin ? "BTC" : currency;
+  const cashCurrency = useHeldCurrency();
+  const [picker, setPicker] = useState<"language" | "currency" | "cash" | null>(null);
   const [creatingPayLink, setCreatingPayLink] = useState(false);
   const [inviting, setInviting] = useState(false);
+  const [exiting, setExiting] = useState(false);
   const [notifications, setNotifications] = useState<NotificationsView>(null);
   const invitees = useInvitees(visible);
 
@@ -154,6 +166,7 @@ const SettingsScreen: React.FC<Props> = ({
       setPicker(null);
       setCreatingPayLink(false);
       setInviting(false);
+      setExiting(false);
       return;
     }
     let cancelled = false;
@@ -271,41 +284,12 @@ const SettingsScreen: React.FC<Props> = ({
                 {showBankCards ? (
                   // The activation card takes the hairline's place.
                   <View paddingX="lg" paddingTop="md">
-                    <View
-                      direction="row"
-                      align="stretch"
-                      chrome="strong"
-                      radius="lg"
-                      clip
-                      aspectRatio="banner"
-                    >
-                      <View
-                        direction="column"
-                        align="start"
-                        justify="between"
-                        padding="lg"
-                        fill="grow-shrink"
-                      >
-                        <View direction="column" align="start" gap="xs">
-                          <Text size="md" emphasis>
-                            {t(`${K}.bankCards`)}
-                          </Text>
-                          <Text size="sm" muted>
-                            {t(`${K}.bankCardsBody`)}
-                          </Text>
-                        </View>
-                        <Button variant="solid" size="sm" onPress={onVerify}>
-                          <ButtonText>{t(`${K}.activate`)}</ButtonText>
-                        </Button>
-                      </View>
-                      {/* Safari leaves a photo with no width of its own at zero width
-                          (it does not size a stretched, empty row child from its
-                          ratio), so the column gets its width up front: a 2:3 photo
-                          in a 2:1 card is a third of the card. */}
-                      <RNView style={styles.bankCardsPhoto}>
-                        <Image source={BANK_AND_CARDS} fit="cover" aspectRatio="portrait" />
-                      </RNView>
-                    </View>
+                    <BankCardsCard
+                      title={t(`${K}.bankCards`)}
+                      body={t(`${K}.bankCardsBody`)}
+                      action={t(`${K}.activate`)}
+                      onPress={onVerify}
+                    />
                   </View>
                 ) : null}
 
@@ -340,11 +324,20 @@ const SettingsScreen: React.FC<Props> = ({
                   </ListAction>
                   <ListSeparator />
                   <ListAction
-                    accessibilityLabel={`${t(`${K}.currency`)}, ${t(`${K}.currency_${currency}`)}`}
+                    accessibilityLabel={`${t(`${K}.currency`)}, ${t(`${K}.currency_${shownCurrency}`)}`}
                     onPress={() => setPicker("currency")}
                   >
                     <ListActionText>{t(`${K}.currency`)}</ListActionText>
-                    <ListActionTextMuted>{t(`${K}.currency_${currency}`)}</ListActionTextMuted>
+                    <ListActionTextMuted>{t(`${K}.currency_${shownCurrency}`)}</ListActionTextMuted>
+                    <ListActionTrailIcon name="chevron-right" />
+                  </ListAction>
+                  <ListSeparator />
+                  <ListAction
+                    accessibilityLabel={`${t(`${K}.cashCurrency`)}, ${t(`${K}.currency_${cashCurrency}`)}`}
+                    onPress={() => setPicker("cash")}
+                  >
+                    <ListActionText>{t(`${K}.cashCurrency`)}</ListActionText>
+                    <ListActionTextMuted>{t(`${K}.currency_${cashCurrency}`)}</ListActionTextMuted>
                     <ListActionTrailIcon name="chevron-right" />
                   </ListAction>
                 </List>
@@ -359,6 +352,11 @@ const SettingsScreen: React.FC<Props> = ({
 
                 <Heading title={t(`${K}.account`)} />
                 <List>
+                  <ListAction accessibilityLabel={t(`${K}.exit`)} onPress={() => setExiting(true)}>
+                    <ListActionText>{t(`${K}.exit`)}</ListActionText>
+                    <ListActionTrailIcon name="chevron-right" />
+                  </ListAction>
+                  <ListSeparator />
                   <ListAction accessibilityLabel={t(`${K}.logout`)} onPress={onLogout}>
                     <ListActionText>{t(`${K}.logout`)}</ListActionText>
                     <ListActionTrailIcon name="chevron-right" />
@@ -379,6 +377,7 @@ const SettingsScreen: React.FC<Props> = ({
         </View>
       </Layer>
 
+      <ArkadeExitScreen visible={visible && exiting} onClose={() => setExiting(false)} />
       {username ? (
         <PayLinkCreateSheet
           visible={visible && creatingPayLink}
@@ -427,28 +426,43 @@ const SettingsScreen: React.FC<Props> = ({
         }}
       />
 
-      <ChoiceSheet<DisplayCurrency>
+      <ChoiceSheet<DisplayCurrency | "BTC">
         visible={visible && picker === "currency"}
         onClose={() => setPicker(null)}
         title={t(`${K}.currency`)}
         subtitle={t(`${K}.currencySubtitle`)}
+        items={[...DISPLAY_CURRENCIES, "BTC" as const].map((code) => ({
+          key: code,
+          label: t(`${K}.currency_${code}`),
+          image: code === "BTC" ? BTC_LOGO : CURRENCY_FLAGS[code],
+          ...(code === shownCurrency ? { sublabel: t(`${K}.selected`) } : {}),
+        }))}
+        onSelect={(code) => {
+          setPicker(null);
+          void balanceUnitService.setBitcoin(code === "BTC");
+          if (code !== "BTC") void homeCurrencyService.setHomeCurrency(code);
+        }}
+      />
+
+      {/* The stable the wallet holds: switching it swaps the cash into the other one. */}
+      <ChoiceSheet<DisplayCurrency>
+        visible={visible && picker === "cash"}
+        onClose={() => setPicker(null)}
+        title={t(`${K}.cashCurrency`)}
+        subtitle={t(`${K}.cashCurrencySubtitle`)}
         items={DISPLAY_CURRENCIES.map((code) => ({
           key: code,
           label: t(`${K}.currency_${code}`),
           image: CURRENCY_FLAGS[code],
-          ...(code === currency ? { sublabel: t(`${K}.selected`) } : {}),
+          ...(code === cashCurrency ? { sublabel: t(`${K}.selected`) } : {}),
         }))}
         onSelect={(code) => {
           setPicker(null);
-          void homeCurrencyService.setHomeCurrency(code);
+          if (code !== cashCurrency) onPickCashCurrency(code);
         }}
       />
     </>
   );
 };
-
-const styles = StyleSheet.create({
-  bankCardsPhoto: { width: "33.333%" },
-});
 
 export default SettingsScreen;

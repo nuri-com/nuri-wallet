@@ -10,25 +10,23 @@
 // it checks is fine — the user is already blocked.
 import { useCallback, useEffect, useState } from "react";
 import { Linking, Platform } from "react-native";
-import { Button, ButtonText, Text, View } from "@ds";
+import { Button, ButtonText, Text } from "@ds";
+import FullscreenLayer from "./FullscreenLayer";
+import HeroCard from "./HeroCard";
 import Spinner from "./Spinner";
-import { Layer } from "./LayerHost";
 import { t } from "../lib/i18n";
 import { applyPendingUpdate, fetchPendingUpdate } from "../services/app/OtaUpdateService";
+
+const APP_ICON = require("../assets/icon.png");
 
 type Props = {
   visible: boolean;
   storeUrl: string;
-  headline?: string;
-  description?: string;
+  /** The version this phone runs, when the check reported it. */
+  version?: string | null;
 };
 
-export default function PleaseUpdateAppModal({
-  visible,
-  storeUrl,
-  headline = t("modal.PleaseUpdateAppModal.headline"),
-  description = t("modal.PleaseUpdateAppModal.description"),
-}: Props) {
+export default function PleaseUpdateAppModal({ visible, storeUrl, version = null }: Props) {
   const [checking, setChecking] = useState(false);
   const [otaReady, setOtaReady] = useState(false);
 
@@ -72,39 +70,36 @@ export default function PleaseUpdateAppModal({
   }, [otaReady, openStore]);
 
   return (
-    <Layer visible={visible}>
-      <View
-        chrome="canvas"
-        direction="column"
-        align="stretch"
-        justify="center"
-        padding="lg"
-        fill="grow"
-      >
-        <View variant="soft" radius="lg" padding="xl" direction="column" align="stretch" gap="sm">
-          <Text size="md" emphasis align="center">
-            {headline}
-          </Text>
-          <Text size="md" muted align="center">
-            {description}
-          </Text>
-          <View direction="column" align="stretch" paddingTop="md">
-            <Button
-              size="lg"
-              variant="solid"
-              accent="lilac"
-              disabled={checking}
-              onPress={() => void handleUpdatePress()}
-            >
-              {checking ? (
-                <Spinner />
-              ) : (
-                <ButtonText>{t("modal.PleaseUpdateAppModal.updateNow")}</ButtonText>
-              )}
-            </Button>
-          </View>
-        </View>
-      </View>
-    </Layer>
+    // A screen you cannot leave: centred title, the app with the version this
+    // phone runs on one card, the button (Lennard, 24 Nov 2026).
+    <FullscreenLayer
+      visible={visible}
+      stackTop
+      footer={
+        <Button
+          size="lg"
+          variant="solid"
+          accent="lilac"
+          disabled={checking}
+          onPress={() => void handleUpdatePress()}
+        >
+          {checking ? (
+            <Spinner />
+          ) : (
+            <ButtonText>{t("modal.PleaseUpdateAppModal.updateNow")}</ButtonText>
+          )}
+        </Button>
+      }
+    >
+      <Text size="xl" emphasis align="center">
+        {t("modal.PleaseUpdateAppModal.headline")}
+      </Text>
+      <HeroCard
+        image={APP_ICON}
+        square
+        title="Nuri"
+        detail={version ? t("modal.PleaseUpdateAppModal.youHave", { version }) : null}
+      />
+    </FullscreenLayer>
   );
 }

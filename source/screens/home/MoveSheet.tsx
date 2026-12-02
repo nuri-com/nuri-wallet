@@ -1,90 +1,99 @@
 // @screen app.move
-// "Move" — the swap sheet, built to the designer's Move board.
+// Moves between the user's own balances and swaps on the way to someone, as
+// operation.html draws them (boards 11-16): Buy bitcoin, Sell bitcoin, Top up,
+// Withdraw from, and "Send to" for a swap to a recipient. The title says what
+// the move is and where it goes, so the destination is fixed; the screen holds
+// the figure centred, the other unit under it as a small button with ⇅ (tap it
+// to type in that unit), the "From" chip (or the fixed "To" line of a
+// withdrawal), the keypad and Review.
 //
-// TWO cards hold the two ends, and the two amounts are ONE control: whichever
-// side has focus is the card that GROWS and carries the big figure, the other
-// collapses to a strip stating the same amount in its own currency. Tapping a
-// card moves the focus — that is how the user decides whether they are
-// expressing the move in the source or the destination currency. The cards
-// resize together, animated, so the figure travels between them.
-//
-// Each CARD is one press area — tapping anywhere in it starts expressing the
-// move in that side's currency — and only the select trigger escapes, to open
-// that side's account picker. Between the cards runs the seam: a zero-flow
-// Bleed band riding the boundary, with the direction control centred on it. The
-// arrow never turns; it swaps which end is which.
-//
-// Below: the shared AmountKeypad and the Cancel · Next row, the CTA disabled
-// until there is a destination and an amount. Nothing scrolls — the cards take
-// exactly the height the docked keypad and buttons leave.
-//
-// Next prices the move through the swap contract and shows what it would pay
-// out, under the same card. That list is the confirmation: the prices exist
-// only on this screen until the user accepts one, and accepting is the single
-// action that may move money. Every pair the contract can price takes exactly
-// these steps, so no direction has a screen or a shortcut of its own.
+// Review prices the move through the swap contract and opens the review sheet
+// over the screen: what leaves, what arrives (≈ when it is a price), the other
+// prices behind "Show more", "Save as contact" for a recipient, and the button
+// that runs it. Accepting is the single action that may move money. A pair no
+// swap engine names (the card from its wallet, the two bitcoin wallets) is a
+// transfer: the same review, then the caller moves it.
 //
 // The pair is chosen in RAILS, not tokens: BTC is two balances here (arkade and
-// the legacy on-chain wallet) and so is euro (the EURC wallet and Wirex), and
-// they settle through different services — a token picker would leave the rail
-// ambiguous exactly where it matters. A rail the swap contract has no asset for
-// (the Wirex account) is a plain transfer, not an exchange, and is handed back
-// to the caller.
-import type React from "react";
+// the legacy on-chain wallet) and they settle through different services.
 import { Fragment, useEffect, useRef, useState } from "react";
 import {
   type ImageSourcePropType,
   LayoutAnimation,
   Platform,
-  View as RNView,
   UIManager,
+  View as RNView,
 } from "react-native";
 import {
-  Bleed,
   Button,
+  ButtonIcon,
   ButtonText,
   Header,
   IconButton,
-  NuriScope,
-  Pressable,
-  SelectTrigger,
-  SelectTriggerAvatar,
-  SelectTriggerChevron,
-  SelectTriggerLabel,
-  SelectTriggerValue,
-  Text,
+  List,
+  ListItem,
+  ListItemText,
+  ListItemTextMuted,
+  ListItemTextSuffix,
+  ListSeparator,
+  Scroll,
   Topbar,
+  TopbarTitle,
   TopbarTrailing,
   View,
 } from "@ds";
 import AmountKeypad from "../../components/AmountKeypad";
 import { paymentTimingStart } from "../../lib/paymentTiming";
-import SwapProcessingView from "../../components/SwapProcessingView";
-import SwapRouteChoices from "../../components/SwapRouteChoices";
 import { carriedAmountText } from "../../lib/amounts";
-import { swapRouteCardDetail } from "../../lib/formatting";
 import { t } from "../../lib/i18n";
 import { reportErrorToSupport } from "../../lib/support/reportErrorToSupport";
 import { isUserCancelledAuth } from "../../lib/support/isUserCancelledAuth";
 import { isUnresolvedCommitOutcome } from "../../services/swapkit/SwapKitV2CommitFlow";
-import ChoiceSheet from "../../components/ChoiceSheet";
 import DsSheetHost from "../../components/DsSheetHost";
+import SendAmountHero from "../../components/send/SendAmountHero";
+import SendFromRow, { SendFixedBalance } from "../../components/send/SendFromRow";
+import SendToTopbar from "../../components/send/SendToTopbar";
 import { useFiatAmountInput } from "../../lib/useFiatAmountInput";
 import type { SwapAssetId } from "../../services/swapkit/SwapContract";
 import {
   moveSourceAmount,
+  moveExits,
   moveSourceCeiling,
   moveSpendAmount,
   moveTransferBounds,
 } from "./moveSpend";
 import { moveRailPairOpen, moveRailPickOpen } from "./movePairs";
 import { type MoveSwapExecuted, useMoveSwap } from "./hooks/useMoveSwap";
+import { whenV2MovePaid } from "../../services/swapkit/SwapKitV2MoveStatus";
+import {
+  cancelSwapKitV2OrderByUser,
+  getSwapKitV2LastView,
+  whenV2TrackingStops,
+} from "../../services/swapkit/SwapKitV2PendingTracker";
+import { noBounceWhenFits } from "../../lib/noBounceWhenFits";
+import { v2OrderFundingSats } from "../../services/swapkit/SwapKitV2FundingAmount";
+import {
+  type ReviewConsent,
+  type ReviewConsentState,
+  armReviewConsent,
+  isReviewConsentExpired,
+} from "../../services/auth/reviewConsent";
+import { usePreparedReview } from "../../components/send/usePreparedReview";
+import ReviewPasskeyOverlay from "../../components/send/ReviewPasskeyOverlay";
+import type { SwapQuote } from "../../services/swapkit/SwapContract";
 import { useMoveSwapBounds } from "./hooks/useMoveSwapBounds";
 import { useLightningToBitcoinMinSats } from "./hooks/useLightningToBitcoinMinSats";
 import { swapBoundBlock } from "../../services/swapkit/SwapAmountBounds";
 import { useArkadeLightningLimits } from "../../services/arkade/lightningLimits";
+import { useArkadeExitCost } from "../../services/arkade/arkadeExitCost";
+import { exitMaxSats, exitSpendSats } from "../../services/arkade/internal/exitCost";
 import AppFooter from "../../components/AppFooter";
-import StatusHost from "../../components/StatusHost";
+import type { SaveContactOffer } from "../../lib/send/sendSaveSlot";
+
+/** The longest a review waits on the wallet's payment before it lets go. */
+const PAID_WAIT_CAP_MS = 180_000;
+// A closing sheet stays on screen this long (its slide-away).
+const SHEET_EXIT_MS = 400;
 
 /** One side of a move: a balance that can give or take. */
 export type SwapRail = {
@@ -95,6 +104,8 @@ export type SwapRail = {
   image: ImageSourcePropType;
   /** This rail's balance, formatted. */
   amount: string;
+  /** What it holds as the "From" sheet states it ("€ 100.00", "₿ 318 000 · € 299.86"). */
+  held?: string;
   /**
    * The same balance as a number, in this rail's own unit (sats for bitcoin,
    * whole currency for the rest). What the card can actually spend — a price
@@ -164,7 +175,25 @@ type Props = {
   fromKey: string | null;
   toKey: string | null;
   onPickFrom: (key: string) => void;
-  onPickTo: (key: string) => void;
+  /** The title and, under it, where the move goes ("Top up" over "Visa card ···4729"). */
+  heading: { title: string; name?: string | null; detail?: string | null };
+  /** The review sheet's title and its button ("Buy bitcoin" / "Buy"). */
+  reviewTitle: string;
+  verb: string;
+  /** The first review row's label: "You pay", "You sell", "You send". */
+  sendLabel: string;
+  /** A transfer that arrives whole: the review says "No fee". */
+  sameOnArrival?: boolean;
+  /** The balances the "From" chip offers; one or none = it states the source. */
+  sources?: string[];
+  /** A move whose destination is the point (a withdrawal): "To Euro" where the chip sits. */
+  fixedTo?: { label: string; image: ImageSourcePropType };
+  /** Buy and Sell name both sides in their title: with one source there is no From line (boards 11, 13). */
+  bareWhenOneSource?: boolean;
+  /** A swap to someone: who, as the review's first row. */
+  reviewTo?: { name: string | null; detail: string | null };
+  /** A bitcoin figure's value in the display currency ("€ 49.75"); null for the rest. */
+  homeValue: (value: number, railKey: string) => string | null;
   /**
    * The typed amount expressed on the OTHER side, formatted — what the
    * unfocused half shows. Null while the pair or the rate is unknown.
@@ -183,8 +212,6 @@ type Props = {
    * never silently reinterprets "25 euro" as "25 sats".
    */
   counterValue: (typed: number, focus: Side) => number | null;
-  /** Swap the two ends — the control on the dividing line. */
-  onFlip: () => void;
   /**
    * A move with no exchange in it — a pair where one end has no swap asset —
    * with the amount expressed on the SOURCE side. There is no price to fetch
@@ -196,49 +223,30 @@ type Props = {
    * to a screen of their own, and has nothing at all for the rest. A sheet that
    * assumed success closed itself over a move that never ran.
    */
-  onConfirm: (sourceAmount: number) => MoveOutcome | Promise<MoveOutcome>;
+  onConfirm: (
+    sourceAmount: number,
+    /** Called once the user's part is done and only a server settles: the
+     * review lets go here instead of holding until the final result. */
+    onSafeToLeave?: () => void,
+    /** Lightning <-> Onchain: prepared while the review is read; the review's
+     * tap confirms it, and nothing shows or is held before that. */
+    consent?: ReviewConsent,
+  ) => MoveOutcome | Promise<MoveOutcome>;
+  /** Lightning <-> Onchain: what arrives and what the move costs, asked when
+   * the review opens; null = not known (no fee row then, never "No fee"). */
+  prepareBitcoinMove?: (sats: number) => Promise<{ receiveSats: number; feeSats: number } | null>;
   /** A priced move that ran, with what it bought — for the destination's books. */
   onExecuted?: (result: MoveSwapExecuted) => void;
-  /** The end fixed by the caller: stated, not picked, and the flip is not offered. */
-  locked?: Side | null;
   /**
    * A payment request: the destination must receive exactly this, in its own
    * unit. The amount is fixed (no keypad), priced on the settle side, and the
    * prices state what the source pays for it.
    */
   exactReceive?: number;
-};
-
-// Both ends are always seeded with a real rail, so there is no unknown state to
-// draw. The DS select trigger IS the chooser: the side is its label, the rail its
-// value, and pressing it anywhere opens that side's picker.
-const RailTrigger: React.FC<{
-  rail: SwapRail | null;
-  side: Side;
-  availableAmount?: string;
-  onPress: () => void;
-}> = ({ rail, side, availableAmount, onPress }) => {
-  const value = rail
-    ? `${rail.label}${side === "from" && availableAmount ? ` (${availableAmount})` : ""}`
-    : "";
-  return (
-    <SelectTrigger
-      onPress={onPress}
-      accessibilityLabel={
-        side === "from"
-          ? t("screen.MoveSheet.sourceAccountA11yLabel")
-          : t("screen.MoveSheet.destinationAccountA11yLabel")
-      }
-      {...(value ? { accessibilityValue: value } : {})}
-    >
-      <SelectTriggerLabel>
-        {side === "from" ? t("screen.MoveSheet.from") : t("screen.MoveSheet.to")}
-      </SelectTriggerLabel>
-      {rail ? <SelectTriggerAvatar source={rail.image} /> : null}
-      <SelectTriggerValue>{value}</SelectTriggerValue>
-      <SelectTriggerChevron name="caret-down" />
-    </SelectTrigger>
-  );
+  /** An amount to open with, on the source side (a switch of the cash currency: all of it). */
+  presetAmount?: number;
+  /** A send to someone the user named on the way in: saved as a contact once it went out. */
+  saveContact?: SaveContactOffer | null;
 };
 
 const MoveSheet: React.FC<Props> = ({
@@ -250,35 +258,112 @@ const MoveSheet: React.FC<Props> = ({
   fromKey,
   toKey,
   onPickFrom,
-  onPickTo,
+  heading,
+  reviewTitle,
+  verb,
+  sendLabel,
+  sameOnArrival = false,
+  sources,
+  fixedTo,
+  bareWhenOneSource = false,
+  reviewTo,
+  homeValue,
   counterAmount,
   counterValue,
   railAmount,
-  onFlip,
   onConfirm,
+  prepareBitcoinMove,
   onExecuted,
-  locked = null,
   exactReceive,
+  presetAmount,
+  saveContact,
 }) => {
   // Which side the keypad is typing into. The other side shows its value small
   // in its own row.
   const [focus, setFocus] = useState<Side>("from");
-  // The keypad's own height, held so the price can take the same box.
-  const [keypadHeight, setKeypadHeight] = useState(0);
-  // Which side's picker the bottom sheet is choosing for; null = closed.
-  const [picking, setPicking] = useState<Side | null>(null);
+  // A transfer's review is open (a priced move's review is its quote list).
+  const [transferReview, setTransferReview] = useState(false);
   const { amount, setAmount, handleChangeText, parsedAmount } = useFiatAmountInput();
+  // The accepted price, kept on the review while the order is created and the
+  // wallet pays (the swap's own quotes are gone once the order exists).
+  const [acceptedQuote, setAcceptedQuote] = useState<SwapQuote | null>(null);
+  // The order exists and the wallet is still paying its part (the passkey, the
+  // EVM key signing): the review stays up with its pending button until then.
+  const [awaitingPaid, setAwaitingPaid] = useState(false);
+  // Close on the pending review backs out of the order while its payment has
+  // not left: it is cancelled on the server and dropped here, so it does not
+  // come back as a pending move. "asked" until the order exists (it cannot be
+  // cancelled before), "late" once the payment is out and it runs on.
+  const [backOut, setBackOut] = useState<"no" | "asked" | "late">("no");
+  const clearShownRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const backOutRef = useRef(false);
+  const pendingOrderRef = useRef<string | null>(null);
+  const cancelPendingOrder = (orderId: string) => {
+    void cancelSwapKitV2OrderByUser(orderId).then((cancelled) => {
+      if (pendingOrderRef.current !== orderId) return;
+      if (!cancelled) {
+        setBackOut("late");
+        return;
+      }
+      // Gone: back on the amount screen, as Close on a review always lands.
+      pendingOrderRef.current = null;
+      backOutRef.current = false;
+      setBackOut("no");
+      setAwaitingPaid(false);
+      setConfirming(false);
+    });
+  };
   const swap = useMoveSwap({
     onExecuted: (result) => {
       // The caller books the destination side before this closes: it is the only
       // side that knows which rail was picked, and the arriving money has no
       // other owner until the tracker settles minutes later.
       onExecuted?.(result);
-      onClose();
+      const orderId = result.execution?.orderId;
+      // Ran to its end already (or failed after paying): nothing left to wait for.
+      if (!orderId) {
+        onClose();
+        return;
+      }
+      // Closes once the wallet's part is out and the server knows: from then
+      // the app may be closed. A stalled order still lets go after a while; its
+      // pill and rows carry it.
+      signedRef.current = true;
+      setConfirming(false);
+      setAwaitingPaid(true);
+      pendingOrderRef.current = orderId;
+      // Close was tapped while the order was still being created.
+      if (backOutRef.current) cancelPendingOrder(orderId);
+      void Promise.race([
+        whenV2MovePaid(orderId),
+        new Promise<void>((resolve) => setTimeout(resolve, PAID_WAIT_CAP_MS)),
+      ]).then(() => {
+        // Backed out of meanwhile: the review already went back to the amount.
+        if (pendingOrderRef.current !== orderId) return;
+        pendingOrderRef.current = null;
+        // Still awaiting on screen while it slides away; cleared once gone.
+        onClose();
+      });
     },
     // The price moved before the commit: closing cleared the amount, so put the
     // same move back and reopen on its fresh price for the user to accept.
+    // A failure before the order reached this device (nothing moved): the
+    // review is still up in this flow, so it closes for the support chat that
+    // opens with the report (#2008).
+    onFailure: () => {
+      setConfirming(false);
+      setAwaitingPaid(false);
+      onClose();
+    },
     onRequote: (request) => {
+      // The amount put back here is the one to reopen on: the pending clear
+      // of the closing sheet must not take it.
+      if (clearShownRef.current) {
+        clearTimeout(clearShownRef.current);
+        clearShownRef.current = null;
+        setTransferReview(false);
+        setConfirming(false);
+      }
       setFocus("from");
       setAmount(carriedAmountText(request.amount, from?.whole === true));
       onReopenOnFailure?.();
@@ -295,6 +380,12 @@ const MoveSheet: React.FC<Props> = ({
     moveRailPairOpen(destinationsFor, fromRail, toRail);
   const pairOpenFor = (side: Side, key: string): boolean =>
     moveRailPickOpen(destinationsFor, { fromKey, toKey }, side, key);
+  // The "From" chip: the balances the caller offers (it knows they reach the
+  // destination; between the two bitcoin wallets it offers both and turns the
+  // move around), else every one that reaches it.
+  const sourceOptions = sources
+    ? rails.filter((rail) => sources.includes(rail.key))
+    : rails.filter((rail) => rail.key !== toKey && (!toKey || pairOpen(rail.key, toKey)));
 
   useEffect(() => {
     if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -305,13 +396,35 @@ const MoveSheet: React.FC<Props> = ({
   // The sheet stays mounted between opens; a stale amount would survive into
   // the next pair.
   useEffect(() => {
-    if (!visible) {
+    const clearShown = () => {
+      clearShownRef.current = null;
       setAmount("");
-      setFocus("from");
-      setPicking(null);
-      resetSwap();
+      setTransferReview(false);
+      setConfirming(false);
+      setAwaitingPaid(false);
+    };
+    if (visible) {
+      // Reopened before the last closing ended: start clean at once.
+      if (clearShownRef.current) {
+        clearTimeout(clearShownRef.current);
+        clearShown();
+      }
+      return;
     }
+    setFocus("from");
+    resetSwap();
+    // The sheet is still on screen while it slides away: clearing what it
+    // shows now flashed "0.00" and a live button on a finished move. Cleared
+    // once it is gone.
+    if (clearShownRef.current) clearTimeout(clearShownRef.current);
+    clearShownRef.current = setTimeout(clearShown, SHEET_EXIT_MS);
   }, [visible, setAmount, resetSwap]);
+  useEffect(
+    () => () => {
+      if (clearShownRef.current) clearTimeout(clearShownRef.current);
+    },
+    [],
+  );
 
   // A payment request opens on the destination's fixed amount, priced at once:
   // there is nothing for the user to type.
@@ -323,19 +436,29 @@ const MoveSheet: React.FC<Props> = ({
     setAmount(carriedAmountText(exactReceive, to?.whole === true));
   }, [visible, requestKey]);
 
+  // A preset amount fills the keypad once per opening.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per opening and amount
+  useEffect(() => {
+    if (!visible || presetAmount === undefined) return;
+    setFocus("from");
+    setAmount(carriedAmountText(presetAmount, from?.whole === true));
+  }, [visible, presetAmount]);
+
   // A price is a price for ONE move, so every edit to the move withdraws it.
   // These are the only ways the move can change, which is why they wrap the
   // change instead of an effect watching the result of one.
   const changeAmount = (text: string) => {
     // A payment request's amount is the request's, not the user's to change.
     if (exactReceive !== undefined) return;
+    setTransferReview(false);
     resetSwap();
     handleChangeText(text);
   };
-  const pickRail = (side: Side, key: string) => {
+  const pickSource = (key: string) => {
+    if (!sources?.includes(key) && !pairOpenFor("from", key)) return;
+    setTransferReview(false);
     resetSwap();
-    if (side === "from") onPickFrom(key);
-    else onPickTo(key);
+    onPickFrom(key);
   };
 
   const focusedRail = focus === "from" ? from : to;
@@ -377,24 +500,30 @@ const MoveSheet: React.FC<Props> = ({
     carryAmountThrough(() => setFocus(side));
   };
 
-  // Flipping swaps the rails while the focus stays on the same half, so the
-  // focused half ends up pointing at the OTHER asset — the same conversion the
-  // focus change needs.
-  const flip = () => carryAmountThrough(onFlip);
-
   // What leaves the source, whichever side the user chose to express the move
   // in — a price is always asked for on the deposit side. Typing the source's
   // stated (rounded) balance means ALL of it, so the exact balance goes — no
   // dust, and no "1 > 0.995018" refusal of the figure the sheet itself showed.
   const typedSourceAmount =
     focus === "from" ? parsedAmount : (counterValue(parsedAmount, focus) ?? 0);
+  // arkade -> onchain runs over the corridor up to the live Lightning send
+  // ceiling, re-read each time the sheet opens, and exits above it at the
+  // operator's live exit fees.
+  const lightningMaxSats = useArkadeLightningLimits(visible).send.maxSats;
+  const exitCost = useArkadeExitCost(visible && from?.key === "arkade" && to?.key === "onchain");
+  const exitAddress = to?.key === "onchain" ? to.settleAddress : undefined;
+  const exitSpend =
+    exitCost && exitAddress ? (sats: number) => exitSpendSats(sats, exitAddress, exitCost) : null;
+  const exitMax = exitCost && exitAddress ? exitMaxSats(exitAddress, exitCost) : null;
   // The most the source can be typed for. arkade -> on-chain carries the
-  // corridor's spread and the lockup fee on top, so it states that figure and
-  // not the balance it spends from (#1709).
+  // corridor's spread and the lockup fee on top (or the exit's fees above the
+  // ceiling), so it states that figure and not the balance it spends from (#1709).
   const sourceCeiling = moveSourceCeiling({
     available: from?.available,
     fromKey: from?.key,
     toKey: to?.key,
+    lightningMaxSats,
+    exitMaxSats: exitMax,
   });
   const sourceAmount =
     focus === "from" && from
@@ -419,8 +548,17 @@ const MoveSheet: React.FC<Props> = ({
     fromKey: from?.key,
     toKey: to?.key,
     corridorMinSats,
+    lightningMaxSats,
+    exitSpend,
   });
-  const overBalance = from?.available != null && spendAmount > from.available;
+  // An exit is bounded by what it can deliver (the whole balance net of its
+  // fees, spending everything so no change floor applies), not by the source
+  // figure, which holds that floor back.
+  const exitsNow = moveExits(sourceAmount, from?.key, to?.key, lightningMaxSats);
+  const overBalance =
+    exitsNow && exitSpend
+      ? !Number.isFinite(spendAmount) || (exitMax !== null && sourceAmount > exitMax)
+      : from?.available != null && spendAmount > from.available;
   // A source whose balance has not been read yet states no ceiling. That is not
   // "no limit": running a move against a figure nobody knows spends money the
   // rail may not hold, so the CTA waits for the read instead of guessing.
@@ -437,75 +575,181 @@ const MoveSheet: React.FC<Props> = ({
     sendSource: from?.sendSource,
     alternativeTo: priced ? to?.settleAlternative?.asset : undefined,
   });
-  // A transfer has no quote, but arkade -> onchain still runs over the
-  // corridor and carries its band: the live Lightning send ceiling, re-read
-  // each time the sheet opens.
-  const lightningMaxSats = useArkadeLightningLimits(visible).send.maxSats;
+  // A transfer has no quote, but arkade -> onchain still carries the corridor's
+  // floor (above the ceiling it exits, so no maximum binds it).
   const boundBlock = swapBoundBlock(
     sourceAmount,
-    priced ? bounds : moveTransferBounds(from?.key, to?.key, lightningMaxSats, corridorMinSats),
+    priced ? bounds : moveTransferBounds(from?.key, to?.key, corridorMinSats),
   );
   // Prices are on the table: the keypad steps aside for them, and the button
   // means "run this one" instead of "price it".
   const quoting = swap.quotes !== null;
 
-  // The price the CTA would run, and the same rows the shared route control
-  // offers behind "Show more".
+  // The best runnable price is the one reviewed: no route to pick.
   const selectedQuote = swap.selectedQuote;
-  const quoteDetail = selectedQuote
-    ? [
-        swapRouteCardDetail({
-          path: selectedQuote.path,
-          providers: selectedQuote.providers,
-          etaSeconds: selectedQuote.etaSeconds,
-        }),
-        selectedQuote.executable ? null : t("swap.route.soon"),
-      ]
-        .filter(Boolean)
-        .join(" · ")
-    : null;
+  // Confirmed and running: the review's button is its pending circle until the
+  // passkey and the order (or the transfer) are done; then the screen closes.
+  const [confirming, setConfirming] = useState(false);
 
-  const onRail = (value: number): string => (to ? railAmount(value, to.key) : "");
+  // The swap is prepared while the review is read (its order, its transaction,
+  // its passkey challenge), so the button is the signature: no second screen
+  // and no wait after the tap. Nothing of it shows or is held before that tap,
+  // and leaving the review cancels the order.
+  const consentRef = useRef<ReviewConsent | null>(null);
+  const [consent, setConsent] = useState<ReviewConsentState | null>(null);
+  const preparedQuoteRef = useRef<string | null>(null);
+  const preparedOrderRef = useRef<string | null>(null);
+  const signedRef = useRef(false);
+  // A prepared order that went stale under an open review is redone a couple
+  // of times, then the review steps back to the amount.
+  const redoneRef = useRef(0);
+  const stopListeningRef = useRef<(() => void) | null>(null);
+  // What the prepared order really asks the wallet to pay. A quote states a
+  // ceiling on some routes; once the order exists its own figure is known, and
+  // the review shows that: what is shown is what leaves.
+  const [preparedSats, setPreparedSats] = useState<number | null>(null);
+  const abandonPrepared = () => {
+    setPreparedSats(null);
+    const armed = consentRef.current;
+    stopListeningRef.current?.();
+    stopListeningRef.current = null;
+    consentRef.current = null;
+    preparedQuoteRef.current = null;
+    setConsent(null);
+    if (!armed || signedRef.current) return;
+    const orderId = preparedOrderRef.current;
+    preparedOrderRef.current = null;
+    // The cancel first (it stops the order's loop), then the waiting step.
+    if (orderId) void cancelSwapKitV2OrderByUser(orderId);
+    armed.cancel();
+  };
+  useEffect(() => {
+    // Closing clears it once the sheet is gone (see the clear above).
+    if (!visible) {
+      pendingOrderRef.current = null;
+      backOutRef.current = false;
+      setBackOut("no");
+    }
+  }, [visible]);
+  const pending = confirming || awaitingPaid;
+  const shownQuote = selectedQuote ?? (awaitingPaid ? acceptedQuote : null);
+  const preparable = visible && quoting && !!selectedQuote?.executable && swap.busy === null;
+  const preparableId = preparable ? (selectedQuote?.id ?? null) : null;
+  // Keyed on the reviewed quote and on each fresh pricing of it (the same
+  // route can come back under the same id).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: see above
+  useEffect(() => {
+    if (!preparableId) {
+      // The review is gone (closed, another amount, the sheet itself).
+      if (!signedRef.current) abandonPrepared();
+      return;
+    }
+    if (preparedQuoteRef.current === preparableId) return;
+    abandonPrepared();
+    signedRef.current = false;
+    preparedQuoteRef.current = preparableId;
+    const armed = armReviewConsent();
+    consentRef.current = armed;
+    setConsent(armed.state());
+    // Heard for as long as this review is the armed one: the passkey becomes
+    // ready well after the order exists, and the button must learn of it.
+    stopListeningRef.current = armed.subscribe(() => {
+      if (consentRef.current !== armed) return;
+      setConsent(armed.state());
+      const orderId = preparedOrderRef.current;
+      const asked = orderId ? v2OrderFundingSats(getSwapKitV2LastView(orderId)) : null;
+      if (asked !== null) setPreparedSats(asked);
+    });
+    setAcceptedQuote(selectedQuote);
+    void swap
+      .confirm(saveContact?.token, {
+        given: armed.given,
+        onOrderId: (orderId) => {
+          // The review was left while the order was still being created.
+          if (consentRef.current !== armed) {
+            void cancelSwapKitV2OrderByUser(orderId);
+            return;
+          }
+          preparedOrderRef.current = orderId;
+        },
+      })
+      .then(() => {
+        // Watched only from here: the order id is known before its tracking
+        // starts, and "nothing is driving it" read that early would call a
+        // fresh order ended and prepare a second one beside it.
+        const orderId = preparedOrderRef.current;
+        if (!orderId || consentRef.current !== armed) return;
+        void whenV2TrackingStops(orderId).then(() => {
+          // Ended before it was signed and the review is still up: the
+          // passkey was dismissed or the preparation went stale. The order
+          // is already cancelled; price and prepare it again.
+          if (consentRef.current !== armed || signedRef.current) return;
+          armed.expire();
+          consentRef.current = null;
+          preparedOrderRef.current = null;
+          setConsent(null);
+          setConfirming(false);
+          redoneRef.current += 1;
+          preparedQuoteRef.current = null;
+          if (redoneRef.current > 2) {
+            resetSwap();
+            return;
+          }
+          swap.requote();
+        });
+      });
+  }, [preparableId, swap.quotes]);
+  useEffect(() => {
+    if (!visible) redoneRef.current = 0;
+  }, [visible]);
+  // A swap's button waits for its preparation; a transfer has none.
+  const preparing = quoting && !pending && !(consent?.ready ?? false);
+  const reviewPriced = quoting || awaitingPaid;
 
-  // Once a price is in, the destination side of the card states THAT number.
-  // The estimate it carried before is stale the moment a quote exists, and two
-  // different figures for one move on one screen is just a puzzle to solve.
-  const quotedTo = quoting && selectedQuote ? onRail(selectedQuote.receiveAmount) : null;
-
-  const routeChoices = (swap.quotes ?? []).map((quote) => ({
-    id: quote.id,
-    // A payment request receives the same everywhere; what differs is the cost.
-    label:
-      exactReceive !== undefined && from
-        ? railAmount(quote.sendAmount, from.key)
-        : onRail(quote.receiveAmount),
-    sublabel: swapRouteCardDetail({
-      path: quote.path,
-      providers: quote.providers,
-      etaSeconds: quote.etaSeconds,
-    }),
-    disabled: !quote.executable,
-  }));
-
-  // Snappy accept: confirming closes the sheet the same frame, and the transfer
-  // runs detached, the same hand-off a priced swap gets, never a held busy
-  // screen. A transfer is money leaving, so a failure is not swallowed: it
-  // opens the support chat with a plain report of this attempt (#2008), the
-  // same as a failed swap. "unhandled" (nothing ran) reopens without an error.
-  const runTransfer = () => {
-    // The amount is captured BEFORE the sheet closes: `visible=false` clears it.
+  // The transfer runs with the review up and its button pending; the screen
+  // closes once it went out. A transfer is money leaving, so a failure is not
+  // swallowed: the screen closes and the support chat opens with a plain
+  // report of this attempt (#2008), the same as a failed swap. "unhandled"
+  // (nothing ran) keeps the sheet.
+  const runTransfer = (prepared?: ReviewConsent): Promise<void> => {
     const amountToSend = sourceAmount;
-    if (!(amountToSend > 0)) return;
-    paymentTimingStart("move", { amount: amountToSend });
-    onClose();
-    Promise.resolve(onConfirm(amountToSend))
+    if (!(amountToSend > 0)) return Promise.resolve();
+    if (!prepared) paymentTimingStart("move", { amount: amountToSend });
+    else
+      void prepared.whenConfirmed().then(
+        () => paymentTimingStart("move", { amount: amountToSend }),
+        () => {},
+      );
+    // Let go of early (a card withdrawal after its last approval): the later
+    // result must not close whatever the user opened meanwhile.
+    let left = false;
+    return Promise.resolve(
+      onConfirm(
+        amountToSend,
+        () => {
+          left = true;
+          onClose();
+        },
+        prepared,
+      ),
+    )
       .then((outcome) => {
-        if (outcome === "unhandled") onReopenOnFailure?.();
+        if (outcome === "unhandled") {
+          setConfirming(false);
+          onReopenOnFailure?.();
+          return;
+        }
+        if (!left) onClose();
       })
       .catch((error: unknown) => {
         // Cancelling the passkey prompt is a deliberate choice, not a failure:
-        // nothing was sent and nothing is reported.
-        if (isUserCancelledAuth(error)) return;
+        // nothing was sent and nothing is reported; the review stays, live.
+        // A prepared move left or gone stale before the tap is no failure either.
+        if (isUserCancelledAuth(error) || isReviewConsentExpired(error)) {
+          setConfirming(false);
+          return;
+        }
+        if (!left) onClose();
         // Never a raw error to the user: the chat gets a plain report, the
         // technical detail goes into its silent dump. A caller that already
         // reported this failure with its own, more specific line (a card
@@ -529,7 +773,8 @@ const MoveSheet: React.FC<Props> = ({
     // route to price.
     const btcToBtc = Boolean(from.sendSource && to.sendSource);
     if (!from.asset || !to.asset || btcToBtc) {
-      runTransfer();
+      // Reviewed first, like a priced move; the review's button runs it.
+      setTransferReview(true);
       return;
     }
     void swap.requestQuotes({
@@ -570,19 +815,15 @@ const MoveSheet: React.FC<Props> = ({
   // user what to change, "No route right now" does not.
   const ctaLabel = swap.noRoute
     ? swap.noRouteReason || t("screen.MoveSheet.noRoute")
-    : quoting
-      ? t("screen.MoveSheet.confirm")
-      : from && to && !pairOpen(from.key, to.key)
-        ? t("screen.MoveSheet.pairUnavailable", { from: from.label, to: to.label })
-        : boundBlock && from
-          ? t(boundBlock.kind === "min" ? "swap.cta.minimum" : "swap.cta.maximum", {
-              value: railAmount(boundBlock.value, from.key),
-            })
-          : overBalance && from && sourceCeiling != null && sourceCeiling > 0
-            ? t("swap.cta.maximum", { value: railAmount(sourceCeiling, from.key) })
-            : overBalance
-              ? t("screen.SepaAmountConfirmationModal.insufficientHint")
-              : t("screen.MoveSheet.next");
+    : from && to && !pairOpen(from.key, to.key)
+      ? t("screen.MoveSheet.pairUnavailable", { from: from.label, to: to.label })
+      : boundBlock && from
+        ? t(boundBlock.kind === "min" ? "swap.cta.minimum" : "swap.cta.maximum", {
+            value: railAmount(boundBlock.value, from.key),
+          })
+        : overBalance
+          ? t("screen.SepaAmountConfirmationModal.insufficientHint")
+          : t("component.SendReviewSheet.review");
   const ctaDisabled =
     !pairChosen ||
     !hasAmount ||
@@ -590,281 +831,315 @@ const MoveSheet: React.FC<Props> = ({
     // The message beside a live button is a button that does nothing: `next()`
     // returns immediately on an over-balance amount, so the CTA has to say so.
     overBalance ||
-    (boundBlock !== null && !quoting) ||
-    swap.noRoute ||
-    (quoting && !swap.selectedQuote?.executable);
+    boundBlock !== null ||
+    swap.noRoute;
 
-  // The wait is the app's own swap screen, so a move looks like every other
-  // swap while it runs. A failure has no screen here: it opens the support
-  // chat with a plain report (#2008).
-  const overlay = swap.busy ? <SwapProcessingView phase="route" /> : null;
+  // The review is open while prices are on the table or a transfer is held.
+  const reviewOpen = quoting || transferReview || awaitingPaid;
 
-  // A half is its own CARD, and the whole card is ONE press area: tapping
-  // anywhere in it starts expressing the move in that side's currency. Only the
-  // trigger escapes, because it opens that side's account picker — which is why
-  // it is held in a row that hugs it instead of stretching across the card.
-  const half = (side: Side) => {
-    const rail = side === "from" ? from : to;
-    const focused = focus === side;
-    const availableAmount =
-      side === "from" && rail && sourceCeiling != null
-        ? railAmount(sourceCeiling, rail.key).replace(/^\S+\s+/, "")
-        : undefined;
-    // A fixed end is stated, not offered: the same line the pay page shows
-    // for its recipient.
-    const trigger =
-      locked === side ? (
-        <View direction="row" align="center" gap="sm">
-          <Text size="md" muted>
-            {side === "from" ? t("screen.MoveSheet.from") : t("screen.MoveSheet.to")}
-          </Text>
-          <Text size="md">
-            {`${rail?.label ?? ""}${side === "from" && availableAmount ? ` (${availableAmount})` : ""}`}
-          </Text>
-        </View>
-      ) : (
-        <View direction="row" align="center">
-          <RailTrigger
-            rail={rail}
-            side={side}
-            availableAmount={availableAmount}
-            onPress={() => setPicking(side)}
-          />
-        </View>
-      );
-    const focusLabel = t("screen.MoveSheet.focusA11yLabel", { rail: rail?.label ?? side });
-
-    // The collapsed half is an intrinsic strip — one `xl` row: the trigger, and
-    // the same amount expressed on its own side stated small beside it.
-    if (!focused) {
-      return (
-        <Pressable
-          chrome="subtle"
-          radius="lg"
-          paddingX="lg"
-          height="xl"
-          justify="center"
-          onPress={() => focusSide(side)}
-          accessibilityLabel={focusLabel}
-        >
-          <View direction="row" justify="between" align="center">
-            {trigger}
-            <Text size="md" emphasis>
-              {side === "to" && quotedTo
-                ? quotedTo
-                : side === "from" && quotedFrom
-                  ? quotedFrom
-                  : counter}
-            </Text>
-          </View>
-        </Pressable>
-      );
-    }
-
-    // The focused half takes every point the keypad and the buttons leave, and
-    // carries the figure at its bottom-right.
-    return (
-      <Pressable
-        chrome="subtle"
-        radius="lg"
-        paddingX="lg"
-        paddingY="md"
-        direction="column"
-        align="stretch"
-        fill="grow"
-        onPress={() => focusSide(side)}
-        accessibilityLabel={focusLabel}
-      >
-        {trigger}
-        {/* The ceiling is NOT in here: it is the row under both cards, which
-            states it once and carries the Max that fills it in. */}
-        <View fill="grow" justify="end" align="end">
-          <Text size="3xl" align="end">
-            {side === "to" && quotedTo ? quotedTo : figure}
-          </Text>
-        </View>
-      </Pressable>
-    );
+  // Lightning <-> Onchain (his rule: the review's button is the signature).
+  // While the review is read the move is prepared (the Lightning order, or the
+  // onchain transaction up to its passkey), so the tap signs at once; and the
+  // review states what arrives and what it costs.
+  const btcTransfer = transferReview && Boolean(from?.sendSource && to?.sendSource);
+  const [btcCost, setBtcCost] = useState<{ receiveSats: number; feeSats: number } | null>(null);
+  const btcSubject = btcTransfer ? `${from?.key}>${to?.key}:${sourceAmount}` : "";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the subject names the move
+  useEffect(() => {
+    setBtcCost(null);
+    if (!btcSubject || !prepareBitcoinMove) return;
+    let live = true;
+    void prepareBitcoinMove(sourceAmount)
+      .then((cost) => {
+        if (live) setBtcCost(cost);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [btcSubject]);
+  const preparedBtc = usePreparedReview({
+    active: visible && btcTransfer,
+    subject: btcSubject,
+    start: (armed) => runTransfer(armed),
+    onGiveUp: () => setTransferReview(false),
+  });
+  const closeReview = () => {
+    setTransferReview(false);
+    resetSwap();
   };
+  // A swap's pending review can still be backed out of; a transfer (one
+  // signature, no order) cannot, so its Close waits like the button does.
+  const canBackOut = pending && reviewPriced && backOut === "no";
+  // Confirmed with the tap but not signed yet (the passkey sheet is still up or
+  // was just answered): the order is the prepared one.
+  const orderToBackOut = () => pendingOrderRef.current ?? preparedOrderRef.current;
+  const closePendingReview = () => {
+    if (!canBackOut) return;
+    backOutRef.current = true;
+    setBackOut("asked");
+    const orderId = orderToBackOut();
+    if (orderId) {
+      pendingOrderRef.current = orderId;
+      cancelPendingOrder(orderId);
+    }
+  };
+
+  // What leaves and what arrives, as the review states them: the bitcoin
+  // figures carry their value in the display currency after them.
+  const quotedSend = quotedFrom
+    ? (shownQuote?.sendAmount ?? sourceAmount)
+    : reviewPriced && shownQuote
+      ? shownQuote.sendAmount
+      : sourceAmount;
+  // The order's own figure once it is prepared (never above what was quoted:
+  // the wallet refuses that).
+  const sentValue =
+    preparedSats !== null &&
+    reviewPriced &&
+    shownQuote?.from.startsWith("BTC") &&
+    preparedSats <= shownQuote.sendAmount
+      ? preparedSats
+      : quotedSend;
+  const sentText = from ? railAmount(sentValue, from.key) : "";
+  const sentTail = from ? homeValue(sentValue, from.key) : null;
+  const gotValue = reviewPriced && shownQuote ? shownQuote.receiveAmount : null;
+  const gotText =
+    to && gotValue !== null
+      ? `${exactReceive === undefined && to.whole ? "\u2248 " : ""}${railAmount(gotValue, to.key)}`
+      : null;
+  const gotTail = to && gotValue !== null ? homeValue(gotValue, to.key) : null;
+  const reviewRows: { key: string; label: string; text: string; suffix?: string | null }[] = [
+    ...(reviewTo && (reviewTo.name || reviewTo.detail)
+      ? [
+          {
+            key: "to",
+            label: t("component.SendReviewSheet.to"),
+            text: (reviewTo.name ?? reviewTo.detail) as string,
+            suffix: reviewTo.name ? reviewTo.detail : null,
+          },
+        ]
+      : []),
+    { key: "send", label: sendLabel, text: sentText, suffix: sentTail },
+    ...(btcTransfer && btcCost && to && from
+      ? [
+          {
+            key: "get",
+            label: t("screen.MoveSheet.youGet"),
+            // Lightning to Onchain is quoted by the swap service: about. An
+            // exit above the Lightning ceiling delivers the amount exactly.
+            text: `${from.key === "arkade" && !moveExits(sourceAmount, from.key, to.key, lightningMaxSats) ? "\u2248 " : ""}${railAmount(btcCost.receiveSats, to.key)}`,
+            suffix: homeValue(btcCost.receiveSats, to.key),
+          },
+          {
+            key: "fee",
+            label: t("component.SendReviewSheet.fee"),
+            text: railAmount(btcCost.feeSats, from.key),
+            suffix: homeValue(btcCost.feeSats, from.key),
+          },
+        ]
+      : gotText
+        ? [{ key: "get", label: t("screen.MoveSheet.youGet"), text: gotText, suffix: gotTail }]
+        : transferReview && sameOnArrival && !btcTransfer
+          ? [
+              {
+                key: "fee",
+                label: t("component.SendReviewSheet.fee"),
+                text: t("component.SendReviewSheet.noFee"),
+              },
+            ]
+          : []),
+  ];
+
+  // The other unit under the figure: what the typed amount is on the other
+  // side, and the way to type in that unit. Same unit on both ends (the card
+  // from its wallet) has nothing to switch to.
+  const otherSide: Side = focus === "from" ? "to" : "from";
+  const switchable = !!from && !!to && from.unit !== to.unit && exactReceive === undefined;
+  const fromSlot = fixedTo ? (
+    // A withdrawal says where the money lands: nothing to pick.
+    <SendFixedBalance
+      label={t("screen.MoveSheet.to")}
+      value={fixedTo.label}
+      image={fixedTo.image}
+    />
+  ) : from && !(bareWhenOneSource && sourceOptions.length <= 1) ? (
+    <SendFromRow<string>
+      options={sourceOptions.map((rail) => ({
+        key: rail.key,
+        label: rail.label,
+        sublabel: rail.held ?? rail.amount,
+        image: rail.image,
+      }))}
+      current={from.key}
+      fallback={{ label: from.label, image: from.image }}
+      disabled={exactReceive !== undefined && sourceOptions.length <= 1}
+      onPick={pickSource}
+    />
+  ) : null;
 
   return (
     <DsSheetHost visible={visible} onClose={onClose} mode="full">
-      {overlay ? (
-        <>
-          {/* The wait and the failure have no Cancel row of their own, so THEY
-              keep a way out: the page's own close, like every other page. The
-              board does not: its Cancel button is the way out. */}
-          <Header safeAreaTop chrome="canvas">
-            <Topbar surface="transparent">
-              <TopbarTrailing>
-                <IconButton
-                  icon="cross"
-                  variant="soft"
-                  accessibilityLabel={t("common.close")}
-                  onPress={onClose}
-                />
-              </TopbarTrailing>
-            </Topbar>
-          </Header>
-          <StatusHost>{overlay}</StatusHost>
-        </>
-      ) : (
-        <>
-          {/* No scroll on this screen: the keypad and the buttons are docked and
-              the pair of cards takes exactly the height they leave, so there is
-              never anything below the fold to reach. This band is the safe area
-              alone — the sheet's only chrome. */}
-          <Header safeAreaTop />
-          <View direction="column" align="stretch" fill="grow" gap="lg" paddingX="lg" paddingY="lg">
-            <View direction="column" align="stretch" gap="xs" fill="grow">
-              {/* The seam: ONE dark scope over both cards and the control
-                  between them — and NOTHING else, because the ghost alert below
-                  paints on the panel it actually sits on, and inside the dark
-                  scope it would be light on light. The scope is context only, so
-                  the cards and the band stay direct children of this stack and
-                  the seam arithmetic is untouched: the zero-flow-height Bleed
-                  band rides the card boundary, so the parent gap fires twice
-                  around it — the seam is 2 × `xs`. */}
-              <NuriScope mode="dark">
-                <Fragment>
-                  {half("from")}
-                  <Bleed top="xl" bottom="xl">
-                    <View direction="row" justify="center" align="center" height="lg">
-                      <IconButton
-                        icon="arrow-down"
-                        variant="solid"
-                        disabled={locked !== null}
-                        accessibilityLabel={t("screen.MoveSheet.flipA11yLabel")}
-                        onPress={flip}
-                      />
-                    </View>
-                  </Bleed>
-                  {half("to")}
-                </Fragment>
-              </NuriScope>
-            </View>
-          </View>
-
-          <AppFooter>
-            {/* ONE box under the cards, whatever it holds. The keypad sizes it
-                and the price takes at least that height, so the card above keeps
-                the size it had while the amount was typed — a control that grows
-                when the prices arrive reads as a different screen. A FLOOR, not
-                a cap: "Show more" opens as many routes as the quote returned,
-                and a fixed height would push the last of them, and the way back,
-                under the buttons.
-                No amount chips: on a short screen they cost a whole row, and the
-                keypad already types every amount they offered. */}
-            <RNView
-              style={keypadHeight > 0 ? { minHeight: keypadHeight } : undefined}
-              onLayout={
-                quoting
-                  ? undefined
-                  : (event) => setKeypadHeight(Math.round(event.nativeEvent.layout.height))
-              }
-            >
-              {quoting ? (
-                // The accepted price on its own, the alternatives behind "Show
-                // more" — the way every other swap screen presents one. The
-                // figure itself is in the card, on the destination side; what is
-                // here is who fills it and the way into the others.
-                <View direction="column" align="stretch" justify="center" gap="sm" fill="grow">
-                  {quoteDetail ? (
-                    <Text size="md" muted align="center">
-                      {quoteDetail}
-                    </Text>
-                  ) : null}
-                  <SwapRouteChoices
-                    options={routeChoices}
-                    selectedId={swap.selectedId}
-                    onSelect={swap.selectQuote}
-                  />
-                </View>
-              ) : (
-                <AmountKeypad
-                  onDigit={(digit) => changeAmount(`${amount}${digit}`)}
-                  onDecimal={() => changeAmount(`${amount}.`)}
-                  onDelete={() => changeAmount(amount.slice(0, -1))}
-                />
-              )}
-            </RNView>
-            {/* Cancel is the way out of this sheet — there is no close button
-                over the cards. */}
-            <View direction="row" distribute="even" gap="sm">
-              <Button size="lg" variant="soft" onPress={onClose}>
-                <ButtonText>{t("common.cancel")}</ButtonText>
-              </Button>
-              <Button
-                size="lg"
-                variant="solid"
-                accent="lilac"
-                disabled={ctaDisabled}
-                onPress={() => {
-                  if (!quoting) {
-                    next();
-                    return;
-                  }
-                  // Accepting is the last thing the user does. Close the sheet
-                  // THIS frame so the tap feels instant; confirm() runs detached
-                  // — the commit and the global move pill own everything after
-                  // the handoff, and a pre-commit failure (nothing moved)
-                  // opens the support chat with a plain report.
-                  void swap.confirm();
-                  onClose();
-                }}
-              >
-                <ButtonText>{ctaLabel}</ButtonText>
-              </Button>
-            </View>
-          </AppFooter>
-        </>
-      )}
-
-      {/* The source/destination pickers are full-screen so their DS Scroll has a
-          bounded viewport on web. In the destination picker the source is disabled so a pair cannot collapse. */}
-      <ChoiceSheet
-        visible={picking !== null}
-        onClose={() => setPicking(null)}
-        mode="full"
-        title={
-          picking === "from"
-            ? t("screen.MoveSheet.pickerFromTitle")
-            : t("screen.MoveSheet.pickerToTitle")
-        }
-        items={rails.map((rail) => {
-          const other = rails.find((r) => r.key === (picking === "from" ? toKey : fromKey));
-          const open = picking ? pairOpenFor(picking, rail.key) : true;
-          return {
-            key: rail.key,
-            label: rail.label,
-            // An unavailable destination states WHY, where the balance would be.
-            sublabel:
-              open || !other
-                ? rail.amount
-                : t("screen.MoveSheet.pairUnavailable", { from: other.label, to: rail.label }),
-            image: rail.image,
-            // Every source is pickable (the destination follows it); only a
-            // destination the source cannot reach, or the source itself, is not.
-            disabled:
-              (picking === "to" && (rail.key === other?.key || !open)) ||
-              // With the destination fixed, a source is offered only when it
-              // can reach it.
-              (picking === "from" &&
-                locked === "to" &&
-                (rail.key === toKey || !toKey || !pairOpen(rail.key, toKey))),
-          };
-        })}
-        onSelect={(key) => {
-          const unreachable =
-            picking === "from" &&
-            locked === "to" &&
-            (key === toKey || !toKey || !pairOpen(key, toKey));
-          if (picking && picking !== locked && !unreachable && pairOpenFor(picking, key)) {
-            pickRail(picking, key);
-          }
-          setPicking(null);
+      <SendToTopbar
+        header={{
+          title: "send-to",
+          name: heading.name ?? null,
+          detail: heading.detail ?? null,
         }}
+        titleText={heading.title}
+        trailing={
+          <IconButton
+            icon="cross"
+            variant="soft"
+            accessibilityLabel={t("common.close")}
+            onPress={onClose}
+          />
+        }
       />
+      <Scroll ref={noBounceWhenFits}>
+        <View
+          direction="column"
+          align="stretch"
+          justify="between"
+          gap="lg"
+          paddingX="lg"
+          paddingBottom="lg"
+          fill="grow"
+        >
+          <SendAmountHero
+            figure={quotedFrom ?? figure}
+            figureA11y={quotedFrom ?? figure}
+            {...(switchable && counter
+              ? {
+                  toggle: {
+                    label: counter,
+                    a11y: `${counter}, ${t("common.swapCurrency")}`,
+                    onPress: () => focusSide(otherSide),
+                  },
+                }
+              : {})}
+            from={fromSlot}
+            // What the paying balance can move, under its From line, and
+            // alone where Buy and Sell show no From line (asked for beyond
+            // operation.html 11 and 13, which leave it "on hold"); Withdraw
+            // states where it lands instead. The most that can be typed
+            // (#1709), and the line keeps its room for a moment the figure is
+            // unknown: switching Onchain and Lightning drew one frame without
+            // it and the figure and chip jumped.
+          />
+          {exactReceive === undefined ? (
+            <AmountKeypad
+              onDigit={(digit) => changeAmount(`${amount}${digit}`)}
+              onDecimal={() => changeAmount(`${amount}.`)}
+              onDelete={() => changeAmount(amount.slice(0, -1))}
+            />
+          ) : null}
+        </View>
+      </Scroll>
+      <AppFooter>
+        {/* Pricing: the button waits with its pending circle; the review rises once the price is in. */}
+        <Button
+          size="lg"
+          variant="solid"
+          accent="lilac"
+          disabled={ctaDisabled || swap.busy !== null}
+          onPress={next}
+        >
+          {swap.busy !== null ? <ButtonIcon name="spinner" /> : null}
+          <ButtonText>
+            {swap.busy !== null ? t("screen.MoveSheet.findingRoute") : ctaLabel}
+          </ButtonText>
+        </Button>
+      </AppFooter>
+
+      {/* The review, over the amount screen (operation.html 12, 14). */}
+      <DsSheetHost
+        visible={visible && reviewOpen}
+        onClose={pending ? closePendingReview : closeReview}
+        mode="sheet"
+      >
+        <Header chrome="transparent">
+          <Topbar surface="transparent" layout="fluid">
+            <TopbarTitle>{reviewTitle}</TopbarTitle>
+            <TopbarTrailing>
+              <IconButton
+                icon="cross"
+                variant="soft"
+                accessibilityLabel={t("common.close")}
+                disabled={pending && !canBackOut}
+                onPress={pending ? closePendingReview : closeReview}
+              />
+            </TopbarTrailing>
+          </Topbar>
+        </Header>
+        <Scroll>
+          <View direction="column" align="stretch" gap="md" paddingTop="sm" paddingBottom="xl">
+            <List>
+              {reviewRows.map((row, index) => (
+                <Fragment key={row.key}>
+                  {index > 0 ? <ListSeparator /> : null}
+                  <ListItem>
+                    <ListItemTextMuted>{row.label}</ListItemTextMuted>
+                    <ListItemText>{row.text}</ListItemText>
+                    {row.suffix ? <ListItemTextSuffix>{row.suffix}</ListItemTextSuffix> : null}
+                  </ListItem>
+                </Fragment>
+              ))}
+            </List>
+          </View>
+        </Scroll>
+        <AppFooter canvas>
+          <RNView>
+            <Button
+              size="lg"
+              variant="solid"
+              accent="lilac"
+              disabled={
+                pending ||
+                preparing ||
+                (btcTransfer && preparedBtc.preparing) ||
+                (quoting ? !swap.selectedQuote?.executable : false)
+              }
+              accessibilityLabel={verb}
+              onPress={() => {
+                setConfirming(true);
+                if (quoting) {
+                  // Prepared: this tap is the confirmation the order waits for.
+                  backOutRef.current = false;
+                  setBackOut("no");
+                  consentRef.current?.confirm();
+                  return;
+                }
+                if (btcTransfer) {
+                  // Prepared: this tap is the confirmation the move waits for.
+                  preparedBtc.consent?.confirm();
+                  return;
+                }
+                void runTransfer();
+              }}
+            >
+              {/* Being prepared says so; confirmed is the bare pending circle. */}
+              {pending || preparing || (btcTransfer && preparedBtc.preparing) ? (
+                <ButtonIcon name="spinner" />
+              ) : null}
+              {pending ? null : (
+                <ButtonText>
+                  {preparing || (btcTransfer && preparedBtc.preparing)
+                    ? t("component.SendReviewSheet.preparing")
+                    : verb}
+                </ButtonText>
+              )}
+            </Button>
+            {pending ? null : (
+              <ReviewPasskeyOverlay
+                consent={btcTransfer ? preparedBtc.consent : consentRef.current}
+                state={btcTransfer ? preparedBtc.state : consent}
+                label={verb}
+              />
+            )}
+          </RNView>
+        </AppFooter>
+      </DsSheetHost>
     </DsSheetHost>
   );
 };

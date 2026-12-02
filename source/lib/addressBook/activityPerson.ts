@@ -74,15 +74,28 @@ export function contactHistory<T extends ActivityCounterparty>(
   contactOf: (item: T) => Contact | null,
   usernameOf: (item: T) => string | null,
 ): T[] {
+  return activityOrder(
+    items.filter((item) => {
+      const saved = contactOf(item);
+      return saved
+        ? saved.id === contact.id
+        : Boolean(contact.nuriUsername) && usernameOf(item) === contact.nuriUsername;
+    }),
+  );
+}
+
+/**
+ * Activity rows as every list shows them: each row once, pending first, then
+ * newest first (rows of one moment keep their order). The wallet's combined
+ * history on All balances and a contact's page both read it.
+ */
+export function activityOrder<
+  T extends Pick<ActivityCounterparty, "key" | "pending" | "createdAt">,
+>(items: readonly T[]): T[] {
   const seen = new Set<string>();
   const rows: T[] = [];
   for (const item of items) {
     if (seen.has(item.key)) continue;
-    const saved = contactOf(item);
-    const belongs = saved
-      ? saved.id === contact.id
-      : Boolean(contact.nuriUsername) && usernameOf(item) === contact.nuriUsername;
-    if (!belongs) continue;
     seen.add(item.key);
     rows.push(item);
   }

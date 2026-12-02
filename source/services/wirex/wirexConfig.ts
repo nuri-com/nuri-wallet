@@ -29,8 +29,9 @@ export const WIREX_ROUTES = {
   registerResult: "/register/result",
   status: "/status",
   wallet: "/wallet",
-  cardDetailsStart: "/card/details/start",
-  cardDetailsResult: "/card/details/result",
+  // Wirex user token + GetCardDetails action token for the PCI card SDK
+  // (read session + a fresh GetCardDetails signature; never card data).
+  cardSdkCredentials: "/card/sdk/credentials",
   // PIN reveal (bridge-signed, same start→sign→poll pattern as card details)
   // Issue an ADDITIONAL virtual card for an existing account. Read-session
   // gated only — no bridge/passkey approval (MCP tool: wirex_card_issue_virtual).

@@ -42,6 +42,7 @@ import { type PreparedUnlockPasskey, takeArmedUnlockPasskey } from "./internal/a
 import { emitArkadeReceiveUnlockProgress } from "./internal/receiveUpdatedEvents";
 import { SignerHttpClient } from "./internal/signerHttpClient";
 import { SigningKeyVault } from "./internal/signingKeyVault";
+import { awaitReviewConsentBeforeSend } from "../auth/reviewConsent";
 import {
   type ArkadeSpendApprovalRequest,
   approvalRequestSetCovers,
@@ -2762,6 +2763,9 @@ export class ArkadeRemoteIdentity implements Identity {
       }
 
       if (hasOutgoingSpendApproval) {
+        // Signed, not sent: a review that prepared this payment releases it
+        // with its tap (at once when that tap was the passkey itself).
+        await awaitReviewConsentBeforeSend();
         const onSigned = this.spendApproval.takeOnSigned();
         if (onSigned) await onSigned(txCopy.id);
       }

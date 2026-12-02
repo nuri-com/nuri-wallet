@@ -6,7 +6,8 @@ import {
   retireArkadeLightningSend,
 } from "../arkade/internal/lightningSendStore";
 import { getSwapKitV2Status, isSwapKitV2OrderId, isSwapKitV2Terminal } from "./SwapKitV2Service";
-import { setV2LightningSendDeclineHooks, startSwapKitV2Tracking } from "./SwapKitV2PendingTracker";
+import { setV2LightningSendDeclineHooks } from "./SwapKitV2LightningDeclineHooks";
+import { startSwapKitV2Tracking } from "./SwapKitV2PendingTracker";
 import { SwapKitV2OrderStore } from "./SwapKitV2OrderStore";
 import { getSwapKitV2RecoveryKey } from "./SwapKitV2RecoveryKey";
 import { wasAnyV2ActionStarted } from "./SwapKitV2ActionService";

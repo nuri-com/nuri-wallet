@@ -1,3 +1,5 @@
+import type { ComponentProps } from "react";
+
 import { NuriIcon, Pressable, Text, View } from "@ds";
 import { t } from "../lib/i18n";
 
@@ -24,6 +26,8 @@ type Props = {
   onDecimal?: () => void;
   onDelete: () => void;
   compact?: boolean;
+  /** Its height, for the fit decision (lib/useKeypadFit). */
+  onLayout?: ComponentProps<typeof View>["onLayout"];
 };
 
 type KeyProps = {
@@ -66,10 +70,16 @@ function Digit({ children }: { children: string }) {
   );
 }
 
-export default function AmountKeypad({ onDigit, onDecimal, onDelete, compact = false }: Props) {
+export default function AmountKeypad({
+  onDigit,
+  onDecimal,
+  onDelete,
+  compact = false,
+  onLayout,
+}: Props) {
   const gap = compact ? "xs" : "sm";
   return (
-    <View direction="column" align="stretch" gap={gap}>
+    <View direction="column" align="stretch" gap={gap} onLayout={onLayout}>
       {DIGIT_ROWS.map((row) => (
         <View key={row[0]} direction="row" distribute="even" gap={gap}>
           {row.map((digit) => (

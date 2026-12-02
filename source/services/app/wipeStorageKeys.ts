@@ -61,4 +61,4 @@ export const WIPE_EXTRA_STORAGE_KEYS: string[] = [
 // NOTE: this list is passed to `wipeAllKeychainData`, which only resets Keychain
 // entries — AsyncStorage is untouched by it. Anything living in AsyncStorage has
 // to be cleared explicitly at the reset call sites (see
-// `clearPushNotificationStorage`, `PendingPurchasesStore.clear`).
+// `clearPushNotificationStorage`, `dropRetiredStores`).

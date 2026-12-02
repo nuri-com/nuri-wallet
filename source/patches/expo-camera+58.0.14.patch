@@ -1,0 +1,75 @@
+diff --git a/node_modules/expo-camera/build/web/WebBarcodeScanner.js b/node_modules/expo-camera/build/web/WebBarcodeScanner.js
+index d4bcb68..6bb5481 100644
+--- a/node_modules/expo-camera/build/web/WebBarcodeScanner.js
++++ b/node_modules/expo-camera/build/web/WebBarcodeScanner.js
+@@ -1,3 +1,4 @@
++import jsQR from 'jsqr';
+ /**
+  * Mapping from expo BarcodeType to BarcodeDetector format string.
+  * @see https://developer.mozilla.org/en-US/docs/Web/API/Barcode_Detection_API#supported_barcode_formats
+@@ -49,13 +50,61 @@ async function getDetector(barcodeTypes) {
+         cachedDetector = detector;
+         return detector;
+     }
+-    const { BarcodeDetector } = await import('barcode-detector');
+-    const detector = new BarcodeDetector({
+-        formats: webFormats
+-    });
++    // No native BarcodeDetector (Safari, Firefox): decode QR codes with the
++    // bundled jsQR instead of the 'barcode-detector' polyfill, which loads
++    // its wasm from the jsdelivr CDN and needs 'wasm-unsafe-eval', both
++    // refused by the page CSP (script-src 'self'). QR is the only format
++    // the app scans.
++    const detector = createJsQrDetector();
+     cachedDetector = detector;
+     return detector;
+ }
++function createJsQrDetector() {
++    let canvas = null;
++    return {
++        async detect (source) {
++            const width = source.width;
++            const height = source.height;
++            if (!width || !height) return [];
++            if (!canvas) canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(width, height) : document.createElement('canvas');
++            if (canvas.width !== width) canvas.width = width;
++            if (canvas.height !== height) canvas.height = height;
++            const ctx = canvas.getContext('2d', {
++                willReadFrequently: true
++            });
++            ctx.drawImage(source, 0, 0, width, height);
++            const { data } = ctx.getImageData(0, 0, width, height);
++            const code = jsQR(data, width, height, {
++                inversionAttempts: 'attemptBoth'
++            });
++            if (!code) return [];
++            const l = code.location;
++            const corners = [
++                l.topLeftCorner,
++                l.topRightCorner,
++                l.bottomRightCorner,
++                l.bottomLeftCorner
++            ];
++            const xs = corners.map((p)=>p.x);
++            const ys = corners.map((p)=>p.y);
++            const x = Math.min(...xs);
++            const y = Math.min(...ys);
++            return [
++                {
++                    format: 'qr_code',
++                    rawValue: code.data,
++                    boundingBox: {
++                        x,
++                        y,
++                        width: Math.max(...xs) - x,
++                        height: Math.max(...ys) - y
++                    },
++                    cornerPoints: corners
++                }
++            ];
++        }
++    };
++}
+ export async function detect(source, barcodeTypes) {
+     const detector = await getDetector(barcodeTypes);
+     const barcodes = await detector.detect(source);

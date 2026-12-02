@@ -1,5 +1,5 @@
 import { Platform, Share } from "react-native";
-import * as FileSystem from "expo-file-system";
+import * as FileSystem from "expo-file-system/legacy";
 
 // Writing/sharing the file. Building the CSV text is lib/csv.ts (platform-free).
 //

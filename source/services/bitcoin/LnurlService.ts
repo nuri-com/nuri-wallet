@@ -26,6 +26,23 @@ type NuriFetchInit = RequestInit & {
   __nuriSource?: string;
 };
 
+// The link answered, but not as a Lightning payment link: a web page (a bank
+// or shop payment QR is a plain web link too) or another LNURL kind. There is
+// nothing to pay there, so this is the user's input, not a fault.
+export class LnurlNotPaymentLinkError extends Error {
+  constructor(host: string | null) {
+    super(`Not a Lightning payment link${host ? ` (${host})` : ""}.`);
+    this.name = "LnurlNotPaymentLinkError";
+  }
+}
+
+export function isLnurlNotPaymentLinkError(error: unknown): error is LnurlNotPaymentLinkError {
+  return (error as { name?: unknown } | null)?.name === "LnurlNotPaymentLinkError";
+}
+
+// A 2xx body that is not JSON (an HTML page): a link that is no LNURL endpoint.
+const LNURL_NOT_JSON = "lnurl_not_json";
+
 export function normalizeLightningInput(raw: string): string {
   return String(raw || "")
     .trim()
@@ -114,7 +131,20 @@ async function fetchLnurlJson(url: string): Promise<unknown> {
       reason ? `LNURL HTTP ${response.status}: ${reason}` : `LNURL HTTP ${response.status}`,
     );
   }
-  const json = await response.json();
+  let json: { status?: unknown; reason?: unknown } | null;
+  try {
+    json = await response.json();
+  } catch {
+    log(
+      `🌐 ERROR API_ERR grp=Network scope=LnurlService act=fetchLnurlJson status=not_json host=${getDomainFromUrl(url) || "unknown"} src=services/bitcoin/LnurlService.ts#fetchLnurlJson`,
+    );
+    throw Object.assign(
+      new Error(`LNURL answer from ${getDomainFromUrl(url) || "unknown"} is not JSON`),
+      {
+        code: LNURL_NOT_JSON,
+      },
+    );
+  }
   if (json?.status === "ERROR") {
     const reason = String(json?.reason || "LNURL error.");
     log(
@@ -153,9 +183,17 @@ export async function resolveLnurlPayRequest(raw: string): Promise<LnurlPayParam
     throw new Error("Invalid LNURL.");
   }
 
-  const data = (await fetchLnurlJson(url)) as Record<string, unknown> | null;
+  let data: Record<string, unknown> | null;
+  try {
+    data = (await fetchLnurlJson(url)) as Record<string, unknown> | null;
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === LNURL_NOT_JSON) {
+      throw new LnurlNotPaymentLinkError(getDomainFromUrl(url));
+    }
+    throw error;
+  }
   if (data?.tag !== "payRequest") {
-    throw new Error("Unsupported LNURL.");
+    throw new LnurlNotPaymentLinkError(getDomainFromUrl(url));
   }
 
   const minSendableMsats = Number(data?.minSendable);

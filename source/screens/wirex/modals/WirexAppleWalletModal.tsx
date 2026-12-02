@@ -1,12 +1,12 @@
 // @screen wirex.apple-wallet
 // Manual "Add to Apple Wallet" helper. Wirex has no in-app card provisioning
-// (PKAddPaymentPass), so this is a copy-the-PAN + deep-link-to-Wallet flow: the
-// parent reveals the card number (one biometric signing), auto-copies it, and
-// this sheet shows the number plus the manual steps. The CTA re-copies and
-// opens the iOS Wallet app, where the user pastes the number to finish setup.
-// SECURITY: presentational only — never logs or persists the PAN; the parent
-// clears it from memory on close.
+// (PKAddPaymentPass), so this is a copy-the-number + deep-link-to-Wallet flow:
+// the card shows in Wirex's PCI SDK rows (#2070), where the user copies the
+// number (the app cannot read it), and the CTA opens the Wallet app, where the
+// user pastes it to finish setup.
+// SECURITY: no card data passes through this component.
 import type React from "react";
+import { useEffect, useState } from "react";
 import {
   Button,
   ButtonIcon,
@@ -21,39 +21,25 @@ import {
   View,
 } from "@ds";
 import DsSheetHost from "../../../components/DsSheetHost";
-import Spinner from "../../../components/Spinner";
+import WirexCardSecretRows from "../../../components/wirex/WirexCardSecretRows";
 import { t } from "../../../lib/i18n";
 import AppFooter from "../../../components/AppFooter";
 
 type Props = {
   visible: boolean;
   onClose: () => void;
-  revealing: boolean;
-  cardNumber: string | null;
-  expiry: string | null;
-  cvv: string | null;
-  onCopyNumber: () => void;
+  cardId: string | null;
   onOpenWallet: () => void;
 };
 
-// Group into 4-digit blocks for readability; the parent copies the raw digits.
-function groupDigits(value: string): string {
-  return value
-    .replace(/\s+/g, "")
-    .replace(/(.{4})/g, "$1 ")
-    .trim();
-}
+const WALLET_FIELDS = ["pan", "expiry", "cvv"] as const;
 
-const WirexAppleWalletModal: React.FC<Props> = ({
-  visible,
-  onClose,
-  revealing,
-  cardNumber,
-  expiry,
-  cvv,
-  onCopyNumber,
-  onOpenWallet,
-}) => {
+const WirexAppleWalletModal: React.FC<Props> = ({ visible, onClose, cardId, onOpenWallet }) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (visible) setFailed(false);
+  }, [visible]);
+
   return (
     <DsSheetHost visible={visible} onClose={onClose} mode="full">
       <Header safeAreaTop chrome="canvas">
@@ -80,50 +66,17 @@ const WirexAppleWalletModal: React.FC<Props> = ({
           paddingBottom="lg"
           fill="grow"
         >
-          <View variant="soft" radius="md" padding="lg" direction="column" align="stretch" gap="sm">
-            <Text size="sm" muted>
-              {t("screen.CardScreen.overlayCardNumberLabel")}
+          {failed || !cardId ? (
+            <Text size="md" muted>
+              {t("screen.WirexCard.detailsError")}
             </Text>
-            {revealing ? (
-              <Spinner />
-            ) : cardNumber ? (
-              <View direction="row" align="center" justify="between" gap="sm">
-                <Text size="lg" mono>
-                  {groupDigits(cardNumber)}
-                </Text>
-                <IconButton
-                  icon="copy"
-                  variant="soft"
-                  accessibilityLabel={t("screen.CardScreen.copyCardNumber")}
-                  onPress={onCopyNumber}
-                />
-              </View>
-            ) : (
-              <Text size="md" muted>
-                {t("screen.WirexCard.detailsError")}
-              </Text>
-            )}
-            {!revealing && cardNumber ? (
-              <View direction="row" align="stretch" gap="xl">
-                <View direction="column" align="start" gap="xs">
-                  <Text size="sm" muted>
-                    {t("screen.CardScreen.overlayExpiryLabel")}
-                  </Text>
-                  <Text size="md" mono>
-                    {expiry ?? "—"}
-                  </Text>
-                </View>
-                <View direction="column" align="start" gap="xs">
-                  <Text size="sm" muted>
-                    {t("screen.CardScreen.overlayCvvLabel")}
-                  </Text>
-                  <Text size="md" mono>
-                    {cvv ?? "—"}
-                  </Text>
-                </View>
-              </View>
-            ) : null}
-          </View>
+          ) : visible ? (
+            <WirexCardSecretRows
+              cardId={cardId}
+              fields={WALLET_FIELDS}
+              onFailed={() => setFailed(true)}
+            />
+          ) : null}
 
           <View direction="column" align="stretch" gap="sm">
             <Text size="md">{t("screen.CardScreen.appleWalletInstruction1")}</Text>
@@ -138,7 +91,6 @@ const WirexAppleWalletModal: React.FC<Props> = ({
           size="lg"
           variant="solid"
           accent="neutral"
-          disabled={revealing}
           onPress={onOpenWallet}
           accessibilityLabel={t("screen.CardScreen.appleWalletCta")}
         >

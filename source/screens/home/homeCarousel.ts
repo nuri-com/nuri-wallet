@@ -1,10 +1,3 @@
-export function homeCarouselEligibleKey<T extends string>(
-  keys: readonly T[],
-  selectedKey: T | null,
-): T | null {
-  return selectedKey && keys.includes(selectedKey) ? selectedKey : null;
-}
-
 export const ungroupedCount = (value: number): string =>
   String(Math.max(0, Math.trunc(Number.isFinite(value) ? value : 0)));
 

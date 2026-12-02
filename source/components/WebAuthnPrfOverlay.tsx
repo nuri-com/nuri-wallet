@@ -8,6 +8,7 @@ import {
   rejectPrfRequest,
   resolvePrfRequest,
 } from "../services/auth/WebAuthnPrfService";
+import { offerPasskeyRequestToReview } from "../services/auth/reviewConsent";
 import WalletLockIllustration from "../assets/illustrations/wallet-lock.svg";
 import FullscreenLayer from "./FullscreenLayer";
 import PasskeyWebAuthnPrfView, {
@@ -37,6 +38,9 @@ export default function WebAuthnPrfOverlay() {
   useEffect(() => {
     const unsubscribe = EventBus.on<WebAuthnPrfRequestPayload>("webauthn:prfRequest", (payload) => {
       if (!payload) return;
+      // A review that prepared this payment shows the ceremony over its own
+      // button: its tap is the confirmation, so no second screen.
+      if (!activeRef.current && offerPasskeyRequestToReview(payload)) return;
       // WebAuthnPrfService serializes ceremonies and only emits the active one.
       // Keep this guard fail-closed if a future caller bypasses that boundary.
       if (activeRef.current) {

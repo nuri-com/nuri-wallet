@@ -29,8 +29,10 @@ import {
   getJournaledV2Evidence,
   isRefusedBeforeBroadcast,
   runSwapKitV2OrderLoop,
+  setV2OrderUserCancelled,
   SwapKitV2LoopAbortedError,
   type SwapKitV2LoopOptions,
+  wasAnyV2ActionStarted,
   wasV2ActionStartedWithoutEvidence,
 } from "./SwapKitV2ActionService";
 import { makeRecoveryOnlyV2Executors, makeStandardV2Executors } from "./SwapKitV2Executors";
@@ -54,34 +56,30 @@ import {
   noteV2MoveStatus,
   restoreV2Move,
 } from "./SwapKitV2MoveStatus";
-import { lightningPayoutOf, waitForLightningPayout } from "./SwapKitV2LightningPayout";
-import { t } from "../../lib/i18n";
 import { isUserCancelledAuth } from "../../lib/support/isUserCancelledAuth";
+import { lightningPayoutOf, waitForLightningPayout } from "./SwapKitV2LightningPayout";
+import { v2LightningSendDeclineHooksNow } from "./SwapKitV2LightningDeclineHooks";
+import { t } from "../../lib/i18n";
 
-/**
- * How the tracker tells the Lightning send store that a user cancelled a
- * funding prompt (#1780). Injected by SwapKitV2LightningResume, which owns the
- * v2 Lightning send records: importing the store here would pull the Arkade SDK
- * into every tracker consumer.
- */
-export type V2LightningSendDeclineHooks = {
-  mark: (orderId: string) => Promise<void>;
-  clear: (orderId: string) => Promise<void>;
-};
-let lightningSendDeclineHooks: V2LightningSendDeclineHooks | null = null;
-export function setV2LightningSendDeclineHooks(hooks: V2LightningSendDeclineHooks | null): void {
-  lightningSendDeclineHooks = hooks;
-}
+// The Lightning send store's hooks live in their own module (see there why).
+export {
+  setV2LightningSendDeclineHooks,
+  type V2LightningSendDeclineHooks,
+} from "./SwapKitV2LightningDeclineHooks";
 
 /** Best effort: the Lightning send record of this order (if any) is proven
  * never-sent after the user cancelled its prompt. */
 async function markLightningSendDeclined(orderId: string): Promise<void> {
-  await lightningSendDeclineHooks?.mark(orderId).catch(() => {});
+  await v2LightningSendDeclineHooksNow()
+    ?.mark(orderId)
+    .catch(() => {});
 }
 
 /** Continue is a deliberate retry: the record counts as live again. */
 async function clearLightningSendDeclined(orderId: string): Promise<void> {
-  await lightningSendDeclineHooks?.clear(orderId).catch(() => {});
+  await v2LightningSendDeclineHooksNow()
+    ?.clear(orderId)
+    .catch(() => {});
 }
 
 const SOURCE = "services/swapkit/SwapKitV2PendingTracker.ts";
@@ -175,6 +173,33 @@ function rememberView(view: SwapKitV2OrderView): void {
     ...(row?.to ? { to: row.to } : {}),
     ...(needsUser ? { blockedReason: blocked?.blockedReason || `Needs ${blocked?.kind}` } : {}),
   });
+}
+
+/**
+ * Asks the server for one order's status and applies the answer exactly as a
+ * tracking loop would (stored order, pill, terminal reconciliation), so every
+ * screen agrees. For an order no loop is following: its stored status is only
+ * ever as new as the last view a loop saw, and must not read "running" after
+ * the server ended it. Returns the server's status, "UNKNOWN_ORDER" when the
+ * server authoritatively has no such order, or null when it could not answer.
+ */
+export async function refreshSwapKitV2OrderStatus(orderId: string): Promise<string | null> {
+  const id = asSwapKitV2OrderId(orderId);
+  try {
+    const recoveryKey =
+      SwapKitV2OrderStore.get(id)?.recoveryKey ?? (await getSwapKitV2RecoveryKey());
+    const view = await getSwapKitV2Status(id, { recoveryKey });
+    rememberView(view);
+    return String(view.status || "").toUpperCase() || null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // Same reading as the pending-row cleanup: only an authoritative "no such
+    // order" counts; a key the server could not authenticate proves nothing.
+    if (/unknown order/i.test(message) && !/unauthorized recoveryKey/i.test(message)) {
+      return "UNKNOWN_ORDER";
+    }
+    return null;
+  }
 }
 
 /**
@@ -305,7 +330,13 @@ function reconcileV2TerminalOrder(id: string, result: SwapKitV2OrderView): void 
  * ledger and refuses an order that moved funds (an ERC-20 approval is not
  * funding). Any refusal or error leaves the order exactly as before.
  */
-async function cancelUnfundedV2Order(id: string, recoveryKey: string): Promise<boolean> {
+async function cancelUnfundedV2Order(
+  id: string,
+  recoveryKey: string,
+  // The user's own decision (Close on the review, No at the passkey): the move
+  // is dropped in the same tick it ends, so no pill reports it as failed.
+  byUser = false,
+): Promise<boolean> {
   // A step this device may have broadcast without the server knowing must never
   // be cancelled away: only an order whose live actions carry no journaled
   // evidence and no started marker here qualifies.
@@ -337,6 +368,7 @@ async function cancelUnfundedV2Order(id: string, recoveryKey: string): Promise<b
   // leaves this device so nothing resumes it.
   rememberView(view);
   reconcileV2TerminalOrder(id, view);
+  if (byUser) forgetV2Move(id);
   lastViews.delete(id);
   // The user stopped this payment themselves (#1780): the end they chose is
   // not a failure to announce, so the pill simply goes.
@@ -430,11 +462,30 @@ export function v2ArkadeHoldForOrder(order: {
   return { fromAsset, holdArkadeSats };
 }
 
+/** Whether this device already reached an order's funding boundary. An
+ * unreadable journal answers no, so the sats stay held: showing too little for a
+ * moment is the safe side, spending them twice is not. */
+async function isV2FundingStarted(orderId: string): Promise<boolean> {
+  return wasAnyV2ActionStarted(orderId).catch(() => false);
+}
+
+/** Hold an order's committed sats, unless its funding already left, in which
+ * case a hold left over from before (an older build, or a crash right after the
+ * send) is released instead. */
+async function holdUnlessFunded(orderId: string, sats: number): Promise<void> {
+  if (await isV2FundingStarted(orderId)) {
+    releaseV2ArkadeFunding(orderId);
+    return;
+  }
+  await holdV2ArkadeFunding(orderId, sats);
+}
+
 export function startSwapKitV2Tracking(
   orderId: string,
   initialView?: SwapKitV2OrderView | null,
   loopOptions?: Partial<SwapKitV2LoopOptions> & {
-    /** Sats this order committed from the Arkade wallet, held until it ends. */
+    /** Sats this order committed from the Arkade wallet, held until its
+     * funding leaves. */
     holdArkadeSats?: number;
     /** The order's source asset, so only Arkade-funded ones hold. */
     fromAsset?: string;
@@ -451,7 +502,7 @@ export function startSwapKitV2Tracking(
     return;
   }
   if (!claimSwapLoop(id)) return;
-  // The committed sats are held for the life of the order. The internal
+  // The committed sats are held until the order's funding leaves. The internal
   // board/offboard path has always done this; the swap path, which is where
   // the sats actually go, did not — so a second move could race the first.
   //
@@ -466,6 +517,8 @@ export function startSwapKitV2Tracking(
   let failure: string | null = null;
   let refusedUnsent = false;
   let isProviderRefused = false;
+  // The user dismissed the passkey prompt: their own decision, not a failure.
+  let userBackedOut = false;
   let orderRecoveryKey: string | null = null;
   const controller = new AbortController();
   const aborted = () => controller.signal.aborted;
@@ -475,9 +528,25 @@ export function startSwapKitV2Tracking(
   // for it: every funding executor awaits `beforeFunding` at its broadcast
   // boundary (markStarted), so no sats leave before the hold is on disk, and
   // a failed write refuses the broadcast and stops the order.
-  const held: Promise<void> =
-    arkadeHoldSats > 0 ? holdV2ArkadeFunding(id, arkadeHoldSats) : Promise.resolve();
-  held.catch((error: unknown) => {
+  //
+  // An order prepared while its review is open holds nothing yet: the sats stay
+  // spendable (and shown) until the user confirms, so the hold is written at
+  // the same boundary, right after the confirmation and still before the send.
+  //
+  // The hold stands only until the funding has left: from then on the wallet's
+  // own balance no longer has those sats, and holding them as well took the
+  // same amount off twice (a Lightning to Euro swap showed the remaining
+  // Lightning balance as zero until it finished). So an order whose funding
+  // already started holds nothing when it is tracked again, and a fresh one
+  // lets go of its hold the moment its funding is out (`afterFunding`).
+  let held: Promise<void> | null = null;
+  const hold = (): Promise<void> => {
+    if (held) return held;
+    held = arkadeHoldSats > 0 ? holdUnlessFunded(id, arkadeHoldSats) : Promise.resolve();
+    held.catch(onHoldFailed);
+    return held;
+  };
+  const onHoldFailed = (error: unknown) => {
     // Nothing has been signed or sent yet: refusing here costs the user a
     // retry, while funding without a durable hold risks spending the same
     // sats twice after a crash.
@@ -489,7 +558,8 @@ export function startSwapKitV2Tracking(
     );
     controller.abort();
     noteV2MoveNeedsUser(id, "Could not reserve the sats for this swap.");
-  });
+  };
+  const beforeFunding = loopOptions?.consent ? hold : hold();
   const done = (async () => {
     try {
       // The order's authed calls (status/submit) all carry the wallet's
@@ -539,7 +609,9 @@ export function startSwapKitV2Tracking(
         intervalMs: loopOptions?.intervalMs,
         maxPolls: loopOptions?.maxPolls,
         signal: controller.signal,
-        beforeFunding: held,
+        beforeFunding,
+        afterFunding: () => releaseV2ArkadeFunding(id),
+        ...(loopOptions?.consent ? { consent: loopOptions.consent } : {}),
         onUpdate: (latest) => {
           if (aborted()) return;
           rememberView(latest);
@@ -562,6 +634,7 @@ export function startSwapKitV2Tracking(
         { source: `${SOURCE}#startSwapKitV2Tracking`, event: "API_ERR", action: "track" },
       );
       failure = error instanceof Error ? error.message : String(error);
+      userBackedOut = isUserCancelledAuth(error);
       isProviderRefused =
         (error instanceof SwapKitV2Error && error.code === "provider_refused") ||
         /solver refused|exposure_cap|provider_at_capacity|insufficient_float/i.test(failure);
@@ -571,7 +644,9 @@ export function startSwapKitV2Tracking(
       refusedUnsent =
         isRefusedBeforeBroadcast(error) ||
         (error instanceof SwapKitV2Error && error.code === "unsupported_action_kind") ||
-        isProviderRefused;
+        isProviderRefused ||
+        // No at the passkey: nothing was signed, so nothing was sent.
+        userBackedOut;
       // The user cancelled the passkey prompt and nothing was sent (#1780):
       // remember it, so no later automatic wake prompts for this order again.
       if (refusedUnsent && isUserCancelledAuth(error)) {
@@ -585,7 +660,9 @@ export function startSwapKitV2Tracking(
       // order is unfunded it is cancelled and removed, never left as a stuck
       // "Action required" move. A funded order keeps the path below.
       if (failure && refusedUnsent && orderRecoveryKey && trackingIntakeOpen) {
-        const cancelled = await cancelUnfundedV2Order(id, orderRecoveryKey).catch(() => false);
+        const cancelled = await cancelUnfundedV2Order(id, orderRecoveryKey, userBackedOut).catch(
+          () => false,
+        );
         if (cancelled) {
           failure = null;
           // The partner refused this order: say so, plainly, instead of a
@@ -629,6 +706,54 @@ export function startSwapKitV2Tracking(
   void done.finally(() => {
     if (activeV2Trackers.get(id)?.done === done) activeV2Trackers.delete(id);
   });
+}
+
+/**
+ * The user backed out of an order whose payment has not left yet (Close on its
+ * review): stop its loop, cancel it on the server and drop it here, so nothing
+ * is left pending. True when it is gone.
+ *
+ * False when the money is already on its way, or the server will not cancel:
+ * the order then simply runs on. Three guards make that judgement, each on its
+ * own enough to refuse: the broadcast boundary reads the cancel flag and sends
+ * nothing once it is set (a step past it finishes and is found below); this
+ * device's STARTED markers; and the server's own evidence ledger.
+ */
+export async function cancelSwapKitV2OrderByUser(orderId: string): Promise<boolean> {
+  const id = asSwapKitV2OrderId(orderId);
+  setV2OrderUserCancelled(id, true);
+  let cancelled = false;
+  try {
+    const tracker = activeV2Trackers.get(id);
+    if (tracker) {
+      // Stops between steps; a send already past its boundary finishes first.
+      tracker.controller.abort();
+      await tracker.done.catch(() => {});
+    }
+    // Reached a send: it may have funded, whatever the server knows so far.
+    const started = await wasAnyV2ActionStarted(id).catch(() => true);
+    // A loop this tracker does not own is still driving it: left alone.
+    if (!started && !isSwapLoopActive(id)) {
+      const stored = SwapKitV2OrderStore.get(id);
+      const recoveryKey = stored?.recoveryKey ?? (await getSwapKitV2RecoveryKey());
+      cancelled = await cancelUnfundedV2Order(id, recoveryKey, true).catch(() => false);
+    }
+  } catch {
+    cancelled = false;
+  }
+  setV2OrderUserCancelled(id, false);
+  if (cancelled) {
+    emitV2SwapRefresh();
+    return true;
+  }
+  if (!isSwapLoopActive(id)) void resumeSwapKitV2Order(id).catch(() => {});
+  return false;
+}
+
+/** Resolves once nothing is driving this order any more (at once if nothing is). */
+export function whenV2TrackingStops(orderId: string): Promise<void> {
+  const tracker = activeV2Trackers.get(asSwapKitV2OrderId(orderId));
+  return tracker ? tracker.done.catch(() => {}) : Promise.resolve();
 }
 
 export function recordProviderRefusedTerminalMessage(orderId: string): void {
@@ -748,7 +873,9 @@ export async function resumeSwapKitV2Orders(): Promise<void> {
   await SwapKitV2OrderStore.hydrate();
   // The committed sats of every order still open. Held in memory only, a
   // relaunch mid-swap showed them as spendable again.
-  await restoreV2ArkadeReservations().catch(() => {});
+  // Only orders whose funding has not left yet: a funded order's sats are
+  // already gone from the wallet's balance.
+  await restoreV2ArkadeReservations(isV2FundingStarted).catch(() => {});
   const owner = await getEthereumAddress().catch(() => null as string | null);
   const recoveryKey = await getSwapKitV2RecoveryKey().catch(() => null as string | null);
 
@@ -834,6 +961,25 @@ export async function resumeSwapKitV2Orders(): Promise<void> {
     }
     // No current owner resolvable → cannot prove the order is ours; do not act.
     if (!owner) continue;
+    // Prepared on a review the app was closed on: nobody confirmed it, so it
+    // is cancelled, never resumed into a passkey prompt at launch. Unless a
+    // send was reached after all (confirmed in the last moment before the app
+    // died): then it is a normal order and resumes.
+    // This also runs on every return to the foreground. A review that is
+    // still open keeps its order's loop alive and parked on the user's tap,
+    // so a live loop means the review is still showing: its order is left
+    // alone, or the tap would fund an order the server already cancelled
+    // (sentinel review of #1875, 26 Nov 2026).
+    if (order.unconfirmed) {
+      if (isSwapLoopActive(order.orderId)) continue;
+      const started = await wasAnyV2ActionStarted(order.orderId).catch(() => true);
+      if (!started && !isSwapLoopActive(order.orderId)) {
+        const key = order.recoveryKey ?? recoveryKey;
+        if (key) await cancelUnfundedV2Order(order.orderId, key, true).catch(() => false);
+        continue;
+      }
+      await SwapKitV2OrderStore.upsert({ ...order, unconfirmed: false }).catch(() => {});
+    }
     // Rebuild the flow-specific executor set (bounded send_asset funder, chain
     // allowlist, approval ceiling) from the persisted spec. Without this a
     // resumed btc_to_stable/sweep order would fall back to the standard set and

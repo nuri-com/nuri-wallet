@@ -1,3 +1,4 @@
+import type { SaveContactOffer } from "../lib/send/sendSaveSlot";
 import type { SendBalanceOption } from "../components/send/SendFromRow";
 import type { SendBalance } from "../lib/send/sendRouting";
 // Centralized types for wallet domain — extracted from screen files
@@ -55,13 +56,18 @@ export type BankInfo = {
 export type WalletSendStablecoinProps = {
   visible: boolean;
   onClose: () => void;
+  /**
+   * A Tanzanian order that takes only USDC, paid from Euro: the host opens a
+   * swap that receives exactly `amount` USDC at `payTo`.
+   */
+  onPayoutSwap?: (target: { payTo: string; amount: string; label: string }) => void;
+  /** Back to the recipient step (the step before); absent = the screen keeps its Close. */
+  onBack?: () => void;
   prefilledAddress?: string | null;
   prefilledAmount?: string | null;
   /** A payout destination a scanned code named (a TanQR merchant). */
   presetPayout?: ZapRemitDestination | null;
   maxStablecoinAvailable?: number | null;
-  /** Card top-up: "Send Euro to Card" headline, recipient (the AA address) stays hidden. */
-  toCard?: boolean;
   /**
    * Which ERC20 leaves the wallet. Defaults to the home-currency stablecoin
    * (EURC). The unified home's Dollar row passes USDC: same transfer, same
@@ -75,7 +81,13 @@ export type WalletSendStablecoinProps = {
     /** Accessibility/copy code, e.g. "EUR" / "USD". */
     code: string;
   };
-  onSuccess?: (payload: { amount: number; txHash?: string | null; confirmed: boolean }) => void;
+  /** `saveToken`: the "Save as contact" attempt the send was confirmed with (SaveContactOffer). */
+  onSuccess?: (payload: {
+    amount: number;
+    txHash?: string | null;
+    confirmed: boolean;
+    saveToken?: number;
+  }) => void;
   /** The recipient as a person (contact, Nuri user): shown by name, not address. */
   person?: { name: string; nuriUsername?: string } | null;
   /** The plain 0x... scanned or saved for `person` that their username no
@@ -87,6 +99,8 @@ export type WalletSendStablecoinProps = {
   balance?: SendBalance;
   /** Another balance picked: the host opens the screen that pays from it. */
   onPickBalance?: (key: SendBalance) => void;
+  /** A recipient the user named on the way in: the "Save as contact" switch. */
+  saveContact?: SaveContactOffer | null;
 };
 
 export type WalletIbanRecipientProps = {

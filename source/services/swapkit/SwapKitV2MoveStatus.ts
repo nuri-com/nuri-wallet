@@ -58,6 +58,10 @@ export type SwapKitV2Move = {
    * not the move's own. "Completed" on the pill and the rows leaving are ONE
    * event: the rows go the moment the pill says it. */
   inFlightId?: string;
+  /** The wallet has done its last part (signed, sent and told the server):
+   * from here the app may be closed. Until then the screen that started the
+   * move stays up with its pending button. */
+  paid?: boolean;
   /** Presentation only — tracking and recovery are untouched by it. */
   dismissed: boolean;
   updatedAt: number;
@@ -121,9 +125,24 @@ export function subscribeV2Moves(listener: (moves: readonly SwapKitV2Move[]) => 
 /** What a move IS, as opposed to where it got to. */
 const DETAIL_FIELDS = ["from", "to", "sendAmount", "receiveAmount", "settleTarget"] as const;
 
+// Orders prepared while their review is still open: nothing about them shows
+// (no pill, no status) until the user confirms.
+const unconfirmed = new Set<string>();
+
+/** The order exists only as a review's preparation: keep it off every surface. */
+export function hideV2MoveUntilConfirmed(orderId: string): void {
+  unconfirmed.add(String(orderId));
+}
+
+/** The user confirmed (or the order is gone): it reports like any other. */
+export function showV2Move(orderId: string): void {
+  unconfirmed.delete(String(orderId));
+}
+
 function write(orderId: string, patch: Partial<SwapKitV2Move>): void {
   const id = String(orderId || "").trim();
   if (!id) return;
+  if (unconfirmed.has(id)) return;
   const existing = moves.get(id);
   const next: SwapKitV2Move = {
     orderId: id,
@@ -229,6 +248,7 @@ export function restoreV2Move(args: {
     ...(typeof args.receiveAmount === "number" ? { receiveAmount: args.receiveAmount } : {}),
     // Already seen in an earlier session: restore the row, not the pill.
     dismissed: true,
+    paid: true,
   });
 }
 
@@ -244,9 +264,20 @@ export function noteV2MoveStatus(args: {
 }): void {
   const status = String(args.status || "").toUpperCase();
   const terminal = TERMINAL_PHASES[status];
-  // Server progress before the wallet has paid is still "preparing": only the
-  // wallet's own payment (noteV2MovePaid) or an outcome ends it.
-  const stillPreparing = moves.get(args.orderId)?.phase === "preparing";
+  // Server progress before the wallet has paid is still the wallet's step
+  // (preparing, or the approve/execute it is signing): only the wallet's own
+  // payment (noteV2MovePaid) or an outcome ends it. An approve the server has
+  // seen is not the payment; the execute after it still needs the app.
+  const existing = moves.get(args.orderId);
+  const walletStep =
+    existing &&
+    !existing.paid &&
+    existing.phase !== "processing" &&
+    existing.phase !== "action_required"
+      ? existing.phase
+      : null;
+  const stillPreparing =
+    walletStep === "preparing" || walletStep === "approving" || walletStep === "executing";
   write(args.orderId, {
     status: args.status,
     ...(args.from ? { from: args.from } : {}),
@@ -261,15 +292,39 @@ export function noteV2MoveStatus(args: {
         }
       : args.blockedReason
         ? { phase: "action_required", blockedReason: args.blockedReason }
-        : { phase: stillPreparing ? "preparing" : "processing", blockedReason: null }),
+        : { phase: stillPreparing && walletStep ? walletStep : "processing", blockedReason: null }),
   });
 }
 
 /** The wallet has paid its part: nothing more needs the app to stay open. */
 export function noteV2MovePaid(orderId: string): void {
   const existing = moves.get(orderId);
-  if (!existing || existing.phase !== "preparing") return;
-  write(orderId, { phase: "processing", blockedReason: null });
+  if (!existing || existing.paid || isTerminalMovePhase(existing.phase)) return;
+  write(orderId, { phase: "processing", blockedReason: null, paid: true });
+}
+
+/**
+ * Resolves once the wallet has done its last part for this order (or the
+ * order ended, or needs the user): the moment its screen may close and the
+ * app may be closed. A screen holds its pending button until then.
+ */
+export function whenV2MovePaid(orderId: string): Promise<void> {
+  return new Promise((resolve) => {
+    let off: (() => void) | null = null;
+    let done = false;
+    const check = (list: readonly SwapKitV2Move[]) => {
+      if (done) return;
+      const move = list.find((m) => m.orderId === resolveV2MoveId(orderId));
+      if (!move) return;
+      if (move.paid || move.phase === "action_required" || isTerminalMovePhase(move.phase)) {
+        done = true;
+        off?.();
+        resolve();
+      }
+    };
+    off = subscribeV2Moves(check);
+    if (done) off();
+  });
 }
 
 /**

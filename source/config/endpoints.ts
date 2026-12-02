@@ -1,9 +1,5 @@
 import { IS_MAINNET } from "./network";
 
-// ── Mercuryo ────────────────────────────────────────────────────────
-export const MERCURYO_STATUS_ENDPOINT = "https://buybitcoin.nuri.com/mercuryo/transactions";
-export const MERCURYO_BUY_URL = "https://buybitcoin.nuri.com/buy";
-
 // ── SwapKit ─────────────────────────────────────────────────────────
 // SwapKit v2: quote/commit + generic evidence submit. Every swap, sweep and
 // recovery runs here; the app has no v1 client left.

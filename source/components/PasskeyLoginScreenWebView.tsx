@@ -264,7 +264,7 @@ function PasskeyLoginScreenWebViewInner({
   onDismiss,
 }: Props) {
   const prfRef = useRef<Uint8Array | null>(null);
-  const webViewRef = useRef<WebView>(null);
+  const webViewRef = useRef<WebView<object>>(null);
   const [webauthnUnsupported, setWebauthnUnsupported] = useState(false);
   const passkeyLabel = useMemo(() => formatWalletPasskeyLabel(), []);
   const createWalletLabel = t("screen.PasskeyLoginScreen.passkeyButton");
@@ -403,7 +403,7 @@ function PasskeyLoginScreenWebViewInner({
 
   return (
     <Screen safeAreaBottom={Boolean(footerMessage)}>
-      <WebView
+      <WebView<object>
         ref={webViewRef}
         source={{ html, baseUrl: "https://nuri.com" }}
         originWhitelist={["*"]}

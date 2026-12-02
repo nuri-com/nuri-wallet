@@ -15,6 +15,7 @@ import {
   storeAuthData,
 } from "../../lib/secureKeyStorage";
 import { wirexService } from "./WirexService";
+import { type SwiftBankDetails, swiftBankDetails } from "../../lib/wirex/swiftAccount";
 import { shouldOpenUkAccount, ukBankDetails } from "../../lib/wirex/ukPayments";
 import { fxRateService } from "../pricing/FxRateService";
 import {
@@ -211,6 +212,7 @@ type WirexBankAccountShape = {
   id: string | null;
   sort_code?: string | null;
   account_number?: string | null;
+  mandatory_reference?: string | null;
 };
 
 type BankAccountSummary = {
@@ -281,6 +283,12 @@ export interface WirexCardSnapshot {
   // The UK account's sort code and account number, next to the euro IBAN.
   // null until Wirex has set one up (only UK residents get one).
   ukBank: { sortCode: string; accountNumber: string } | null;
+  // The SWIFT receiving account for wires from abroad (#264); null until
+  // Wirex has it Active and the server returns its details.
+  swiftBank: SwiftBankDetails | null;
+  // The read listed bank_accounts rows. A listed collection without a usable
+  // SWIFT row revokes it; only an absent one may carry the old details on.
+  bankAccountsListed?: boolean;
   // Sending to UK bank accounts is switched on for this account.
   ukSend: boolean;
 }
@@ -304,6 +312,7 @@ const INITIAL_STATE: WirexCardSnapshot = {
   holderName: null,
   isAccountBlocked: false,
   ukBank: null,
+  swiftBank: null,
   ukSend: false,
 };
 
@@ -430,12 +439,16 @@ function retainsPriorSnapshot(previous: WirexCardSnapshot, next: WirexCardSnapsh
 // response is approved but arrived without bank details.
 function carriesPriorBankDetails(previous: WirexCardSnapshot, next: WirexCardSnapshot): boolean {
   const sameWallet = previous.wallet !== null && previous.wallet === next.wallet;
-  return (
-    sameWallet &&
-    next.isApproved &&
-    Boolean(previous.iban?.iban || previous.iban?.bic) &&
-    !(next.iban?.iban || next.iban?.bic)
-  );
+  if (!sameWallet || !next.isApproved || next.iban?.iban || next.iban?.bic) return false;
+  // A read that lists any bank_accounts row (a SWIFT row, even a Pending one or
+  // one without a BIC) did return the collection: no usable SEPA row in it
+  // means SEPA is gone, not missing. Carrying the old IBAN forward would keep
+  // showing it and keep SEPA sends enabled. The same holds for the SWIFT row.
+  if (next.bankAccountsListed) return false;
+  if (previous.iban?.iban || previous.iban?.bic) return true;
+  // A SWIFT-only account (no SEPA IBAN) loses its details the same way when a
+  // read omits bank_accounts entirely (#264).
+  return Boolean(previous.swiftBank) && !next.swiftBank;
 }
 
 /**
@@ -466,18 +479,39 @@ function mergePreservedSnapshot(
 ): WirexCardSnapshot {
   let next = replacement;
   if (carriesPriorBankDetails(previous, replacement)) {
-    next = { ...replacement, iban: previous.iban };
+    // The same gap drops the SWIFT row (#264): keep it with the IBAN, or the
+    // Bank tab loses the international details until a later read has them.
+    next = {
+      ...replacement,
+      iban: previous.iban,
+      swiftBank:
+        replacement.swiftBank ??
+        (replacement.bankAccountsListed ? null : (previous.swiftBank ?? null)),
+    };
   }
 
   if (retainsPriorSnapshot(previous, next)) {
     // The cached display data may win; the block flag is safety state and
     // always comes from the fresh read.
-    return {
+    const retained: WirexCardSnapshot = {
       ...previous,
       loading: false,
       error: next.error,
       isAccountBlocked: next.isAccountBlocked,
     };
+    // A read that listed bank_accounts is the answer on bank details even when
+    // the wallet or FX read failed: an unusable or missing row revokes them.
+    // Keeping the cached ones would leave old routing details copyable.
+    if (next.bankAccountsListed) {
+      return {
+        ...retained,
+        iban: next.iban,
+        ukBank: next.ukBank,
+        swiftBank: next.swiftBank,
+        bankAccountsListed: true,
+      };
+    }
+    return retained;
   }
 
   // The name arrives on its own route, so a live /status read that predates it
@@ -535,6 +569,9 @@ function selectBankAccount(accounts: WirexBankAccountShape[]): {
   let selectedScore = Number.NEGATIVE_INFINITY;
 
   accounts.forEach((account, index) => {
+    // The SWIFT row is shown on its own (snapshot.swiftBank) and is not the
+    // euro IBAN: picking it here would list it twice and enable SEPA sends.
+    if (normalizeText(account.type ?? account.account_type) === "swift") return;
     const score = bankAccountScore(account);
     if (score > selectedScore) {
       selectedScore = score;
@@ -1304,6 +1341,8 @@ class WirexAccountService {
       holderName: holderNameCache?.wallet === wallet ? holderNameCache.name : null,
       isAccountBlocked: status.isAccountBlocked,
       ukBank: ukBankDetails(bankAccounts),
+      swiftBank: swiftBankDetails(bankAccounts),
+      bankAccountsListed: bankAccounts.length > 0,
       ukSend: status.ukSend,
     };
     // Last gate before anything is published or persisted: a reset that landed

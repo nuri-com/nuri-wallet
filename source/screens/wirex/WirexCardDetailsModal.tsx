@@ -4,7 +4,8 @@
 // list, and the limit editor is an in-sheet sub-page with a back chevron.
 // Tabs: Card (PAN / expiry / CVV + actions) and Bank (IBAN / BIC), showing only
 // the fields that are present.
-// SECURITY: sensitive values are masked by default; never logged or persisted.
+// SECURITY: card number, expiry and CVV are drawn by Wirex's PCI SDK inside
+// its own rows (#2070) and never reach this component.
 import type React from "react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { copyToClipboard } from "../../lib/copyToClipboard";
@@ -34,11 +35,12 @@ import {
   View,
 } from "@ds";
 import DsSheetHost from "../../components/DsSheetHost";
-import { useReveal } from "../../components/sensitiveReveal";
+import WirexCardSecretRows from "../../components/wirex/WirexCardSecretRows";
 import Spinner from "../../components/Spinner";
 import { t } from "../../lib/i18n";
 import { detailsSheetPage, mayRevealCardSecrets } from "../../lib/wirex/accountBlocked";
 import { cardTabHolderName, cardTabOffersIssueOnly } from "../../lib/wirex/cardState";
+import type { SwiftBankDetails } from "../../lib/wirex/swiftAccount";
 import { formatSortCodeInput } from "../../lib/wirex/ukPayments";
 import { type WirexCardLimit, wirexService } from "../../services/wirex/WirexService";
 import WirexCardLimitEditor from "./WirexCardLimitEditor";
@@ -53,18 +55,23 @@ type Props = {
   onClose: () => void;
   initialTab?: WirexDetailsTab;
   loading?: boolean;
-  cardNumber: string | null;
+  // The card whose number, expiry and CVV the SDK rows show; null shows none
+  // (bank tab, frozen card, or not requested yet).
+  revealCardId?: string | null;
+  // The SDK rows could not show anything.
+  onRevealFailed?: (reason: string) => void;
   // The KYC'd name on the card / IBAN. Shown unmasked: it is not a secret, and
   // not knowing the exact spelling is what makes online checkouts fail.
   holderName?: string | null;
-  expiry: string | null;
-  cvv: string | null;
   iban: string | null;
   bic: string | null;
   // The UK account next to the IBAN (UK residents only); omitted or null
   // when there is none.
   sortCode?: string | null;
   accountNumber?: string | null;
+  // The SWIFT receiving account for wires from abroad (#264); omitted or null
+  // when there is none or the account is blocked.
+  swiftBank?: SwiftBankDetails | null;
   wallet: string | null;
   cardId: string | null;
   isFrozen: boolean | null;
@@ -85,8 +92,8 @@ type Props = {
   // Close attempt failed. Separate from freezeError so a failed close never
   // surfaces as an error on the details page (and vice versa).
   closeError?: boolean;
-  // Asks the parent to fetch PAN/expiry/CVV. Fired once when the Card tab is
-  // shown with no secrets yet (e.g. the modal was opened on the Bank tab).
+  // Asks the parent to show card number, expiry and CVV. Fired once when the
+  // Card tab is shown without them (e.g. the modal was opened on the Bank tab).
   onRequestReveal?: () => void;
   // Manual "Add to Apple Wallet" (iOS; Wirex has no in-app provisioning).
   // Omitted → not offered. The Card tab keeps its own header button and does not
@@ -98,8 +105,6 @@ type Props = {
   lockTab?: boolean;
 };
 
-const REVEAL_MASK = "****";
-
 type DetailRow = {
   key: string;
   icon: IconName;
@@ -107,28 +112,25 @@ type DetailRow = {
   subtitle?: string;
   trailIcon?: IconName;
   onPress?: () => void;
+  /** What a screen reader says, when neither the label nor the value alone names the row. */
+  accessibilityLabel?: string;
 };
 
-function groupDigits(value: string): string {
-  return value
-    .replace(/\s+/g, "")
-    .replace(/(.{4})/g, "$1 ")
-    .trim();
-}
+const CARD_SECRET_FIELDS = ["pan", "expiry", "cvv"] as const;
 
 const WirexCardDetailsModal: React.FC<Props> = ({
   visible,
   onClose,
   initialTab,
   loading,
-  cardNumber,
+  revealCardId,
+  onRevealFailed,
   holderName,
-  expiry,
-  cvv,
   iban,
   bic,
   sortCode,
   accountNumber,
+  swiftBank,
   wallet,
   cardId,
   isFrozen,
@@ -144,7 +146,6 @@ const WirexCardDetailsModal: React.FC<Props> = ({
   onAddToWallet,
   lockTab,
 }) => {
-  const { isRevealed, toggle, reset } = useReveal();
   const [tab, setTab] = useState<WirexDetailsTab>(initialTab ?? "card");
   const [requestedPage, setPage] = useState<ActivePage>("details");
   const page = detailsSheetPage(requestedPage, Boolean(isAccountBlocked));
@@ -163,27 +164,17 @@ const WirexCardDetailsModal: React.FC<Props> = ({
     if (visible) {
       setTab(initialTab ?? "card");
       setPage("details");
-      reset();
       void loadLimit();
     }
-  }, [visible, initialTab, reset, loadLimit]);
+  }, [visible, initialTab, loadLimit]);
 
   const handleClose = () => {
     onClose();
-    reset();
   };
 
-  const revealableRow = useCallback(
-    (field: string, value: string, subtitle: string): DetailRow => ({
-      key: field,
-      icon: "card",
-      title: isRevealed(field) ? value : REVEAL_MASK,
-      subtitle,
-      trailIcon: isRevealed(field) ? "eye" : "eye-hidden",
-      onPress: () => toggle(field),
-    }),
-    [isRevealed, toggle],
-  );
+  // Shown only for the card this sheet is about, and only while it may be
+  // revealed (a blocked account never gets here: see mayRevealCardSecrets).
+  const showCardSecrets = Boolean(revealCardId && revealCardId === cardId);
 
   const cardItems = useMemo(() => {
     const list: DetailRow[] = [];
@@ -202,25 +193,8 @@ const WirexCardDetailsModal: React.FC<Props> = ({
         onPress: () => void copyToClipboard(cardHolder),
       });
     }
-    if (cardNumber) {
-      const grouped = groupDigits(cardNumber);
-      list.push({
-        key: "number",
-        icon: "card",
-        title: grouped,
-        subtitle: t("screen.CardScreen.overlayCardNumberLabel"),
-        trailIcon: "copy",
-        onPress: () => void copyToClipboard(grouped.replace(/\s/g, "")),
-      });
-    }
-    if (expiry) {
-      list.push(revealableRow("expiry", expiry, t("screen.CardScreen.overlayExpiryLabel")));
-    }
-    if (cvv) {
-      list.push(revealableRow("cvv", cvv, t("screen.CardScreen.overlayCvvLabel")));
-    }
     return list;
-  }, [cardId, holderName, cardNumber, expiry, cvv, revealableRow]);
+  }, [cardId, holderName]);
 
   // Daily-limit row value, e.g. "€8000".
   const daily = limit?.daily_limit;
@@ -284,8 +258,53 @@ const WirexCardDetailsModal: React.FC<Props> = ({
         onPress: () => void copyToClipboard(accountNumber),
       });
     }
+    // A sender abroad wires to the SWIFT account: its own account number and
+    // SWIFT code, plus the reference Wirex needs to route it when it sets one.
+    if (swiftBank) {
+      const currency = swiftBank.currency ? ` (${swiftBank.currency})` : "";
+      list.push({
+        key: "swiftAccount",
+        icon: "bank",
+        title: swiftBank.accountNumber,
+        subtitle: `${t("screen.WirexCard.swiftAccountLabel")}${currency}`,
+        trailIcon: "copy",
+        onPress: () => void copyToClipboard(swiftBank.accountNumber),
+      });
+      // The wire's beneficiary is the name Wirex holds on the SWIFT row. Only
+      // shown when it is not the profile name already listed at the top.
+      const swiftHolder = swiftBank.accountHolder;
+      if (swiftHolder && swiftHolder.toLowerCase() !== (holderName ?? "").trim().toLowerCase()) {
+        list.push({
+          key: "swiftAccountHolder",
+          icon: "bank",
+          title: swiftHolder,
+          subtitle: `${t("screen.WirexCard.accountHolderLabel")} (SWIFT)`,
+          trailIcon: "copy",
+          onPress: () => void copyToClipboard(swiftHolder),
+        });
+      }
+      list.push({
+        key: "swiftCode",
+        icon: "bank",
+        title: swiftBank.bic,
+        subtitle: t("screen.WirexCard.swiftCodeLabel"),
+        trailIcon: "copy",
+        onPress: () => void copyToClipboard(swiftBank.bic),
+      });
+      const reference = swiftBank.reference;
+      if (reference) {
+        list.push({
+          key: "swiftReference",
+          icon: "bank",
+          title: reference,
+          subtitle: t("screen.WirexCard.swiftReferenceLabel"),
+          trailIcon: "copy",
+          onPress: () => void copyToClipboard(reference),
+        });
+      }
+    }
     return list;
-  }, [holderName, iban, bic, sortCode, accountNumber]);
+  }, [holderName, iban, bic, sortCode, accountNumber, swiftBank]);
 
   // Card actions (freeze, daily limit) live under the list as rows. They only
   // need the card id — shown even when the secrets reveal failed, so the user
@@ -323,6 +342,7 @@ const WirexCardDetailsModal: React.FC<Props> = ({
   const offersIssueOnly = cardTabOffersIssueOnly(cardId, Boolean(onIssueNewCard));
   const hasCardTabContent =
     cardItems.length > 0 ||
+    showCardSecrets ||
     showFreezeRow ||
     limitRow !== null ||
     addToWalletRow !== null ||
@@ -342,14 +362,30 @@ const WirexCardDetailsModal: React.FC<Props> = ({
       ? tab
       : (tabs[0]?.value ?? "card");
   // The limit and add-to-wallet rows are shaped like the reveal rows (icon +
-  // label + affordance), so they render inside the same list; only the freeze
-  // and close alerts sit below.
-  const cardTabRows = [...cardItems, limitRow, addToWalletRow].filter(
+  // label + affordance), so they render inside the same list, close card last;
+  // only the freeze alert sits below.
+  // Closing the card for good is a quiet last row, not the footer button: on a
+  // details screen a big bottom button reads as "close this screen" (#2090).
+  // The row only opens the confirm page; the confirm acts.
+  const closeRow: DetailRow | null =
+    cardId && onCloseCard && !isAccountBlocked
+      ? {
+          key: "close",
+          icon: "cross-circle",
+          title: t("screen.WirexCard.close.title"),
+          subtitle: t("screen.WirexCard.close.rowHint"),
+          // The hint alone would be announced as the row's name: say the action first.
+          accessibilityLabel: `${t("screen.WirexCard.close.title")}, ${t("screen.WirexCard.close.rowHint")}`,
+          trailIcon: "chevron-right",
+          onPress: () => setPage("close"),
+        }
+      : null;
+  const cardTabRows = [...cardItems, limitRow, addToWalletRow, closeRow].filter(
     (row): row is DetailRow => row !== null,
   );
   const items = activeTab === "card" ? cardTabRows : bankItems;
 
-  const hasCardSecrets = Boolean(cardNumber || expiry || cvv);
+  const hasCardSecrets = showCardSecrets;
   // Frozen cards can't reveal secrets (Wirex 400s), so the Card tab shows only
   // the freeze + limit rows plus a hint to unfreeze.
   const showFrozenRevealHint = activeTab === "card" && isFrozen === true && !hasCardSecrets;
@@ -399,7 +435,10 @@ const WirexCardDetailsModal: React.FC<Props> = ({
       {rows.map((row, index) => (
         <Fragment key={row.key}>
           {index > 0 ? <ListSeparator /> : null}
-          <ListAction accessibilityLabel={row.subtitle ?? row.title} onPress={row.onPress}>
+          <ListAction
+            accessibilityLabel={row.accessibilityLabel ?? row.subtitle ?? row.title}
+            onPress={row.onPress}
+          >
             <ListActionLeadingAvatar name={row.icon} variant="outline" />
             <ListActionText>{row.title}</ListActionText>
             {row.subtitle ? <ListActionTextMuted>{row.subtitle}</ListActionTextMuted> : null}
@@ -412,16 +451,6 @@ const WirexCardDetailsModal: React.FC<Props> = ({
 
   const showIssueCta =
     page === "details" && !loading && activeTab === "card" && !!onIssueNewCard && !isAccountBlocked;
-  // Closing is destructive and irreversible: the footer button only opens the
-  // confirm page, never acts on tap. It takes the footer slot "issue a new card"
-  // has when there is no card, so the account always has one card action there.
-  const showCloseAction =
-    page === "details" &&
-    !loading &&
-    activeTab === "card" &&
-    Boolean(cardId) &&
-    !!onCloseCard &&
-    !isAccountBlocked;
   // The confirm itself sits in the footer, where every full-screen sheet puts its
   // primary action.
   // A block forces `page` back to details, so an open confirm loses its CTA too.
@@ -512,6 +541,18 @@ const WirexCardDetailsModal: React.FC<Props> = ({
                   </Text>
                 </View>
               ) : null}
+              {/* Number, expiry and CVV in a card of their own, above the
+                  name: Wirex's SDK draws them and they cannot take the shape
+                  of the DS rows below. */}
+              {activeTab === "card" && showCardSecrets && cardId ? (
+                <View paddingX="lg">
+                  <WirexCardSecretRows
+                    cardId={cardId}
+                    fields={CARD_SECRET_FIELDS}
+                    onFailed={(reason) => onRevealFailed?.(reason)}
+                  />
+                </View>
+              ) : null}
               {items.length ? renderRows(items) : null}
               {activeTab === "bank" && iban ? (
                 // Wirex only credits SEPA transfers sent from an account in the
@@ -581,20 +622,8 @@ const WirexCardDetailsModal: React.FC<Props> = ({
         </View>
       </Scroll>
 
-      {showIssueCta || showCloseAction || showCloseCta ? (
+      {showIssueCta || showCloseCta ? (
         <AppFooter>
-          {showCloseAction ? (
-            <Button
-              size="lg"
-              variant="soft"
-              accent="orange"
-              disabled={freezeBusy}
-              onPress={() => setPage("close")}
-              accessibilityLabel={t("screen.WirexCard.close.title")}
-            >
-              <ButtonText>{t("screen.WirexCard.close.title")}</ButtonText>
-            </Button>
-          ) : null}
           {showCloseCta ? (
             <Button
               size="lg"

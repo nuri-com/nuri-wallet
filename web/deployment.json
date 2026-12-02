@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "release_id": "pwa-1e79ab2799cf",
-  "app_version": "0.113.0",
+  "release_id": "pwa-3006e004d804",
+  "app_version": "0.116.1",
   "source_ref": "origin/dev",
-  "source_sha": "1e79ab2799cf32060943e1de7b23fcee74c9032c",
-  "upstream_dev_sha": "1e79ab2799cf32060943e1de7b23fcee74c9032c",
-  "previous_source_sha": "6ebabba2f8c4d062c01ee11010fff659594158e6",
-  "asset": "_expo/static/js/web/index-589dfc3da83af496bdea0eacaae16255.js",
-  "asset_sha256": "91cf471053848836f99d7dbf4f270db5fe1c89356f5126cbd23c8c2e9d55f40c",
-  "deployed_at": "2026-11-26T13:15:50Z",
-  "waict_manifest": "waict/7YE-pL2a0Fi0tmr7OKi31g",
-  "waict_manifest_sha256": "ed813ea4bd9ad058b4b66afb38a8b7d601d28f3825e3cb18980b3b0e299a5b06"
+  "source_sha": "3006e004d804363b372ac56e6f24a3074d6ff970",
+  "upstream_dev_sha": "3006e004d804363b372ac56e6f24a3074d6ff970",
+  "previous_source_sha": "41cffffdac8ed1187cdeeef39d2811a9352baf0a",
+  "asset": "_expo/static/js/web/index-044cd000f331e21729f38ff541034dd9.js",
+  "asset_sha256": "eb45753f501cd88861f596a82b0303b8564db8226de810318a277a0e9667644d",
+  "deployed_at": "2026-12-02T13:48:03Z",
+  "waict_manifest": "waict/nB7lP2RJQU6N5uxQ_ov2j0",
+  "waict_manifest_sha256": "9c1ee53f6449414e8de6ec50fe8bf68f42ec945250f9c5620a2f93fa404c150e"
 }

@@ -6,6 +6,8 @@ import { Platform } from "react-native";
 import { Button, ButtonText, Text, TextField, type TextFieldHandle, View } from "@ds";
 import { useAndroidAutofocus } from "../lib/androidFocus";
 import { t } from "../lib/i18n";
+import HeroCard from "./HeroCard";
+import { contactAvatar } from "../lib/addressBook/petAvatar";
 import {
   checkUsernameAvailability,
   isUsernameFormatValid,
@@ -33,6 +35,8 @@ type Props = {
   showHeader?: boolean;
   showStatus?: boolean;
   showPreview?: boolean;
+  /** The preview as a card with the name's avatar (Claim username). */
+  previewCard?: boolean;
   showSubmitButton?: boolean;
   /** Called when user submits a name that's locally valid and the most recent availability check returned "available". */
   onContinue: (name: string) => void;
@@ -70,6 +74,7 @@ export const UsernamePicker: React.FC<Props> = ({
   showHeader = true,
   showStatus = true,
   showPreview = true,
+  previewCard = false,
   showSubmitButton = true,
   onContinue,
   onValueChange,
@@ -233,7 +238,19 @@ export const UsernamePicker: React.FC<Props> = ({
         ) : null}
       </View>
 
-      {showPreview ? (
+      {showPreview && previewCard ? (
+        // What the name gets you: its avatar (made from the name, so only once
+        // the name is valid) and the address (Lennard, 24 Nov 2026).
+        <HeroCard
+          image={
+            formatValid
+              ? contactAvatar({ label: normalized, nuriUsername: normalized }, "hero")
+              : null
+          }
+          title={`${previewName}@${LIGHTNING_ADDRESS_HOST}`}
+          detail={t("screen.UsernamePicker.previewLabel")}
+        />
+      ) : showPreview ? (
         <View direction="column" align="stretch" gap="xs">
           <Text size="xs" muted>
             {t("screen.UsernamePicker.previewLabel")}

@@ -19,8 +19,20 @@ export type BitcoinSendTarget =
       /** The payee's own pay-by moment (epoch ms), earlier than the BOLT11 expiry. */
       payBy?: number | null;
     }
-  | { kind: "lnurl"; lnurl: string; amountSats: number }
-  | { kind: "bitcoin_onchain"; address: string; amountSats: number }
+  | {
+      kind: "lnurl";
+      lnurl: string;
+      amountSats: number;
+      /** The address's invoice the review was priced on: paid as is, not fetched again. */
+      invoice?: string;
+    }
+  | {
+      kind: "bitcoin_onchain";
+      address: string;
+      amountSats: number;
+      /** The most the exit may take, fees included (what the review showed). */
+      maxDebitSats?: number | null;
+    }
   | {
       kind: "ark_send";
       address: string;

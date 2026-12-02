@@ -36,6 +36,9 @@ export type MovePillOptions<T> = {
    * says Completed then, and its rows go with it. Otherwise a move with rows
    * completes when they clear. */
   completesOnResolve?: boolean;
+  /** A prepared review: nothing shows before the tap. The pill appears once
+   * this resolves, and a run that ends before it never showed at all. */
+  liveAfter?: Promise<void>;
 };
 
 /**
@@ -51,11 +54,23 @@ export async function withCardTransferPill<T>(
 ): Promise<T> {
   sequence += 1;
   const id = `transfer:${Date.now()}:${sequence}`;
-  noteV2TransferPhase(id, options.preparing ? "preparing" : "processing");
+  let live = !options.liveAfter;
+  if (options.liveAfter) {
+    void options.liveAfter
+      .then(() => {
+        live = true;
+        noteV2TransferPhase(id, options.preparing ? "preparing" : "processing");
+      })
+      .catch(() => {});
+  } else {
+    noteV2TransferPhase(id, options.preparing ? "preparing" : "processing");
+  }
   let result: T;
   try {
     result = await run();
   } catch (error) {
+    // Ended before the tap (left, stale): nothing ever showed.
+    if (!live) throw error;
     // Cancelling the passkey prompt moved nothing, and an unconfirmed
     // withdrawal may still settle (the Move sheet holds that state): neither is
     // a failure to report.
@@ -116,10 +131,14 @@ export type MovePill = {
 };
 
 /** The same pill, for a flow that is not one promise. Starts in Preparing. */
-export function startMovePill(): MovePill {
+/**
+ * `processing`: for a send whose screen stays up (with its pending button)
+ * until the wallet has signed, so the pill never asks to keep the app open.
+ */
+export function startMovePill(initial: "preparing" | "processing" = "preparing"): MovePill {
   sequence += 1;
   const id = `transfer:${Date.now()}:${sequence}`;
-  noteV2TransferPhase(id, "preparing");
+  noteV2TransferPhase(id, initial);
   let done = false;
   const once = (fn: () => void) => () => {
     if (done) return;

@@ -119,16 +119,27 @@ export const WIREX_PROXY_BASE_URL = IS_MAINNET
   ? "https://banking.nuri.com"
   : "https://wirex.nuri.com";
 
+// ── Wirex PCI card SDK, web (partner id) ──────────────────────────────
+// The web reveal iframe is served by Wirex and only renders on origins Wirex
+// allowlisted for this partner id, per environment (#2070). Public by design,
+// not a credential. It is our onchain Wirex partner id written as a UUID,
+// which differs per network: mainnet registers accounts with
+// 0x00000000000000002000000000000027 (AA_PARTNER_ID on banking.nuri.com),
+// testnet with 0x00000000000000000000000000000027. Each is allowlisted for
+// app.nuri.com and app-sandbox.nuri.com on its own Wirex frame host. The
+// native SDK does not use it.
+export const WIREX_PCI_CLIENT_ID = IS_MAINNET
+  ? "00000000-0000-0000-2000-000000000027"
+  : "00000000-0000-0000-0000-000000000027";
+
 // ── Base gas faucet ───────────────────────────────────────────────────
 // The faucet drips Base mainnet gas only and runs on the production host, so
 // every build calls it there, whatever network the build targets.
 export const BASE_FAUCET_BASE_URL = "https://banking.nuri.com";
 
-// ── Remit corridor (Lightning → Tanzanian shilling mobile money) ──────
-// The MCP endpoint the send screen quotes and mints its BOLT11 against. A public
-// hostname, pinned here for the same reason as WIREX_PROXY_BASE_URL.
-export const REMIT_MCP_URL = "https://remit.nuri.com/mcp";
-// Lightning → bank or mobile money abroad (ZapRemit) lives on its own host.
+// ── Remit (Lightning or stablecoin → mobile money, banks, merchants) ──
+// The one MCP endpoint for every payout: Tanzania (`send_tzs`) and ZapRemit
+// abroad. A public hostname, pinned here like WIREX_PROXY_BASE_URL.
 export const ZAPREMIT_MCP_URL = "https://remit.paymentrequired.com/mcp";
 
 // ── Notification server ───────────────────────────────────────────────

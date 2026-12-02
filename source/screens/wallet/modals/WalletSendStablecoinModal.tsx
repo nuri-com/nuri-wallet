@@ -1,26 +1,15 @@
 // @screen wallet.send
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Keyboard, View as RNView, StyleSheet } from "react-native";
+import { Keyboard } from "react-native";
 
-import {
-  Button,
-  ButtonText,
-  Header,
-  IconButton,
-  Scroll,
-  Text,
-  Topbar,
-  TopbarTitle,
-  TopbarTrailing,
-  View,
-} from "@ds";
+import { Button, ButtonText, IconButton, Scroll, Text, View } from "@ds";
 
 import { EUR_FLAG, USD_FLAG } from "../../../components/AmountDisplay";
 import { groupCount } from "../../../lib/formatting";
 import AmountKeypad from "../../../components/AmountKeypad";
 import { useKeypadFit } from "../../../lib/useKeypadFit";
 import DsSheetHost from "../../../components/DsSheetHost";
-import SendAmountCard from "../../../components/send/SendAmountCard";
+import SendAmountHero from "../../../components/send/SendAmountHero";
 import SendFromRow from "../../../components/send/SendFromRow";
 import { BASE_EURC } from "../../../config/network";
 import { STABLECOIN_MIN_SEND_AMOUNT } from "../../../config/constants";
@@ -33,14 +22,19 @@ import { scannedAmountPrefill } from "../../../lib/amounts";
 import { useFiatAmountInput } from "../../../lib/useFiatAmountInput";
 import { type BoundTzOffer, tzOfferFor } from "../../../lib/remit/tzOfferBinding";
 import { sendTokenOnBase } from "../../../services/base/BaseTokenTransferService";
+import { type ReviewConsent, isReviewConsentExpired } from "../../../services/auth/reviewConsent";
+import { usePreparedReview } from "../../../components/send/usePreparedReview";
+import { isUserCancelledAuth } from "../../../lib/support/isUserCancelledAuth";
 import { EventBus } from "../../../services/events/AppEventBusService";
-import { sendEuroToCard } from "../../../services/wallet/CardTransferService";
-import { startCardTopUpInFlight, startSendInFlight } from "../../../services/money/announce";
+import { startSendInFlight } from "../../../services/money/announce";
 
 import type { WalletSendStablecoinProps } from "../../../types/wallet";
 import { useAddressBookContacts } from "../../../components/AddressBookSuggestions";
 import { savedContactFor } from "../../../lib/addressBook/contact";
-import SendRecipientContact from "../../../components/SendRecipientContact";
+import SendToTopbar from "../../../components/send/SendToTopbar";
+import SendReviewSheet from "../../../components/send/SendReviewSheet";
+import type { ReviewInput } from "../../../lib/send/reviewRows";
+import { sendHeader } from "../../../lib/send/sendHeader";
 import { acceptsWalletSend } from "../../addressBook/addressBookModel";
 import { startMovePill } from "../../../services/wallet/CardTransferPill";
 import { reportErrorToSupport } from "../../../lib/support/reportErrorToSupport";
@@ -59,11 +53,12 @@ type Props = WalletSendStablecoinProps;
 const WalletSendStablecoinModal: React.FC<Props> = ({
   visible,
   onClose,
+  onBack,
+  onPayoutSwap,
   prefilledAddress,
   prefilledAmount,
   presetPayout,
   maxStablecoinAvailable,
-  toCard = false,
   token,
   onSuccess,
   person,
@@ -71,19 +66,13 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   balanceOptions,
   balance,
   onPickBalance,
+  saveContact,
 }) => {
-  const {
-    amount,
-    setAmount,
-    handleChangeText,
-    parsedAmount,
-    exceedsBalance,
-    isBelowMinimum,
-    availableDisplay,
-  } = useFiatAmountInput({
-    maxAmount: maxStablecoinAvailable,
-    minAmount: STABLECOIN_MIN_SEND_AMOUNT,
-  });
+  const { amount, setAmount, handleChangeText, parsedAmount, exceedsBalance, isBelowMinimum } =
+    useFiatAmountInput({
+      maxAmount: maxStablecoinAvailable,
+      minAmount: STABLECOIN_MIN_SEND_AMOUNT,
+    });
   const [isRequesting, setIsRequesting] = useState(false);
   // A failed transfer used to only reach console.warn: the spinner stopped and
   // the user was left unable to tell "sent", "failed" and "still going" apart
@@ -91,6 +80,11 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   // The failure is carried by the CTA alone — the raw error (an RPC rejection,
   // a revert string) is diagnostics, not something a user can act on.
   const [sendFailed, setSendFailed] = useState(false);
+  // The review sheet over the amount step.
+  const [reviewOpen, setReviewOpen] = useState(false);
+  useEffect(() => {
+    if (!visible) setReviewOpen(false);
+  }, [visible]);
   // A Tanzanian bank, Lipa Namba or TanQR paid from this balance: the amount
   // is typed in shillings, the order then states the exact stable amount and
   // the address, and a second press sends exactly that.
@@ -162,7 +156,7 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
     [token?.code],
   );
   // A recipient that is a saved contact shows by name (picked, scanned or pasted).
-  const savedContacts = useAddressBookContacts(visible && !toCard);
+  const savedContacts = useAddressBookContacts(visible);
   const savedRecipient = useMemo(
     () => savedContactFor(savedContacts, recipient, acceptsSavedDestination),
     [savedContacts, recipient, acceptsSavedDestination],
@@ -214,6 +208,12 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
       const { lightningAddress } = await ownRemitRefundTargets();
       const order = await createTzOrder(tzsAmount, payout.recipient, { lightningAddress });
       const offer = stableCode === "USDC" ? order.usdc : order.eurc;
+      // A Tanzanian bank takes USDC only: from Euro, that exact USDC is bought
+      // on the way and settles at the order's own address.
+      if (!offer && stableCode === "EURC" && order.usdc && onPayoutSwap) {
+        onPayoutSwap({ payTo: order.usdc.payTo, amount: order.usdc.amount, label: payout.summary });
+        return;
+      }
       if (!offer) throw new Error(`no ${stableCode} offer`);
       setTzBound({ stable: stableCode, offer });
     } catch (err) {
@@ -247,7 +247,11 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
     handleChangeText(amount.slice(0, -1));
   };
 
-  const handleSend = async (exact?: TzStablePayment) => {
+  // `prepared`: the review runs this while it is read (see usePreparedReview):
+  // the transfer is built and waits at its broadcast for the review's tap.
+  const handleSend = async (exact?: TzStablePayment, prepared?: ReviewConsent) => {
+    // The "Save as contact" attempt this send is confirmed with.
+    const saveToken = saveContact?.token;
     const addr = (exact?.payTo ?? recipient).trim();
     if (exact) {
       if (tzOverBalance) return;
@@ -276,7 +280,14 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
       return;
     }
 
-    setIsRequesting(true);
+    if (prepared) {
+      prepared.whenConfirmed().then(
+        () => setIsRequesting(true),
+        () => {},
+      );
+    } else {
+      setIsRequesting(true);
+    }
     setSendFailed(false);
     try {
       Keyboard.dismiss();
@@ -288,92 +299,75 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
       // A payout order names its own amount, which must arrive exactly.
       const sendAmount = exact?.amount ?? (exactScannedAmount ?? amount).replace(/\.$/, "");
       const sentAmount = exact ? Number(exact.amount) : parsedAmount;
-      // Euro → card is one move with one implementation, wherever it starts:
-      // the service owns the transfer AND the events it raises, so this screen
-      // only reports the outcome.
-      const euroToCard = toCard && !token;
-      const { hash: txHash, confirmed } = euroToCard
-        ? await sendEuroToCard(sendAmount).then((r) => ({
-            hash: r.txHash,
-            confirmed: r.confirmed,
-          }))
-        : await sendTokenOnBase({
-            toAddress: addr as `0x${string}`,
-            amount: sendAmount,
-            tokenAddress: token?.address ?? BASE_EURC.address,
-            tokenDecimals: token?.decimals ?? BASE_EURC.decimals,
-            // A card top-up does not wait for the receipt: it is a move between
-            // the user's own two balances, so once the transfer is broadcast
-            // without an error the sheet closes and both balances move
-            // optimistically. A send to someone else still waits, because its
-            // success screen has to be true.
-            awaitReceipt: !toCard,
-          });
+      const { hash: txHash, confirmed } = await sendTokenOnBase({
+        toAddress: addr as `0x${string}`,
+        amount: sendAmount,
+        tokenAddress: token?.address ?? BASE_EURC.address,
+        tokenDecimals: token?.decimals ?? BASE_EURC.decimals,
+        // Never waits for the receipt: once the wallet signed and the
+        // transfer is broadcast, the review lets go and the app may be
+        // closed. The in-flight row carries it (a reverted one takes the
+        // money back).
+        awaitReceipt: false,
+        ...(prepared ? { onBeforeBroadcast: () => prepared.given() } : {}),
+      });
 
-      // Guarded on the branch above: the euro → card service raises these for
-      // itself, and emitting them twice files the transfer twice.
-      if (!euroToCard && !confirmed) {
+      if (!confirmed) {
         const fiat = token?.code === "USD" ? ("USD" as const) : ("EUR" as const);
-        void (
-          toCard
-            ? startCardTopUpInFlight({ id: txHash, amount: parsedAmount, fiat })
-            : startSendInFlight({
-                id: txHash,
-                rail: fiat === "USD" ? "dollar" : "wallet",
-                amount: sentAmount,
-              })
-        ).catch(() => {});
+        void startSendInFlight({
+          id: txHash,
+          rail: fiat === "USD" ? "dollar" : "wallet",
+          amount: sentAmount,
+        }).catch(() => {});
       }
-      if (!euroToCard) {
-        if (confirmed) {
-          try {
-            EventBus.emit("wallet:refresh");
-            setTimeout(() => EventBus.emit("wallet:refresh"), 4000);
-            EventBus.emit("transactions:refresh");
-            setTimeout(() => EventBus.emit("transactions:refresh"), 4000);
-          } catch {}
-        } else {
-          try {
-            EventBus.emit("wallet:pendingTransfer", {
-              amountFiat: sentAmount,
-              // Which of the two balances at this address paid. Without it a
-              // dollar send was listed on the euro rail, as euros.
-              fiat: token?.code === "USD" ? "USD" : "EUR",
-              txHash,
-              to: addr,
-              source: "base-mainnet",
-              createdAt: new Date().toISOString(),
-            });
-          } catch {}
-        }
+      if (confirmed) {
+        try {
+          EventBus.emit("wallet:refresh");
+          setTimeout(() => EventBus.emit("wallet:refresh"), 4000);
+          EventBus.emit("transactions:refresh");
+          setTimeout(() => EventBus.emit("transactions:refresh"), 4000);
+        } catch {}
+      } else {
+        try {
+          EventBus.emit("wallet:pendingTransfer", {
+            amountFiat: sentAmount,
+            // Which of the two balances at this address paid. Without it a
+            // dollar send was listed on the euro rail, as euros.
+            fiat: token?.code === "USD" ? "USD" : "EUR",
+            txHash,
+            to: addr,
+            source: "base-mainnet",
+            createdAt: new Date().toISOString(),
+          });
+        } catch {}
       }
 
       // Paid a Nuri user by username: they join the address book (#1770).
-      const paidUsername = !exact && !toCard ? person?.nuriUsername : undefined;
+      const paidUsername = !exact ? person?.nuriUsername : undefined;
       if (paidUsername) {
         void rememberNuriPayment(paidUsername, [evmDestination(addr)]).catch(() => {});
       }
 
-      // A send to someone else is reported by the status pill: Completed when
-      // it confirmed, else Processing until its receipt, then Completed or
-      // failed. A card top-up keeps its own reporting.
-      if (!toCard) startMovePill().settleByRows(confirmed ? null : txHash);
+      // The status pill reports it: Completed when it confirmed, else
+      // Processing until its receipt, then Completed or failed.
+      startMovePill().settleByRows(confirmed ? null : txHash);
       try {
         onSuccess?.({
           amount: sentAmount,
           txHash,
           confirmed,
+          ...(saveToken != null ? { saveToken } : {}),
         });
       } catch {}
     } catch (err) {
+      // The review was closed, or its preparation went stale: nothing was sent.
+      if (prepared && (isUserCancelledAuth(err) || isReviewConsentExpired(err))) return;
       const msg = err instanceof Error ? err.message : "Failed to submit EUR transfer";
       console.warn("[WalletSendStablecoinModal] Transfer error:", msg);
       setSendFailed(true);
       void reportErrorToSupport({
         error: err,
-        userMessage: toCard
-          ? "I tried to add money to my card and the transfer did not work."
-          : "I tried to send a transfer and it did not work.",
+        userMessage: "I tried to send a transfer and it did not work.",
       }).catch(() => {});
     } finally {
       setIsRequesting(false);
@@ -394,7 +388,6 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   );
   const sourceFlag = token?.code === "USD" ? USD_FLAG : EUR_FLAG;
   const currencyGlyph = token?.code === "USD" ? "$" : "\u20ac";
-  const onCardAmountStep = !toCard;
   const recipientPerson =
     person ??
     (savedRecipient
@@ -404,7 +397,25 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   // for it. Compared here against the address actually paid, so the note holds
   // whatever picked it. Neutral: a user's Safe and EOA are both theirs.
   const replacedNote = paidAddressNote(replacedAddress, recipient);
-  const liftRecipient = onCardAmountStep && recipientPerson !== null;
+  const sendToHeader = sendHeader({
+    person: payout ? null : recipientPerson,
+    identifier: payout ? payout.summary : recipient || null,
+  });
+  // A send to someone is reviewed on a sheet first; a payout abroad keeps its
+  // own quote step. The token arrives whole (the gas is dripped to the wallet, not taken from
+  // the amount), so the review says "No fee".
+  const reviewable = !payout && !sendFailed;
+  const review: ReviewInput = {
+    to: {
+      kind: "person",
+      name: sendToHeader.name,
+      detail: sendToHeader.detail,
+      // The address itself, unless a handle names it.
+      address: sendToHeader.detail?.startsWith("@") ? null : recipient || null,
+    },
+    send: { text: `${currencyGlyph} ${exactScannedAmount ?? parsedAmount.toFixed(2)}` },
+    receive: "same",
+  };
   const closeButton = (
     <IconButton
       icon="cross"
@@ -413,21 +424,23 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
       onPress={onClose}
     />
   );
-  const availableAmountLabel = availableDisplay == null ? null : availableDisplay.toFixed(2);
-  const headerTitle = availableAmountLabel
-    ? t("screen.WalletSendStablecoinModal.headlineWithBalance", {
-        asset: assetLabel,
-        amount: availableAmountLabel,
-      })
-    : t("screen.WalletSendStablecoinModal.headline", { asset: assetLabel });
+  const backButton = onBack ? (
+    <IconButton
+      icon="chevron-left"
+      variant="soft"
+      accessibilityLabel={t("common.back")}
+      onPress={onBack}
+    />
+  ) : null;
 
   // Amount-step only. The recipient step has its own hint (recipientHint) and
   // owns the address message — carrying it here too printed it twice.
-  const tzHint = !payout
+  // What blocks the amount (balance, the payout's band) is the button's label.
+  const tzBlock = !payout
     ? null
     : tzOverBalance
       ? t("screen.WalletSendStablecoinModal.exceedsBalanceHint")
-      : tzOutOfBand && tzMethod
+      : tzOutOfBand && tzMethod && tzsAmount > 0
         ? tzsAmount < tzMethod.min
           ? t("screen.BitcoinSendScreen.remitMinimum", {
               amount: groupCount(tzMethod.min),
@@ -437,12 +450,14 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
               amount: groupCount(tzMethod.max),
               currency: "TZS",
             })
-        : tzStableAmount != null
-          ? `${tzPayment ? "" : "\u2248 "}${tzStableAmount.toFixed(2)} ${stableCode}`
-          : null;
-  const amountHint = overBalance
-    ? t("screen.WalletSendStablecoinModal.exceedsBalanceHint")
-    : recipient.length > 0 && !validAddress
+        : null;
+  // Under the chip: what the shillings cost, the one figure the screen adds.
+  const tzHint =
+    payout && !tzBlock && tzStableAmount != null
+      ? `${tzPayment ? "" : "\u2248 "}${tzStableAmount.toFixed(2)} ${stableCode}`
+      : null;
+  const amountHint =
+    !overBalance && recipient.length > 0 && !validAddress
       ? t("screen.WalletSendStablecoinModal.invalidAddressError")
       : null;
 
@@ -451,21 +466,29 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   const ctaLabel = payout
     ? isRequesting
       ? t("screen.WalletSendStablecoinModal.loadingLabel")
-      : sendFailed
-        ? t("screen.WalletSendStablecoinModal.tryAgainLabel")
-        : tzPayment
-          ? t("screen.BitcoinSendScreen.remitConfirmTo", { name: payout.summary })
-          : t("component.PayoutAbroadSheet.continue")
-    : isRequesting
-      ? t("screen.WalletSendStablecoinModal.loadingLabel")
-      : isBelowMinimum && parsedAmount > 0
-        ? t("screen.WalletSendStablecoinModal.minimumLabel", {
-            symbol: currencySymbol,
-            amount: STABLECOIN_MIN_SEND_AMOUNT,
-          })
+      : tzBlock
+        ? tzBlock
         : sendFailed
           ? t("screen.WalletSendStablecoinModal.tryAgainLabel")
-          : t("screen.WalletSendStablecoinModal.sendLabel");
+          : tzPayment
+            ? t("screen.BitcoinSendScreen.remitConfirmTo", { name: payout.summary })
+            : t("component.PayoutAbroadSheet.continue")
+    : isRequesting
+      ? t("screen.WalletSendStablecoinModal.loadingLabel")
+      : overBalance
+        ? t("screen.WalletSendStablecoinModal.exceedsBalanceHint")
+        : isBelowMinimum && parsedAmount > 0
+          ? t("screen.WalletSendStablecoinModal.minimumLabel", {
+              symbol: currencySymbol,
+              amount: STABLECOIN_MIN_SEND_AMOUNT,
+            })
+          : sendFailed
+            ? t("screen.WalletSendStablecoinModal.tryAgainLabel")
+            : // Reviewed first, so the button says Review before an amount is
+              // in too (it read Send at zero, unlike every other amount screen).
+              reviewable
+              ? t("component.SendReviewSheet.review")
+              : t("screen.WalletSendStablecoinModal.sendLabel");
 
   // The failure state is carried by the label alone, so the accessible name has
   // to carry it too — otherwise assistive tech announces "Send EUR" on a button
@@ -475,110 +498,75 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
       ? t("screen.WalletSendStablecoinModal.tryAgainLabel")
       : t("screen.WalletSendStablecoinModal.sendA11yLabel", { symbol: token?.code ?? "EUR" });
 
+  const reviewShown = visible && reviewable && reviewOpen;
+  const handleSendRef = useRef(handleSend);
+  handleSendRef.current = handleSend;
+  const prepared = usePreparedReview({
+    active: reviewShown && !isCtaDisabled,
+    subject: `${recipient.trim()}|${amount}|${token?.code ?? "EUR"}`,
+    start: (consent) => handleSendRef.current(undefined, consent),
+    onGiveUp: () => setReviewOpen(false),
+  });
+
   return (
     <>
       <DsSheetHost visible={visible} onClose={onClose} mode="full">
-        {/* The amount card's "From" row already names the balance and what it
-            holds, so the amount step has no title. A person recipient then
-            takes the top row itself, beside the close button. */}
-        {liftRecipient ? (
-          <Header safeAreaTop chrome="canvas" />
-        ) : (
-          <Header safeAreaTop chrome="canvas">
-            <Topbar surface="transparent" layout={onCardAmountStep ? "centered" : "fluid"}>
-              {onCardAmountStep ? null : <TopbarTitle>{headerTitle}</TopbarTitle>}
-              <TopbarTrailing>{closeButton}</TopbarTrailing>
-            </Topbar>
-          </Header>
-        )}
+        {/* The top bar says who is paid. */}
+        <SendToTopbar
+          header={sendToHeader}
+          leading={backButton}
+          trailing={backButton ? null : closeButton}
+        />
 
-        <Scroll onLayout={keypadFit.onViewportLayout}>
+        <Scroll ref={keypadFit.scrollRef} onLayout={keypadFit.onViewportLayout}>
           <View
             onLayout={keypadFit.onContentLayout}
             direction="column"
             align="stretch"
             justify="between"
-            gap="sm"
+            gap="lg"
             paddingX="lg"
-            {...(liftRecipient ? { paddingTop: "lg" as const } : {})}
             paddingBottom={keypadFit.compact ? "sm" : "lg"}
             fill="grow"
           >
-            <View direction="column" align="stretch" justify="start" gap="sm">
-              {/* Card top-up hides the AA address — internal detail, not a recipient the
-                user picked. A scanned wallet address stays visible for verification. */}
-              {toCard ? null : payout ? (
-                <View variant="soft" radius="md" paddingX="lg" paddingY="md" align="stretch">
-                  <Text size="sm" muted flow="truncate" lines={1}>
-                    {payout.summary}
-                  </Text>
-                </View>
-              ) : recipientPerson ? (
-                <>
-                  <SendRecipientContact {...recipientPerson} />
-                  {replacedNote ? (
-                    <Text size="sm" muted align="center">
-                      {t("screen.WalletSendStablecoinModal.addressReplaced", replacedNote)}
-                    </Text>
-                  ) : null}
-                </>
-              ) : (
-                <View variant="soft" radius="md" paddingX="lg" paddingY="md" align="stretch">
-                  <Text size="sm" mono muted flow="truncate" lines={1}>
-                    {recipient}
-                  </Text>
-                </View>
-              )}
-              {/* Raw View: the close button pinned top-right over the lifted
-                  recipient, which the DS has no slot for outside a Topbar. */}
-              {liftRecipient ? (
-                <RNView style={styles.closeOverRecipient}>{closeButton}</RNView>
-              ) : null}
-            </View>
+            {!payout && recipientPerson && replacedNote ? (
+              <Text size="sm" muted align="center">
+                {t("screen.WalletSendStablecoinModal.addressReplaced", replacedNote)}
+              </Text>
+            ) : null}
 
             {
-              // The Move sheet's card: which balance pays (a picker of every
-              // balance that can pay this recipient) and the amount, in
+              // The figure and which balance pays (operation.html 1), in
               // shillings for a payout abroad.
-              <View direction="column" align="stretch" gap="sm" fill="grow">
-                <SendAmountCard>
+              <SendAmountHero
+                onSpare={keypadFit.onSpare}
+                figure={
+                  payout
+                    ? `TZS ${tzsDigits ? groupCount(Number(tzsDigits)) : "0"}`
+                    : `${currencyGlyph} ${amount || "0.00"}`
+                }
+                figureA11y={payout ? `${tzsDigits || "0"} TZS` : `${amount || "0"} ${stableCode}`}
+                from={
                   <SendFromRow
                     options={balanceOptions}
                     current={balance ?? (token?.code === "USD" ? "dollar" : "wallet")}
-                    fallback={{
-                      label:
-                        availableDisplay == null
-                          ? assetLabel
-                          : `${assetLabel} (${availableDisplay.toFixed(2)})`,
-                      image: sourceFlag,
-                    }}
+                    fallback={{ label: assetLabel, image: sourceFlag }}
                     disabled={isRequesting}
                     onPick={onPickBalance}
                   />
-                  <View fill="grow" justify="end" align="end">
-                    <Text
-                      size="3xl"
-                      align="end"
-                      // Spoken with its unit, as AmountDisplay does.
-                      accessibilityLabel={
-                        payout ? `${tzsDigits || "0"} TZS` : `${amount || "0"} ${stableCode}`
-                      }
-                    >
-                      {payout
-                        ? `TZS ${tzsDigits ? groupCount(Number(tzsDigits)) : "0"}`
-                        : `${currencyGlyph} ${amount || "0.00"}`}
-                    </Text>
-                  </View>
-                </SendAmountCard>
-                <Text size="md" align="center" muted>
-                  {(payout ? tzHint : amountHint) ?? "\u00a0"}
-                </Text>
-              </View>
+                }
+                message={
+                  (payout ? tzHint : amountHint)
+                    ? { text: (payout ? tzHint : amountHint) as string, tone: "info" }
+                    : null
+                }
+              />
             }
 
             <View direction="column" align="stretch" justify="end" gap="lg">
               <AmountKeypad
                 compact={keypadFit.compact}
+                onLayout={keypadFit.onKeypadLayout}
                 onDigit={handleDigit}
                 onDecimal={handleDecimal}
                 onDelete={handleDelete}
@@ -594,6 +582,10 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
             accent="lilac"
             disabled={isCtaDisabled}
             onPress={() => {
+              if (reviewable) {
+                setReviewOpen(true);
+                return;
+              }
               if (payout) {
                 // A lapsed order is never paid: a fresh one is fetched and its
                 // amount shown again before anything moves.
@@ -603,18 +595,30 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
               }
               void handleSend();
             }}
-            accessibilityLabel={ctaA11yLabel}
+            accessibilityLabel={
+              reviewable && !isCtaDisabled ? t("component.SendReviewSheet.review") : ctaA11yLabel
+            }
           >
-            <ButtonText>{ctaLabel}</ButtonText>
+            <ButtonText>
+              {reviewable && !isCtaDisabled ? t("component.SendReviewSheet.review") : ctaLabel}
+            </ButtonText>
           </Button>
         </AppFooter>
       </DsSheetHost>
+      <SendReviewSheet
+        visible={reviewShown}
+        onClose={() => setReviewOpen(false)}
+        review={review}
+        busy={isCtaDisabled && !isRequesting}
+        pending={isRequesting || prepared.confirmed}
+        preparing={prepared.preparing}
+        consent={prepared.consent}
+        consentState={prepared.state}
+        // The transfer is prepared and waits for exactly this tap.
+        onConfirm={() => prepared.consent?.confirm()}
+      />
     </>
   );
 };
-
-const styles = StyleSheet.create({
-  closeOverRecipient: { position: "absolute", top: 0, right: 0 },
-});
 
 export default WalletSendStablecoinModal;

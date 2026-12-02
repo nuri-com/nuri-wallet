@@ -153,7 +153,13 @@ export function useWirexSendFlow({ bankReady }: Params) {
   // that predates the dollar side) or USDC. Both ends of the move are stated in
   // that currency — the card's pocket, and the wallet rail that receives it.
   const handleWithdraw = useCallback(
-    async (amount: string, asset: WirexWithdrawAsset = "EURC"): Promise<{ inFlightId: string }> => {
+    async (
+      amount: string,
+      asset: WirexWithdrawAsset = "EURC",
+      // Fires once the card's last approval is in: from there only the server
+      // settles, so a screen holding the user may let go.
+      hooks?: { onSubmitted?: () => void },
+    ): Promise<{ inFlightId: string }> => {
       // The handle arrives asynchronously for a non-euro pocket (the conversion
       // needs a rate), and the rollback below must not run before it exists — a
       // debit nobody holds the handle for can never be taken back. So the PROMISE
@@ -167,6 +173,7 @@ export function useWirexSendFlow({ bankReady }: Params) {
       try {
         const result = await wirexService.withdrawToWallet(amount, {
           asset,
+          ...(hooks?.onSubmitted ? { onSubmitted: hooks.onSubmitted } : {}),
           // The balances move at the FIRST approval, a few seconds in, not after
           // the second one ~15s later: both are signed silently, so waiting on
           // the second only leaves the user watching unmoved figures. Until the

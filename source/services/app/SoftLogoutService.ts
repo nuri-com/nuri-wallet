@@ -20,10 +20,10 @@ import { accountEmailKeyFor } from "../../lib/accountEmail";
 import { arkadeServerConfigService } from "../arkade/ArkadeServerConfigService";
 import { deleteCacheKeys } from "../balance/TransactionCacheService";
 import { clearAllContexts } from "../bitcoin/SigningContextStore";
-import { PendingPurchasesStore } from "./PendingPurchasesStore";
-import { MercuryoOrderStore } from "../mercuryo/MercuryoOrderStore";
-import { stopAllMercuryoTracking } from "../mercuryo/MercuryoPendingTracker";
+import { dropRetiredStores } from "./retiredStores";
 import { WIPE_EXTRA_STORAGE_KEYS } from "./wipeStorageKeys";
+import { clearRecentRecipients } from "../send/recentRecipients";
+import { heldCurrencyService } from "../../lib/currency/HeldCurrencyService";
 import { resetEsims } from "../esim/EsimService";
 import { resetPayWallet } from "../../lib/pay/payWalletSessions";
 import {
@@ -189,18 +189,21 @@ export const performSoftLogoutForRelogin = async (opts?: {
     console.warn("[SoftLogout] MoneyInFlightStore.clear failed:", e);
   }
   try {
-    await PendingPurchasesStore.clear();
+    await dropRetiredStores();
   } catch (e) {
-    console.warn("[SoftLogout] PendingPurchasesStore.clear failed:", e);
+    console.warn("[SoftLogout] dropRetiredStores failed:", e);
   }
-
-  // Same store family: an un-settled Mercuryo order left behind would resume
-  // polling under the next wallet and file its purchase against that account.
+  // The send flow's recent people: the next session starts without them.
   try {
-    stopAllMercuryoTracking();
-    await MercuryoOrderStore.clear();
+    await clearRecentRecipients();
   } catch (e) {
-    console.warn("[SoftLogout] MercuryoOrderStore.clear failed:", e);
+    console.warn("[SoftLogout] clearRecentRecipients failed:", e);
+  }
+  // The cash currency belongs to this wallet: the next one reads its own.
+  try {
+    await heldCurrencyService.reset();
+  } catch (e) {
+    console.warn("[SoftLogout] heldCurrencyService.reset failed:", e);
   }
 
   // Same reason: the push subscription, device registration and binding caches

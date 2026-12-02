@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { InteractionManager } from "react-native";
+import { runWhenIdle } from "./runWhenIdle";
 
 export type CurrencyToggleOpts<A extends string, B extends string> = {
   modeA: A;
@@ -80,7 +80,7 @@ export function useCurrencyToggle<A extends string, B extends string>(
   const toggle = useCallback(() => {
     onBeforeToggleRef.current?.();
     setInputMode((m) => (m === modeARef.current ? modeBRef.current : modeARef.current));
-    InteractionManager.runAfterInteractions(() => {
+    runWhenIdle(() => {
       try {
         inputRef?.current?.focus();
       } catch {}

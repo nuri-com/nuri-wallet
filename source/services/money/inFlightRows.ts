@@ -11,8 +11,7 @@ export type InFlightLabel =
   | "pendingReceiving"
   | "pendingToCard"
   | "pendingToWallet"
-  | "pendingFromBitcoin"
-  | "pendingBuyingBitcoin";
+  | "pendingFromBitcoin";
 
 export type InFlightRow = {
   key: string;
@@ -26,7 +25,6 @@ const isBtc = (rail: MoneyRail | undefined) => rail === "arkade" || rail === "on
 const isCard = (rail: MoneyRail | undefined) => rail === "visa" || rail === "visaUsd";
 
 export function inFlightLabel(record: MoneyInFlight, direction: "out" | "in"): InFlightLabel {
-  if (record.kind === "purchase") return "pendingBuyingBitcoin";
   if (direction === "out") {
     if (isCard(record.to?.rail)) return "pendingToCard";
     if (isCard(record.from?.rail) && record.to) return "pendingToWallet";

@@ -38,7 +38,7 @@ export default function LandscapeGate() {
 // and every other sheet or layer render; otherwise they paint over this gate.
 const styles = StyleSheet.create({
   overlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     zIndex: 100001,
   },
 });

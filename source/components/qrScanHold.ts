@@ -5,6 +5,12 @@
 
 export const MESSAGE_MS = 2500;
 
+/**
+ * A caller's answer to a code it took: its own sheet now sits over the
+ * scanner, which stays open and reads nothing until `paused` ends.
+ */
+export const SCAN_STAYS_OPEN = Symbol("scan-stays-open");
+
 export type ScanHold = {
   /** True while the camera must not deliver a code. */
   isHeld: () => boolean;

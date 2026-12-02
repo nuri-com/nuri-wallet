@@ -1,49 +1,49 @@
 {
   "schema_version": 1,
-  "source_sha": "1e79ab2799cf32060943e1de7b23fcee74c9032c",
-  "release_id": "pwa-1e79ab2799cf",
-  "app_version": "0.113.0",
+  "source_sha": "3006e004d804363b372ac56e6f24a3074d6ff970",
+  "release_id": "pwa-3006e004d804",
+  "app_version": "0.116.1",
   "origin": "https://app.nuri.com",
   "files": [
     {
-      "path": "_expo/static/js/web/fetch-0b2a8fca7b08147c29f88372d566383f.js",
-      "bytes": 681,
-      "sha256": "d83cd23804086b1563f5328df1dda4d6bca8286e9d340e2a38e856541b778e9e"
+      "path": "_expo/static/js/web/index-044cd000f331e21729f38ff541034dd9.js",
+      "bytes": 10441046,
+      "sha256": "eb45753f501cd88861f596a82b0303b8564db8226de810318a277a0e9667644d"
     },
     {
-      "path": "_expo/static/js/web/index-092c763dd9dc1fd879fded0db568118e.js",
-      "bytes": 7590,
-      "sha256": "5d501364338f02202760424b6e4714411d7687e75f999ecff81dd014cc94af7c"
+      "path": "_expo/static/js/web/index-3ab3145f7f84fe2af755675324b6adc9.js",
+      "bytes": 8065,
+      "sha256": "f03cd2788e2cd9cccbffe7ec32e4dde5025cf485aa676569f538de4da4db1d71"
     },
     {
-      "path": "_expo/static/js/web/index-4e098973963669768bac371253a6f5d3.js",
-      "bytes": 7590,
-      "sha256": "a35526f4da74c1d598b6567b98c3ee9ec3f1e594d4a7f696213df3618dc8e2d8"
+      "path": "_expo/static/js/web/index-53b4c2d8b0091564491fa330518074fb.js",
+      "bytes": 8065,
+      "sha256": "0a6b1b059d941c0c8e2208ca13fd5d4488e09b30de8b99cd33f5dd71aa73973b"
     },
     {
-      "path": "_expo/static/js/web/index-589dfc3da83af496bdea0eacaae16255.js",
-      "bytes": 9859057,
-      "sha256": "91cf471053848836f99d7dbf4f270db5fe1c89356f5126cbd23c8c2e9d55f40c"
+      "path": "_expo/static/js/web/index-8a5db13597b221da28eb5ec470eef7f7.js",
+      "bytes": 8065,
+      "sha256": "934078727e3e86a6335fdcaf2ed1e9e7ee902345623f3f40ac9050d5f8c54c2b"
     },
     {
-      "path": "_expo/static/js/web/index-5bbe093df0492be686619b07a656ab35.js",
-      "bytes": 7590,
-      "sha256": "2e5c1c3c2f35f6b160a73a3ab63c1b2e68f66272a8bb4882de58c45303b6e37b"
+      "path": "_expo/static/js/web/index-ebf989d38058fe4f6721a1c904d8eb48.js",
+      "bytes": 709,
+      "sha256": "f90dfd149938003f426e5a30d1dde221a9df6cb92f507dc6a9b838ad88b83e46"
     },
     {
-      "path": "_expo/static/js/web/mine-656ba247f80a842c73c376b11470d598.js",
-      "bytes": 3446,
-      "sha256": "3147b635c3bf195ab61b8684c45db0eaf0386e6c78ec8eecfc506080f4443067"
+      "path": "_expo/static/js/web/mine-2e3fee8e57eb3fad4462a6b21389ee55.js",
+      "bytes": 3568,
+      "sha256": "237985d2d790172639538fa988922674d1389f796bbffbc449cf3c3cca1e1e36"
     },
     {
-      "path": "_expo/static/js/web/native-6a0b84d57bfa884bdd0568a01863ef5c.js",
-      "bytes": 547,
-      "sha256": "a9d01184883ea4786ba417770ec1e974d95f2eadca08879118f0c45cf98d7aa5"
+      "path": "_expo/static/js/web/native-a2e5047f55c400c55ce9e701cd64ba92.js",
+      "bytes": 620,
+      "sha256": "3bdc685e675249effa36be4d20cdba44c123a65331d88235cfbd53aee75078a2"
     },
     {
-      "path": "_expo/static/js/web/nostr-aba710431eac4bb1a26a0d45e448dbe5.js",
-      "bytes": 176553,
-      "sha256": "1ed8457de1bf4b6871db7007c29c2f66ceab9f0853bd53661cf7e74f2c5fcc87"
+      "path": "_expo/static/js/web/nostr-dbd50125ab45be1c584125467f0aee6f.js",
+      "bytes": 186288,
+      "sha256": "6cf300be83aa28b22bf5a242fa4e9bea9d45cbc6788ec5459f8e4f6d61e5ffa4"
     },
     {
       "path": "assets/assets/Harriet-v2-Display-Thin.cb5859be63e7e2505ec0f6aeacffe6c6.ttf",
@@ -56,9 +56,14 @@
       "sha256": "3e8b98a472ca0342a6cda4ff52b84ad812039457219e451d47844bd1a2f0ced7"
     },
     {
-      "path": "assets/assets/cards/nuri-card-visa-platinum-inactive.4186834c7803f04b73246e75fabbe0da.jpg",
-      "bytes": 129971,
-      "sha256": "49d3373c32a1ed301099f96b81f1de9085f97395c735cd19d1a43b03aaac1053"
+      "path": "assets/assets/cards/nuri-visa-debit-vertical.15ca955e1b268cb40b3dbaec1356536b.png",
+      "bytes": 25647,
+      "sha256": "c29f907eac5693a2ef84eadb88df3cec80f0b4334edfc3f86f952c8a390dfa2a"
+    },
+    {
+      "path": "assets/assets/cards/nuri-visa-debit.36983076e22a73545ed91e258f0ff626.png",
+      "bytes": 51973,
+      "sha256": "0733286c13386ddf58cc49eee96c8a327de5cbf7b1e5c2d39a895aa8d7874fd3"
     },
     {
       "path": "assets/assets/flags/are.8bd47a3c89ca000c89bb68b434c0ce23.png",
@@ -331,19 +336,14 @@
       "sha256": "2831466962566a3a1cca13e5c9dc6a4e04c445914a566fb98a81ef5067c1796d"
     },
     {
-      "path": "assets/assets/illustrations/card-present.e3fbb89b97890d7f6921ef9cb93c3502.png",
-      "bytes": 33046,
-      "sha256": "3aec43fa9f8b05183f159007ea77ad21eeff5fce2add4d0c9ae1c1dd61fbbd36"
+      "path": "assets/assets/icon.8d6f0eb12ecd0eaeb8437738fabfe00f.png",
+      "bytes": 14042,
+      "sha256": "0139707f9f043c6586a64bc420bf4271e2e3b4e85c4d598e28fe1714fe4e287d"
     },
     {
       "path": "assets/assets/nuri-background-v9.e46c0cec60eb5047be4e866740d23582.webp",
       "bytes": 44016,
       "sha256": "23f73eafc6ffe313005017826560e83ce8a96c53c564553482843c89199255bc"
-    },
-    {
-      "path": "assets/assets/photos/bank-and-cards.3237fe9794f0dd1800c6dda1e2f3aec4.png",
-      "bytes": 101716,
-      "sha256": "0688be058a1725f20c07296c813cd7ea1c4d30ff6ae7a2a52a4ea669bbf2bb08"
     },
     {
       "path": "assets/assets/rails/btc.2d808b10ebf7ae5d169bff06230eeea1.png",
@@ -458,7 +458,7 @@
     {
       "path": "deployment.json",
       "bytes": 665,
-      "sha256": "70a7c5c05047a0238673d13251924ddab3e131a4cb68c78b396d355418611f87"
+      "sha256": "3e3ab0f96c0efc76c8921453a00c43a48823542a0ea119c9a20f497b3d730aa5"
     },
     {
       "path": "favicon-32.png",
@@ -492,8 +492,8 @@
     },
     {
       "path": "index.html",
-      "bytes": 11432,
-      "sha256": "c135f236b2d2b6eeeea0d90e0fa0377e20a9ba94fd7f66b9ab03f1effee0b641"
+      "bytes": 11378,
+      "sha256": "0cd481acce83c3b737af08c9a1d3bb00c2983bf38a822b837ee886f4ace70095"
     },
     {
       "path": "manifest.json",
@@ -511,14 +511,9 @@
       "sha256": "d5b82ecaf179e9b1378d3e7378441c67bd798994952ca08ed65cfd37acd28a6f"
     },
     {
-      "path": "vendor/jsQR.js",
-      "bytes": 253653,
-      "sha256": "d3f499490d1f70abbff5a07f3baa941470645365508ff00c837438bc190ca9b9"
-    },
-    {
-      "path": "waict/7YE-pL2a0Fi0tmr7OKi31g",
-      "bytes": 13901,
-      "sha256": "ed813ea4bd9ad058b4b66afb38a8b7d601d28f3825e3cb18980b3b0e299a5b06"
+      "path": "waict/nB7lP2RJQU6N5uxQ_ov2j0",
+      "bytes": 13787,
+      "sha256": "9c1ee53f6449414e8de6ec50fe8bf68f42ec945250f9c5620a2f93fa404c150e"
     }
   ]
 }

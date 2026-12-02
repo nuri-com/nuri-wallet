@@ -10,6 +10,7 @@ import { getEthereumAddress } from "../../lib/secureKeyStorage";
 import { isValidEvmAddress } from "../../lib/validation";
 import { type SwapKitV2QuoteOption, quoteSwapKitV2 } from "./SwapKitV2Service";
 import { commitAndTrackV2Order } from "./SwapKitV2CommitFlow";
+import type { V2CommitConsent } from "./SwapKitV2CommitFlow";
 import { readDirectSwapBalance } from "./SwapKitDirectEvmSwapService";
 import {
   baseStableToken,
@@ -150,6 +151,8 @@ export async function executeV2DirectEvmSwap(params: {
   destination?: "card" | "external";
   op?: { scope: string; action: string };
   onOrderId?: (orderId: string) => void;
+  /** Prepared ahead of the user's confirmation (see V2CommitConsent). */
+  consent?: V2CommitConsent;
 }): Promise<V2DirectEvmResult> {
   const { quote } = params;
   const op = newOp(
@@ -203,6 +206,7 @@ export async function executeV2DirectEvmSwap(params: {
       },
       loopOptions,
       onOrderId: params.onOrderId,
+      ...(params.consent ? { consent: params.consent } : {}),
       // A stable→stable swap moves money on BOTH rails at once, so both must
       // show it in flight: an `out` debit on the source rail and an `in` credit
       // on the destination rail. Same orderId, distinct direction — the store

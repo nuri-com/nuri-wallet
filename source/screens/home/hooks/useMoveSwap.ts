@@ -57,6 +57,8 @@ export type MoveSwapBusy = "quoting";
 export type MoveSwapExecuted = {
   quote: SwapQuote;
   execution: SwapExecution | null;
+  /** The "Save as contact" attempt the swap was accepted with (SaveContactOffer). */
+  saveToken?: number;
 };
 
 /**
@@ -82,8 +84,11 @@ export function useMoveSwap(options: {
    * created, and fresh prices for the same move are being requested. The
    * sheet restores the move so the user can accept the new price. */
   onRequote?: (request: MoveSwapRequest) => void;
+  /** Fires on a failure before any order reached this device (nothing moved),
+   * after the support report is on its way: a review still up closes. */
+  onFailure?: () => void;
 }) {
-  const { onExecuted, onRequote } = options;
+  const { onExecuted, onRequote, onFailure } = options;
   const [quotes, setQuotes] = useState<SwapQuote[] | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState<MoveSwapBusy | null>(null);
@@ -143,147 +148,199 @@ export function useMoveSwap(options: {
 
   const selectQuote = useCallback((id: string) => setSelectedId(id), []);
 
-  const confirm = useCallback(async () => {
-    const accepted = quotes?.find((quote) => quote.id === selectedId) ?? null;
-    if (!accepted?.executable) return;
-    // Bitcoin leaves this wallet before anything arrives, so the balance is
-    // anchored at "what is showing minus what is going" BEFORE the payment: the
-    // send emits its own refreshes while the swap runs, and arming afterwards
-    // could subtract the same sats from an already-debited read.
-    //
-    // Only the rail that PAYS may be anchored: the anchor restates the arkade
-    // balance, and the two bitcoin rails are one asset here. A move off the
-    // legacy on-chain wallet leaves the arkade sats where they are — its own
-    // rail is read from the chain, which shows the spend as soon as it is
-    // broadcast, and the durable order carries the pending row meanwhile.
-    const spendsArkade = spendsArkadeBalance(accepted);
-    if (spendsArkade) {
-      bitcoinBalanceStore.holdArkadeOutgoingBalance("move_swap", accepted.sendAmount);
-    }
+  const confirm = useCallback(
+    async (
+      saveToken?: number,
+      // The review prepares the order while it is being read: nothing is sent
+      // and nothing shows until `given` resolves (the tap on its button).
+      // Everything below that used to happen on accepting then happens at the
+      // confirmation instead.
+      prepared?: { given: () => Promise<void>; onOrderId?: (orderId: string) => void },
+    ) => {
+      const accepted = quotes?.find((quote) => quote.id === selectedId) ?? null;
+      if (!accepted?.executable) return;
+      // Bitcoin leaves this wallet before anything arrives, so the balance is
+      // anchored at "what is showing minus what is going" BEFORE the payment: the
+      // send emits its own refreshes while the swap runs, and arming afterwards
+      // could subtract the same sats from an already-debited read.
+      //
+      // Only the rail that PAYS may be anchored: the anchor restates the arkade
+      // balance, and the two bitcoin rails are one asset here. A move off the
+      // legacy on-chain wallet leaves the arkade sats where they are — its own
+      // rail is read from the chain, which shows the spend as soon as it is
+      // broadcast, and the durable order carries the pending row meanwhile.
+      const spendsArkade = spendsArkadeBalance(accepted);
+      // A prepared order leaves the balance alone until it is confirmed.
+      let balanceHeld = false;
+      const holdBalance = () => {
+        if (!spendsArkade || balanceHeld) return;
+        balanceHeld = true;
+        bitcoinBalanceStore.holdArkadeOutgoingBalance("move_swap", accepted.sendAmount);
+      };
+      if (!prepared) holdBalance();
 
-    // Accepting the price is the LAST thing the user does. The sheet closes on
-    // the handoff — the moment an order exists — and the global move-status pill
-    // carries it from there. Nothing after this point is worth holding a screen
-    // for: every remaining step runs unattended, and the outcome reaches the
-    // user through the pill, the pending rows and the balances either way.
-    let handedOff = false;
-    const handOff = (orderId: string) => {
-      if (handedOff) return;
-      handedOff = true;
-      // What this move is about to do to which balances, captured against the
-      // figures currently on screen. The terminal event applies both legs from
-      // it, so the numbers move the instant the order completes rather than
-      // when some later refetch catches up.
-      // A send to someone else credits nothing here: only the source moves.
-      const external = accepted.destination === "external";
-      const settleTarget = external ? lastRequestRef.current?.settleTarget : undefined;
-      noteV2MoveBaseline({
-        orderId,
-        from: accepted.from,
-        to: external ? "" : accepted.to,
-        sendAmount: accepted.sendAmount,
-        receiveAmount: accepted.receiveAmount,
-      });
-      noteV2MoveCommitted({
-        orderId,
-        from: accepted.from,
-        to: accepted.to,
-        ...(settleTarget ? { settleTarget } : {}),
-      });
-      failedQuoteIdRef.current = null;
-      reset();
-      // The order id is what the home books a card credit against (and what
-      // the card's settlement confirms or reverts). The rest of the execution
-      // is not known yet: the funds may still be leaving.
-      onExecuted({
-        quote: accepted,
-        execution: {
-          orderId,
-          txHash: null,
-          sentAmount: accepted.sendAmount,
-          quotedReceive: accepted.receiveAmount,
-        },
-      });
-    };
-
-    try {
-      const execution = await executeSwap(accepted, { onOrderId: handOff });
-      // A fee-bearing rail debits more than it quotes, and the hold was armed
-      // before the fee was known. Re-arm it at what actually left, or the
-      // balance reads as spendable sats that are already gone. This still runs
-      // after the sheet closed — the store is app-wide, not the sheet's.
-      if (spendsArkade && execution.sentAmount > accepted.sendAmount) {
-        bitcoinBalanceStore.holdArkadeOutgoingBalance("move_swap", execution.sentAmount);
-      }
-      // An engine that settled without ever announcing an order id (no v2 order
-      // to track) still has to release the sheet.
-      if (execution.orderId) handOff(execution.orderId);
-      else if (!handedOff) {
+      // Accepting the price is the LAST thing the user does. The sheet closes on
+      // the handoff — the moment an order exists — and the global move-status pill
+      // carries it from there. Nothing after this point is worth holding a screen
+      // for: every remaining step runs unattended, and the outcome reaches the
+      // user through the pill, the pending rows and the balances either way.
+      let handedOff = false;
+      const handOff = (orderId: string) => {
+        if (handedOff) return;
         handedOff = true;
+        // What this move is about to do to which balances, captured against the
+        // figures currently on screen. The terminal event applies both legs from
+        // it, so the numbers move the instant the order completes rather than
+        // when some later refetch catches up.
+        // A send to someone else credits nothing here: only the source moves.
+        const external = accepted.destination === "external";
+        const settleTarget = external ? lastRequestRef.current?.settleTarget : undefined;
+        noteV2MoveBaseline({
+          orderId,
+          from: accepted.from,
+          to: external ? "" : accepted.to,
+          sendAmount: accepted.sendAmount,
+          receiveAmount: accepted.receiveAmount,
+        });
+        noteV2MoveCommitted({
+          orderId,
+          from: accepted.from,
+          to: accepted.to,
+          ...(settleTarget ? { settleTarget } : {}),
+        });
         failedQuoteIdRef.current = null;
         reset();
-        onExecuted({ quote: accepted, execution });
-      }
-    } catch (error) {
-      const postPayment = Boolean((error as { postPayment?: boolean })?.postPayment);
-      // Same flag as isUnresolvedCommitOutcome (SwapKitV2CommitFlow).
-      const unresolved = Boolean((error as { unresolved?: boolean })?.unresolved);
-      console.warn(
-        `[MoveSwap] swap failed engine=${accepted.engine} postPayment=${postPayment} unresolved=${unresolved}`,
-      );
-      // Already handed off: the order exists and the tracker owns it. Reporting
-      // this on a sheet the user has left would be a second screen for a move
-      // that is still in flight — the pill says what happened to it.
-      if (handedOff) return;
-      if (postPayment || unresolved) {
-        // The funds already left (postPayment), or the server named an order
-        // this device could not record yet (unresolved), which relaunch recovery
-        // adopts and funds. Either way the durable row and its recovery own
-        // this now: another price here could pay a second route. The Bitcoin
-        // hold stays for the same reason.
-        failedQuoteIdRef.current = null;
+        // The order id is what the home books a card credit against (and what
+        // the card's settlement confirms or reverts). The rest of the execution
+        // is not known yet: the funds may still be leaving.
+        onExecuted({
+          ...(saveToken != null ? { saveToken } : {}),
+          quote: accepted,
+          execution: {
+            orderId,
+            txHash: null,
+            sentAmount: accepted.sendAmount,
+            quotedReceive: accepted.receiveAmount,
+          },
+        });
+      };
+
+      try {
+        const execution = await executeSwap(
+          accepted,
+          prepared
+            ? {
+                ...(prepared.onOrderId ? { onOrderId: prepared.onOrderId } : {}),
+                consent: {
+                  given: prepared.given,
+                  onConfirmed: (orderId) => {
+                    holdBalance();
+                    handOff(orderId);
+                  },
+                },
+              }
+            : { onOrderId: handOff },
+        );
+        // Prepared: the order exists and waits for the review's button; the
+        // hand-off is its confirmation, above.
+        if (prepared && execution.orderId) return;
+        // A fee-bearing rail debits more than it quotes, and the hold was armed
+        // before the fee was known. Re-arm it at what actually left, or the
+        // balance reads as spendable sats that are already gone. This still runs
+        // after the sheet closed — the store is app-wide, not the sheet's.
+        if (spendsArkade && execution.sentAmount > accepted.sendAmount) {
+          bitcoinBalanceStore.holdArkadeOutgoingBalance("move_swap", execution.sentAmount);
+        }
+        // An engine that settled without ever announcing an order id (no v2 order
+        // to track) still has to release the sheet.
+        if (execution.orderId) handOff(execution.orderId);
+        else if (!handedOff) {
+          handedOff = true;
+          failedQuoteIdRef.current = null;
+          reset();
+          onExecuted({
+            ...(saveToken != null ? { saveToken } : {}),
+            quote: accepted,
+            execution,
+          });
+        }
+      } catch (error) {
+        const postPayment = Boolean((error as { postPayment?: boolean })?.postPayment);
+        // Same flag as isUnresolvedCommitOutcome (SwapKitV2CommitFlow).
+        const unresolved = Boolean((error as { unresolved?: boolean })?.unresolved);
+        console.warn(
+          `[MoveSwap] swap failed engine=${accepted.engine} postPayment=${postPayment} unresolved=${unresolved}`,
+        );
+        // Already handed off: the order exists and the tracker owns it. Reporting
+        // this on a sheet the user has left would be a second screen for a move
+        // that is still in flight — the pill says what happened to it.
+        if (handedOff) return;
+        if (postPayment || unresolved) {
+          // The funds already left (postPayment), or the server named an order
+          // this device could not record yet (unresolved), which relaunch recovery
+          // adopts and funds. Either way the durable row and its recovery own
+          // this now: another price here could pay a second route. The Bitcoin
+          // hold stays for the same reason.
+          failedQuoteIdRef.current = null;
+          reset();
+          onExecuted({
+            ...(saveToken != null ? { saveToken } : {}),
+            quote: accepted,
+            execution: null,
+          });
+          return;
+        }
+        // Pre-handoff: no order reached this device, so nothing was signed and
+        // nothing moved — including a commit whose reply was lost. The failure
+        // belongs here, with a fresh price to accept instead.
+        if (spendsArkade && (balanceHeld || !prepared)) {
+          bitcoinBalanceStore.revertArkadeOutgoingBalance("move_swap_failed");
+        }
+        // Cancelling the passkey prompt is a decision, not a fault: nothing moved,
+        // the hold is already reverted above, and the sheet should return to the
+        // amount the user was editing rather than raise a failure and open a
+        // support chat about their own Cancel.
+        if (isUserCancelledAuth(error)) {
+          failedQuoteIdRef.current = null;
+          return;
+        }
+        // The price moved between accepting and committing: ask again and show
+        // the new price. No error screen, no support report — nothing happened.
+        const request = lastRequestRef.current;
+        if (request && isPriceMovedRefusal(error)) {
+          failedQuoteIdRef.current = null;
+          onRequote?.(request);
+          void requestQuotes(request);
+          return;
+        }
+        // Kept so the next pricing of this move prefers another route.
+        failedQuoteIdRef.current = accepted.id;
         reset();
-        onExecuted({ quote: accepted, execution: null });
-        return;
+        // No failure screen (#2008): nothing moved, and the support chat opens
+        // with a plain report of this attempt, its context in the silent dump.
+        const detail = moveFailureContext(accepted, error);
+        console.warn(`[MoveSwap] pre-handoff failure ${detail}`);
+        void reportErrorToSupport({
+          error,
+          userMessage:
+            "I tried to exchange money between my accounts and it did not start. Nothing was sent.",
+          detail,
+        }).catch(() => {});
+        onFailure?.();
       }
-      // Pre-handoff: no order reached this device, so nothing was signed and
-      // nothing moved — including a commit whose reply was lost. The failure
-      // belongs here, with a fresh price to accept instead.
-      if (spendsArkade) {
-        bitcoinBalanceStore.revertArkadeOutgoingBalance("move_swap_failed");
-      }
-      // Cancelling the passkey prompt is a decision, not a fault: nothing moved,
-      // the hold is already reverted above, and the sheet should return to the
-      // amount the user was editing rather than raise a failure and open a
-      // support chat about their own Cancel.
-      if (isUserCancelledAuth(error)) {
-        failedQuoteIdRef.current = null;
-        return;
-      }
-      // The price moved between accepting and committing: ask again and show
-      // the new price. No error screen, no support report — nothing happened.
-      const request = lastRequestRef.current;
-      if (request && isPriceMovedRefusal(error)) {
-        failedQuoteIdRef.current = null;
-        onRequote?.(request);
-        void requestQuotes(request);
-        return;
-      }
-      // Kept so the next pricing of this move prefers another route.
-      failedQuoteIdRef.current = accepted.id;
+    },
+    [quotes, selectedId, reset, onExecuted, onRequote, onFailure, requestQuotes],
+  );
+
+  // The same move priced again (an expired review): no failure, a fresh price.
+  const requote = useCallback(() => {
+    const request = lastRequestRef.current;
+    if (!request) {
       reset();
-      // No failure screen (#2008): nothing moved, and the support chat opens
-      // with a plain report of this attempt, its context in the silent dump.
-      const detail = moveFailureContext(accepted, error);
-      console.warn(`[MoveSwap] pre-handoff failure ${detail}`);
-      void reportErrorToSupport({
-        error,
-        userMessage:
-          "I tried to exchange money between my accounts and it did not start. Nothing was sent.",
-        detail,
-      }).catch(() => {});
+      return;
     }
-  }, [quotes, selectedId, reset, onExecuted, onRequote, requestQuotes]);
+    void requestQuotes(request);
+  }, [requestQuotes, reset]);
 
   return {
     quotes,
@@ -295,6 +352,7 @@ export function useMoveSwap(options: {
     requestQuotes,
     selectQuote,
     confirm,
+    requote,
     reset,
   };
 }

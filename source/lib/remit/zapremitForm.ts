@@ -8,6 +8,8 @@
  * named back on the send screen.
  */
 
+import { formatTanzanianMobileNumber } from "./tanzaniaPhone";
+
 export type ZapRemitField = {
   /** ZapRemit's own field name, dotted for nested objects (`address.city`). */
   name: string;
@@ -43,8 +45,9 @@ export type ZapRemitDestination = {
 
 /**
  * Tanzania's destinations on the same host (`send_tzs`), shaped like
- * ZapRemit's catalog so one form serves both. Phones stay on the existing
- * remit.nuri.com rail. The bands are the service's own per-destination caps.
+ * ZapRemit's catalog so one form serves both. Phones take the
+ * same order but are typed in the recipient field, not picked (`TZ_MOBILE`).
+ * The bands are the service's own per-destination caps.
  */
 export const TZ_METHODS: ZapRemitMethod[] = [
   {
@@ -80,6 +83,16 @@ export const TZ_METHODS: ZapRemitMethod[] = [
   },
 ];
 
+/** Mobile money on the same `send_tzs` order: typed, so not in the sheet's list. */
+export const TZ_MOBILE: ZapRemitMethod = {
+  code: "TZ_MOBILE",
+  name: "Mobile money",
+  currency: "TZS",
+  min: 500,
+  max: 3_000_000,
+  fields: [{ name: "phone", label: "Phone", options: false }],
+};
+
 export const TANZANIA = { code: "TZ", name: "Tanzania", currency: "TZS" };
 
 /**
@@ -88,6 +101,18 @@ export const TANZANIA = { code: "TZ", name: "Tanzania", currency: "TZS" };
  */
 export function paysBySwap(destination: ZapRemitDestination | null | undefined): boolean {
   return destination?.provider === "tz" && destination.methodCode === "TZ_BANK";
+}
+
+/** A typed Tanzanian number (normalized `+255…`) as a `send_tzs` destination. */
+export function tzMobileDestination(phone: string): ZapRemitDestination {
+  return {
+    provider: "tz",
+    country: "TZ",
+    methodCode: TZ_MOBILE.code,
+    currency: TZ_MOBILE.currency,
+    recipient: { phone },
+    summary: formatTanzanianMobileNumber(phone),
+  };
 }
 
 /** A scanned TanQR code: the national merchant QR, recognised by its domain tag. */

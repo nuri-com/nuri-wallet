@@ -1,4 +1,5 @@
 // services/bitcoin/WalletService.ts
+import type { TapLeafScript } from "@arkade-os/sdk";
 import * as btc from "@scure/btc-signer";
 import { hexToBytes } from "../../lib/bytes";
 import type { BitcoinSendPsbtSource } from "../../lib/bitcoin/buildBitcoinSendPsbt";
@@ -6,6 +7,7 @@ import {
   deriveMusig2CsvAddress,
   type Musig2CsvAddress,
 } from "../../lib/bitcoin/deriveMusig2CsvAddress";
+import { makeP2TRWithCSV, toXOnly } from "../../lib/bitcoin/BitcoinTaprootCheckSequenceVerifyCSV";
 import { newOp, LOG_EMOJI } from "../../lib/OperationLogUtils";
 import { errMsg } from "../../lib/errorMessage";
 import {
@@ -508,6 +510,46 @@ class WalletService {
    */
   getMusig2DescriptorCredId(): string | null {
     return this.walletCredId;
+  }
+
+  /**
+   * The v4 wallet's recovery leaf, for spending with the user's key alone once
+   * a coin's CSV has passed (the emergency withdrawal): the address, its
+   * output script, the leaf with its control block, and the sequence the
+   * spend has to carry. Null when the wallet is not loaded or has no leaf.
+   */
+  getMusig2RecoverySource(): {
+    address: string;
+    pkScript: Uint8Array;
+    leaf: TapLeafScript;
+    csvSequence: number;
+    userXOnly: Uint8Array;
+    network: "main" | "testnet" | "regtest";
+  } | null {
+    const wallet = this.wallet;
+    if (!wallet) return null;
+    if (!isSendSourceBoundToCredential(this.walletCredId, currentWalletCredId())) return null;
+    const aggregatedXonly32 = wallet.aggregatedKeys.external;
+    const userCompressed = wallet.userKeys.external;
+    if (!aggregatedXonly32 || !userCompressed || wallet.csvSequence <= 0) return null;
+    const network = toDerivationNetwork(wallet.network);
+    const userXOnly = toXOnly(hexToBytes(userCompressed));
+    const p2tr = makeP2TRWithCSV(
+      hexToBytes(aggregatedXonly32),
+      userXOnly,
+      wallet.csvSequence,
+      network,
+    );
+    const leaf = p2tr.tapLeafScript?.[0];
+    if (!p2tr.address || !leaf) return null;
+    return {
+      address: p2tr.address,
+      pkScript: p2tr.script,
+      leaf,
+      csvSequence: wallet.csvSequence,
+      userXOnly,
+      network,
+    };
   }
 
   getMusig2SendSource(): BitcoinSendPsbtSource | null {

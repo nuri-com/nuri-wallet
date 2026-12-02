@@ -19,6 +19,16 @@ export function isWirexBankReady(snapshot: WirexCardSnapshot | null): boolean {
   return Boolean(snapshot?.iban?.iban);
 }
 
+// Receiving by bank transfer needs SOME account details: the euro IBAN or the
+// SWIFT account (#264). Sending stays on isWirexBankReady (SEPA needs the IBAN).
+// A blocked account withholds the SWIFT details (visibleSwiftBankDetails), so a
+// SWIFT-only blocked account has nothing to receive with; the IBAN gate keeps
+// its existing behaviour (the sheet explains the block).
+export function isWirexReceiveDetailsReady(snapshot: WirexCardSnapshot | null): boolean {
+  if (snapshot?.iban?.iban) return true;
+  return Boolean(!snapshot?.isAccountBlocked && snapshot?.swiftBank?.accountNumber);
+}
+
 /**
  * Approved, funds readable, and every card closed. The account works — it just
  * has no card, and unlike every other not-ready state nothing is on its way:

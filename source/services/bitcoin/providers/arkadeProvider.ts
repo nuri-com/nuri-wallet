@@ -130,6 +130,7 @@ export const arkadeProvider: BtcL2Provider = {
       const result = await payArkadeLightningInvoice({
         invoice: target.lnurl,
         amountSats: target.amountSats > 0 ? target.amountSats : undefined,
+        ...(target.invoice ? { lnurlInvoice: target.invoice } : {}),
       });
       emitPostSendRefresh();
       return { kind: "lnurl", paymentHash: result.paymentHash, raw: result };
@@ -146,6 +147,7 @@ export const arkadeProvider: BtcL2Provider = {
     const { txid } = await sendArkadeBitcoinOnchain({
       address: target.address,
       amountSats: target.amountSats,
+      ...(target.maxDebitSats != null ? { maxDebitSats: target.maxDebitSats } : {}),
     });
     emitPostSendRefresh();
     return { kind: "bitcoin_onchain", txid, raw: txid };

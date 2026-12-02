@@ -4,6 +4,25 @@
 // in: when the scanner closed or reopened meanwhile, the scan is over and
 // nothing is routed. Pure: the session, the check and the routing are injected.
 
+import { decodeBolt11Facts, isBolt11Invoice } from "../bitcoin/lightning";
+
+/**
+ * A scan that says everything a payment needs: one Lightning invoice that
+ * states its amount and has not lapsed. Its review rises straight over the
+ * scanner, with no amount step (operation.html 9).
+ */
+export function isCompleteInvoice(raws: readonly string[], nowMs: number): boolean {
+  if (raws.length !== 1) return false;
+  const raw = raws[0].trim().replace(/^lightning:/i, "");
+  if (!isBolt11Invoice(raw)) return false;
+  try {
+    const { amountSats, expiresAt } = decodeBolt11Facts(raw);
+    return amountSats > 0 && expiresAt > nowMs / 1000;
+  } catch {
+    return false;
+  }
+}
+
 export type ScannedSendResult =
   | { kind: "stale" }
   | { kind: "refused"; message: string }

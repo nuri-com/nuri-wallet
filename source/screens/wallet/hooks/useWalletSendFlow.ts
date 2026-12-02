@@ -22,7 +22,6 @@ export function useWalletSendFlow() {
   const [isSendToWalletVisible, setIsSendToWalletVisible] = useState(false);
   const [sendToWalletAddress, setSendToWalletAddress] = useState<string | null>(null);
   const [sendToWalletAmount, setSendToWalletAmount] = useState<string | null>(null);
-  const [sendToWalletIsCard, setSendToWalletIsCard] = useState(false);
   // Which balance pays. Part of the same opening as the address and amount:
   // set only when the sheet opens, cleared with it.
   const [sendToWalletRail, setSendToWalletRail] = useState<"wallet" | "dollar" | null>(null);
@@ -38,7 +37,6 @@ export function useWalletSendFlow() {
     setSendToWalletAmount(opening.payout ? null : (opening.amount ?? null));
     setSendToWalletRail(opening.rail);
     setSendToWalletPayout(opening.payout ?? null);
-    setSendToWalletIsCard(false);
     setIsSendToWalletVisible(true);
     return true;
   }, []);
@@ -54,7 +52,6 @@ export function useWalletSendFlow() {
     setSendToWalletAmount(null);
     setSendToWalletRail(null);
     setSendToWalletPayout(null);
-    setSendToWalletIsCard(false);
   }, []);
 
   return {
@@ -66,7 +63,6 @@ export function useWalletSendFlow() {
     setSendToWalletAddress,
     sendToWalletAmount,
     setSendToWalletAmount,
-    sendToWalletIsCard,
     sendToWalletRail,
     setSendToWalletRail,
     sendToWalletPayout,

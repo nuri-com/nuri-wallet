@@ -70,8 +70,6 @@ export type MoneyInFlightKind =
   | "swap"
   /** A bitcoin or stablecoin send, and bitcoin rail-to-rail transfers. id = txid / tx hash. */
   | "send"
-  /** Bitcoin bought from outside the app (Mercuryo). id = its merchant id. */
-  | "purchase"
   /** A wallet -> card pocket transfer. id = the Base tx hash. */
   | "card_topup"
   /** A card pocket -> wallet withdrawal. id = the withdrawal's move id. */
@@ -89,7 +87,6 @@ export type InFlightDoneRule =
   | { type: "order"; orderId: string }
   | { type: "baseTx"; hash: string }
   | { type: "bitcoinSend"; txid: string }
-  | { type: "purchase"; id: string }
   | { type: "cardWithdraw" }
   | { type: "sepa"; transferId: string }
   | { type: "payWallet"; key: string };
@@ -105,8 +102,6 @@ export function inFlightDoneRule(record: MoneyInFlight): InFlightDoneRule {
         : { type: "bitcoinSend", txid: record.id };
     case "card_topup":
       return { type: "baseTx", hash: record.id };
-    case "purchase":
-      return { type: "purchase", id: record.id };
     case "card_withdraw":
       return { type: "cardWithdraw" };
     case "sepa":
@@ -171,10 +166,11 @@ const isLeg = (value: unknown): value is MoneyLeg => {
   );
 };
 
+// A stored record of a kind not listed here ("purchase", from the removed
+// Mercuryo buy) has nothing left that could finish it: it is dropped on load.
 const KINDS: ReadonlySet<string> = new Set([
   "swap",
   "send",
-  "purchase",
   "card_topup",
   "card_withdraw",
   "sepa",

@@ -14,7 +14,6 @@ export const WALLET_POLL_INTERVAL_MS = 8_000;
 export const WALLET_PENDING_CHECK_INTERVAL_MS = 12_000;
 export const IBAN_PROVISION_ATTEMPT_COOLDOWN_MS = 8_000;
 export const BITCOIN_BALANCE_POLL_INTERVAL_MS = 15_000;
-export const BITCOIN_PENDING_TX_CHECK_COOLDOWN_MS = 30_000;
 export const PENDING_POLL_MS = 30_000;
 
 // ── Timeouts & delays ───────────────────────────────────────────────
@@ -70,10 +69,6 @@ export const CSV_BLOCKS = 52500;
 // wrong value derives a wrong address.
 export const ARKADE_ONCHAIN_CSV_TIMELOCK = { type: "seconds", value: 6674432 } as const;
 export const BITCOIN_NETWORK = "mainnet";
-export const MERCURYO_BUILD_MARKER = "mtid-client-enabled-2026-02-27-r1";
-// Mercuryo's own floor for a purchase.
-export const MERCURYO_MIN_EUR = 20;
-export const CHROME_PACKAGE = "com.android.chrome";
 
 // ── URLs ────────────────────────────────────────────────────────────
 export const IOS_APP_STORE_URL = "https://apps.apple.com/de/app/nuri-com/id6754772131";

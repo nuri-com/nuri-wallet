@@ -52,6 +52,10 @@ export type SendRecipient = {
   /** An amount the scanned or pasted code asked for, in sats or in the stable. */
   amountSats?: string;
   amountStable?: string;
+  /** The name the user gave a new recipient: saved as a contact once the send went out. */
+  saveName?: string;
+  /** The send attempt that saves them (lib/send/sendSaveSlot), set by the host. */
+  saveToken?: number;
   /** A plain 0x... scanned, pasted or saved for this Nuri user that is not
    * among their addresses now: the send pays their current address instead,
    * and the send sheet names both (#1897). */
@@ -180,8 +184,9 @@ export function routeFor(balance: SendBalance, destinations: Destination[]): Sen
 
 /**
  * How `balance` pays this recipient. A payout abroad is paid from Bitcoin, or
- * from Euro/Dollar where the Tanzanian corridor takes that stable (its banks
- * take USDC only).
+ * from the cash balance where the Tanzanian corridor takes it. Its banks take
+ * USDC only: from Euro the order's USDC is bought on the way (the transfer
+ * screen hands the order to a swap that receives exactly that).
  */
 export function recipientRoute(
   balance: SendBalance,
@@ -191,9 +196,7 @@ export function recipientRoute(
   if (payout) {
     if (balance === "arkade") return { kind: "payout-direct" };
     if (balance === "onchain" || payout.provider !== "tz") return null;
-    return balance === "wallet" && payout.methodCode === "TZ_BANK"
-      ? null
-      : { kind: "payout-direct" };
+    return { kind: "payout-direct" };
   }
   return routeFor(balance, recipient.destinations);
 }

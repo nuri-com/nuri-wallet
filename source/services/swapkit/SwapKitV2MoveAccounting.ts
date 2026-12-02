@@ -232,7 +232,9 @@ export async function holdV2ArkadeFunding(orderId: string, sats: number): Promis
 }
 
 /**
- * Release the hold once the order is terminal — settled, failed or refunded.
+ * Release the hold once the order's funding has left the wallet (the wallet's
+ * own balance shows the spend from then on), and in any case once the order is
+ * terminal: settled, failed or refunded.
  *
  * Correct for every outcome precisely because it releases rather than asserts:
  * a completed swap really did spend the sats, so the live read is lower; a
@@ -271,8 +273,20 @@ function applyArkadeReservations(reason: string): void {
  * the same total; orders that finished while the app was closed are released by
  * the tracker's own reconciliation and drop out of it.
  */
-export async function restoreV2ArkadeReservations(): Promise<void> {
+export async function restoreV2ArkadeReservations(
+  isFunded?: (orderId: string) => Promise<boolean>,
+): Promise<void> {
   await SatsReservationsStore.hydrate();
+  // A reservation whose funding already left is not re-applied: the wallet's
+  // balance shows that spend by itself, and holding it as well subtracted the
+  // same sats twice on every return to the app until the order ended.
+  if (isFunded) {
+    for (const row of SatsReservationsStore.list()) {
+      if (await isFunded(row.orderId).catch(() => false)) {
+        await SatsReservationsStore.release(row.orderId).catch(() => {});
+      }
+    }
+  }
   applyArkadeReservations("v2_reservations_restored");
 }
 

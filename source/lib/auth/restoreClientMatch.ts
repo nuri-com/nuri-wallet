@@ -48,6 +48,20 @@ export function decideRestoreClientMatch(
 }
 
 /**
+ * Recovery status for the Nuri-outage path (#1626). Only built after
+ * `hasArkadeNostrExitBackup` proved that this passkey opens the wallet's Nostr
+ * exit backup AND that the backup names exactly the derived client key, so
+ * the client binding is proven locally and the gate reads `match`. Online
+ * server answers never go through here and keep the strict check.
+ */
+export function recoveryStatusFromNostrBackupProof(): Pick<
+  ArkadeRecoveryStatus,
+  "registered" | "passkey_pubkey_present" | "client_match"
+> {
+  return { registered: true, passkey_pubkey_present: true, client_match: "match" };
+}
+
+/**
  * One redacted support line for a refused restore: decision and short
  * fingerprints only, never the credential id, keys or PRF material.
  */

@@ -16,14 +16,24 @@ import { paymentTimed, paymentTimingMark } from "../../lib/paymentTiming";
 import { warmV2Funding } from "./SwapKitV2FundingWarmup";
 import { finishInFlight, startSwapInFlight } from "../money/announce";
 import type { OwnDestinations } from "../money/assetRails";
-import { noteV2MoveCommitted, forgetV2Move } from "./SwapKitV2MoveStatus";
+import {
+  forgetV2Move,
+  hideV2MoveUntilConfirmed,
+  noteV2MoveCommitted,
+  showV2Move,
+} from "./SwapKitV2MoveStatus";
 import {
   type SwapKitV2OrderView,
   type SwapKitV2SignerClass,
   asSwapKitV2OrderId,
   commitSwapKitV2,
 } from "./SwapKitV2Service";
-import { startSwapKitV2Tracking, emitV2SwapRefresh } from "./SwapKitV2PendingTracker";
+import {
+  startSwapKitV2Tracking,
+  emitV2SwapRefresh,
+  getSwapKitV2LastView,
+} from "./SwapKitV2PendingTracker";
+import { v2OrderFundingSats } from "./SwapKitV2FundingAmount";
 import {
   newV2CommitIdempotencyKey,
   setV2QuoteRecoveryKeySource,
@@ -33,6 +43,7 @@ import { getSwapKitV2RecoveryKey } from "./SwapKitV2RecoveryKey";
 
 setV2QuoteRecoveryKeySource(getSwapKitV2RecoveryKey);
 import {
+  SwapKitV2OrderStore,
   type SwapKitV2ExecutorSpec,
   type SwapKitV2StoredOrder,
   abandonV2CommitIntent,
@@ -60,6 +71,17 @@ type LoopOptions = Partial<SwapKitV2LoopOptions>;
 export function isUnresolvedCommitOutcome(error: unknown): boolean {
   return Boolean((error as { unresolved?: boolean } | null)?.unresolved);
 }
+
+/**
+ * An order prepared while its review is still being read, so that the review's
+ * button is the signature itself. Until `given` resolves nothing of it is sent
+ * and nothing about it shows: no pending row, no pill, no held balance. It all
+ * appears at `onConfirmed`, the moment the user confirmed.
+ */
+export type V2CommitConsent = {
+  given: () => Promise<void>;
+  onConfirmed?: (orderId: string) => void;
+};
 
 /** The exact consent bounds and routing the user accepted. Amounts are exact
  * decimal strings — never re-derived, never re-rounded between persist and
@@ -89,6 +111,8 @@ export type V2CommitSpec = {
   /** Bounded executors for the live run. */
   loopOptions?: LoopOptions;
   onOrderId?: (orderId: string) => void;
+  /** Prepared ahead of the user's confirmation (see V2CommitConsent). */
+  consent?: V2CommitConsent;
   /** Committed leg amounts, forwarded to the move store so a Bitcoin-rail leg
    * (which no transfer store covers) can render its in-flight row. `sendAmount`
    * in the source display unit, `receiveAmount` in the destination's (sats for
@@ -224,31 +248,36 @@ export async function commitAndTrackV2Order(
   // Only surfaces a flow actually produces are shown/cleared. A flow with no
   // pending row (card top-up destination, etc.) emits nothing here — and thus
   // nothing to clear later.
-  const hasProvisionalRows = rowsFor(provisionalId).length > 0;
-  noteV2MoveCommitted({
-    orderId: provisionalId,
-    from: spec.from,
-    to: spec.to,
-    settleTarget: spec.settleTarget,
-    ...(spec.moveAmounts ?? {}),
-  });
+  // A review preparing its order shows nothing before the user confirms.
+  const prepared = spec.consent != null;
+  const hasProvisionalRows = !prepared && rowsFor(provisionalId).length > 0;
+  if (!prepared) {
+    noteV2MoveCommitted({
+      orderId: provisionalId,
+      from: spec.from,
+      to: spec.to,
+      settleTarget: spec.settleTarget,
+      ...(spec.moveAmounts ?? {}),
+    });
+  }
   if (hasProvisionalRows) emitRows(provisionalId);
   // Every v2 swap passes through here, so this one call is what gives EVERY
   // route its rows on both of its screens — no flow has to remember to.
-  const announce = (id: string) =>
+  const announce = (id: string, sendAmount = Number(spec.moveAmounts?.sendAmount ?? 0)) =>
     startSwapInFlight({
       orderId: id,
       from: spec.from,
       to: spec.to,
-      sendAmount: Number(spec.moveAmounts?.sendAmount ?? 0),
+      sendAmount,
       receiveAmount: Number(spec.moveAmounts?.receiveAmount ?? 0),
       settleTarget: spec.settleTarget,
       own: spec.own ?? {},
       ...(spec.cardPocket ? { cardPocket: spec.cardPocket } : {}),
     }).catch(() => {});
-  void announce(provisionalId);
+  if (!prepared) void announce(provisionalId);
 
   const dropProvisional = () => {
+    if (prepared) return;
     forgetV2Move(provisionalId);
     void finishInFlight(provisionalId).catch(() => {});
     if (hasProvisionalRows) {
@@ -307,22 +336,62 @@ export async function commitAndTrackV2Order(
     Object.assign(unresolved, { unresolved: true, orderId, idempotencyKey });
     throw unresolved;
   }
+  if (prepared) {
+    hideV2MoveUntilConfirmed(orderId);
+    // Marked on its row, so an app closed on the review cancels this order on
+    // its next launch instead of resuming a payment nobody confirmed.
+    const row = SwapKitV2OrderStore.get(orderId);
+    if (row) await SwapKitV2OrderStore.upsert({ ...row, unconfirmed: true }).catch(() => {});
+  }
   spec.onOrderId?.(orderId);
 
-  // Re-home the optimistic surfaces onto the real order id, then drop the
-  // provisional copies. Emit the real rows/pill first so there is never a frame
-  // with neither.
-  noteV2MoveCommitted({
-    orderId,
-    replaces: provisionalId,
-    from: spec.from,
-    to: spec.to,
-    settleTarget: spec.settleTarget,
-    ...(spec.moveAmounts ?? {}),
-  });
-  emitRows(orderId);
-  void announce(orderId);
-  dropProvisional();
+  // Everything the order shows: its pill, its pending rows, its in-flight
+  // record. At once for an accepted order; for a prepared one, at the user's
+  // confirmation (the step runner calls this right before it sends).
+  let shown = false;
+  const show = () => {
+    if (shown) return;
+    shown = true;
+    showV2Move(orderId);
+    // What leaves is the order's own figure where it names one (a quote
+    // states a ceiling on some routes): the pending row and the pill state
+    // what the review stated. Never above the quoted one, which the wallet
+    // refuses.
+    const quotedSend = Number(spec.moveAmounts?.sendAmount ?? 0);
+    const asked = spec.from.startsWith("BTC")
+      ? v2OrderFundingSats(getSwapKitV2LastView(orderId) ?? view)
+      : null;
+    const sendAmount = asked !== null && quotedSend > 0 && asked <= quotedSend ? asked : quotedSend;
+    // Re-home the optimistic surfaces onto the real order id, then drop the
+    // provisional copies. Emit the real rows/pill first so there is never a
+    // frame with neither.
+    noteV2MoveCommitted({
+      orderId,
+      ...(prepared ? {} : { replaces: provisionalId }),
+      from: spec.from,
+      to: spec.to,
+      settleTarget: spec.settleTarget,
+      ...(spec.moveAmounts ?? {}),
+      ...(spec.moveAmounts?.sendAmount === undefined ? {} : { sendAmount }),
+    });
+    emitRows(orderId);
+    void announce(orderId, sendAmount);
+    dropProvisional();
+  };
+  if (!prepared) show();
+  const consent = spec.consent
+    ? {
+        given: spec.consent.given,
+        onConfirmed: () => {
+          show();
+          const row = SwapKitV2OrderStore.get(orderId);
+          if (row?.unconfirmed) {
+            void SwapKitV2OrderStore.upsert({ ...row, unconfirmed: false }).catch(() => {});
+          }
+          spec.consent?.onConfirmed?.(orderId);
+        },
+      }
+    : undefined;
 
   paymentTimingMark("tracking starts");
   startSwapKitV2Tracking(orderId, view, {
@@ -333,6 +402,7 @@ export async function commitAndTrackV2Order(
     // that window let a second move race this one.
     holdArkadeSats: Number(spec.acceptedDeposit ?? spec.moveAmounts?.sendAmount ?? 0),
     fromAsset: spec.from,
+    ...(consent ? { consent } : {}),
   });
   emitV2SwapRefresh();
   return { orderId, view };

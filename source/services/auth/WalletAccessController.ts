@@ -8,7 +8,10 @@ import { logWithId } from "../../lib/OperationLogUtils";
 import { errDescription } from "../../lib/errorMessage";
 import { reportErrorToSupport } from "../../lib/support/reportErrorToSupport";
 import { recoverWalletKeysFromPasskey } from "./WalletKeyRecoveryService";
-import type { WalletKeyRecoveryOutcome } from "./WalletKeyRecoveryService";
+import type {
+  WalletKeyRecoveryOutcome,
+  WalletPasskeyPrfCeremony,
+} from "./WalletKeyRecoveryService";
 
 /**
  * The lock screen's unlock orchestration, kept out of the component so it can
@@ -27,6 +30,9 @@ import type { WalletKeyRecoveryOutcome } from "./WalletKeyRecoveryService";
  * screen.
  */
 export type WalletAccessSource = "auto" | "button";
+
+/** Log-only: "inline" is a passkey ceremony the lock screen hosted itself (#2030). */
+type AttemptSource = WalletAccessSource | "inline";
 
 /** Sanitized, log-safe description of where an attempt ended. */
 export type WalletAccessPhase =
@@ -50,7 +56,9 @@ export type WalletAccessResult =
   /** Recovery itself was unavailable or failed. Support has been notified. */
   | { status: "failed" }
   /** A ceremony was already running; this request did nothing. */
-  | { status: "in_flight" };
+  | { status: "in_flight" }
+  /** An inline passkey result arrived while no recovery was pending; it was ignored. */
+  | { status: "refused" };
 
 /**
  * A presented system prompt is normally answered well inside this window, so
@@ -68,7 +76,9 @@ export const MAX_CANCELLED_RECOVERIES = 3;
 
 export type WalletAccessDeps = {
   unlockWalletKeys: () => Promise<unknown>;
-  recoverWalletKeysFromPasskey: () => Promise<WalletKeyRecoveryOutcome>;
+  recoverWalletKeysFromPasskey: (
+    ceremony?: WalletPasskeyPrfCeremony,
+  ) => Promise<WalletKeyRecoveryOutcome>;
   isBiometricPromptDismissal: (error: unknown) => boolean;
   abandonInFlightWalletUnlock: () => void;
   clearPrivateKeyMemoryCache: () => void;
@@ -142,6 +152,44 @@ export class WalletAccessController {
   }
 
   /**
+   * True while the next tap has to rebuild the entry from the passkey. The iOS
+   * lock screen hosts that ceremony in its own WebView only in this state.
+   */
+  isRecoveryRequired(): boolean {
+    return this.recoveryRequired !== null;
+  }
+
+  /**
+   * Finish a pending recovery with a passkey ceremony the screen already ran
+   * itself. On iOS the ceremony needs a tap inside a WebView; hosting it on the
+   * lock screen's own button means that one tap reaches the system sheet,
+   * instead of opening the separate "Confirm with passkey" screen first (#2030).
+   *
+   * Same guard and same outcome handling as the tap path — this only replaces
+   * where the ceremony ran. Without a pending recovery it does nothing: an
+   * inline result must never be what starts a recovery.
+   */
+  async completeInlineRecovery(ceremony: WalletPasskeyPrfCeremony): Promise<WalletAccessResult> {
+    if (this.inFlight) {
+      this.deps.log("access request ignored, ceremony already running", { source: "inline" });
+      return { status: "in_flight" };
+    }
+    const deferred = this.recoveryRequired;
+    if (!deferred) {
+      this.deps.log("inline recovery ignored, no recovery pending", { source: "inline" });
+      return { status: "refused" };
+    }
+    this.inFlight = true;
+    this.deps.log("wallet access requested", { source: "inline" });
+    this.deps.clearPrivateKeyMemoryCache();
+    try {
+      return await this.recoverFromPasskey("inline", deferred.reason, ceremony);
+    } finally {
+      this.inFlight = false;
+    }
+  }
+
+  /**
    * Run one wallet-access ceremony. Never throws: every path the screen has to
    * react to is a status, because the screen's job after any of them is the
    * same — say what happened and stay tappable.
@@ -210,9 +258,23 @@ export class WalletAccessController {
       }
     }
 
+    return this.recoverFromPasskey(source, readError);
+  }
+
+  private async recoverFromPasskey(
+    source: AttemptSource,
+    readError: unknown,
+    ceremony?: WalletPasskeyPrfCeremony,
+  ): Promise<WalletAccessResult> {
     let recovery: WalletKeyRecoveryOutcome | typeof TIMED_OUT;
     try {
-      recovery = await raceDeadline(this.deps.recoverWalletKeysFromPasskey(), this.deps.timeoutMs);
+      recovery = await raceDeadline(
+        // The tap path keeps calling the routed ceremony exactly as before.
+        ceremony
+          ? this.deps.recoverWalletKeysFromPasskey(ceremony)
+          : this.deps.recoverWalletKeysFromPasskey(),
+        this.deps.timeoutMs,
+      );
     } catch (error: unknown) {
       this.deps.log("passkey recovery threw", {
         source,

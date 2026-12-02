@@ -1,4 +1,5 @@
 import { SATS_PER_BTC } from "../../lib/bitcoin/convert";
+import type { V2CommitConsent } from "./SwapKitV2CommitFlow";
 import { paymentTimed, paymentTimingStart } from "../../lib/paymentTiming";
 import { getEthereumAddress } from "../../lib/secureKeyStorage";
 import { isValidEvmAddress } from "../../lib/validation";
@@ -178,6 +179,9 @@ export type SwapExecuteOptions = {
   onStatus?: (text: string) => void;
   /** Fires as soon as the order id exists — before any funds move. */
   onOrderId?: (orderId: string) => void;
+  /** The review prepares this order ahead of the user's confirmation: nothing
+   *  is sent and nothing shows until `given` resolves (see V2CommitConsent). */
+  consent?: V2CommitConsent;
 };
 
 export type SwapExecution = {
@@ -281,6 +285,7 @@ const directEvmEngine: SwapEngine = {
       ...(quote.destination ? { destination: quote.destination } : {}),
       op: { scope: "SwapContract", action: "executeSwap" },
       ...(options.onOrderId ? { onOrderId: options.onOrderId } : {}),
+      ...(options.consent ? { consent: options.consent } : {}),
     });
     return {
       orderId: result.orderId,
@@ -486,6 +491,7 @@ const stableToBtcEngine: SwapEngine = {
         : {}),
       ...(options.onStatus ? { onStatus: options.onStatus } : {}),
       ...(options.onOrderId ? { onOrderId: options.onOrderId } : {}),
+      ...(options.consent ? { consent: options.consent } : {}),
     });
     return {
       orderId: result.orderId,
@@ -693,6 +699,7 @@ const btcToStableEngine: SwapEngine = {
       ...(detail.settleExact ? { settleExact: detail.settleExact } : {}),
       ...(options.onStatus ? { onStatus: options.onStatus } : {}),
       ...(options.onOrderId ? { onOrderId: options.onOrderId } : {}),
+      ...(options.consent ? { consent: options.consent } : {}),
     });
     return {
       // The order the durable tracker follows. The card books its credit

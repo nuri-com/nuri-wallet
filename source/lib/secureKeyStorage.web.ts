@@ -174,6 +174,24 @@ export async function getPrivateKey(
   return base64urlToBytes(value);
 }
 
+/**
+ * The stored key without any prompt (web keeps it in storage, no unlock
+ * step), or null when there is none. Mirrors the native module's
+ * peekUnlockedPrivateKey (#183). The caller zeroizes it.
+ */
+export function peekUnlockedPrivateKey(
+  keyType: "bitcoin" | "ethereum" | "nostr",
+): Uint8Array | null {
+  const keyId =
+    keyType === "bitcoin"
+      ? BITCOIN_KEY_ID
+      : keyType === "ethereum"
+        ? ETHEREUM_KEY_ID
+        : NOSTR_KEY_ID;
+  const value = getItem(keyId);
+  return value ? base64urlToBytes(value) : null;
+}
+
 export async function deletePrivateKey(keyType: "bitcoin" | "ethereum"): Promise<void> {
   removeItem(keyType === "bitcoin" ? BITCOIN_KEY_ID : ETHEREUM_KEY_ID);
   if (keyType === "bitcoin") await deleteBitcoinPublicKey();

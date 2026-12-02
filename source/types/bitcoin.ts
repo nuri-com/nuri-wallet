@@ -1,3 +1,5 @@
+import type { SaveContactOffer } from "../lib/send/sendSaveSlot";
+import type { SendSuccessReport } from "../lib/send/sendSuccessReport";
 import type { SendBalanceOption } from "../components/send/SendFromRow";
 import type { SendBalance } from "../lib/send/sendRouting";
 // Centralized types for bitcoin domain — extracted from screen files
@@ -64,11 +66,27 @@ export type BitcoinSendProps = {
   /** Which wallet the sats leave from, chosen in BitcoinSendSourceModal. */
   sendSource?: "arkade" | "onchain";
   onClose: () => void;
-  onSendSuccess?: (payload: { txId: string }) => void;
+  /** Back to the recipient step (the step before); absent = the screen keeps its Close. */
+  onBack?: () => void;
+  /** `saveToken`: the "Save as contact" attempt the send was confirmed with (SaveContactOffer). */
+  /**
+   * `afterClose`: the screen already closed (a Lightning send closes once it
+   * is submitted) and this only reports the success, for saving the recipient;
+   * the host must not touch the screens open now.
+   */
+  onSendSuccess?: (payload: SendSuccessReport) => void;
   /** The recipient as a person (contact, Nuri user): shown by name, not address. */
   person?: { name: string; nuriUsername?: string } | null;
   /** Every balance that can pay this recipient, for the "From" picker. */
   balanceOptions?: SendBalanceOption[];
   /** Another balance picked: the host opens the screen that pays from it. */
   onPickBalance?: (key: SendBalance) => void;
+  /** A recipient the user named on the way in: saved as a contact once this send went out. */
+  saveContact?: SaveContactOffer | null;
+  /** A scanned invoice that states its amount: only the review shows, over the scanner (operation.html 9). */
+  reviewOverScanner?: boolean;
+  /** That review was closed: back to the camera. */
+  onReviewDismiss?: () => void;
+  /** The amount screen came up after all (something the review cannot say): the scanner can go. */
+  onLeaveScanner?: () => void;
 };

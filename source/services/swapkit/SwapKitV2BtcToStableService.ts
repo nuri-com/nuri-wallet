@@ -39,6 +39,7 @@ import {
 import { makeStandardV2Executors, makeV2SendAsset } from "./SwapKitV2Executors";
 import type { SwapKitV2Executors } from "./SwapKitV2ActionService";
 import { commitAndTrackV2Order } from "./SwapKitV2CommitFlow";
+import type { V2CommitConsent } from "./SwapKitV2CommitFlow";
 import {
   BTC_ARKADE_ASSET,
   BTC_ONCHAIN_ASSET,
@@ -242,6 +243,8 @@ export type ExecuteV2BtcToStableArgs = {
   sendSource?: BtcSendSource;
   onStatus?: (text: string) => void;
   onOrderId?: (orderId: string) => void;
+  /** Prepared ahead of the user's confirmation (see V2CommitConsent). */
+  consent?: V2CommitConsent;
 };
 
 /**
@@ -327,6 +330,7 @@ export async function executeV2BtcToStable(
       },
       loopOptions: { executors: buildExecutors(args, stable) },
       onOrderId: args.onOrderId,
+      ...(args.consent ? { consent: args.consent } : {}),
       // The BTC SOURCE rail (arkade/onchain) has no transfer store, so give the
       // move store the sats it spends to render the outgoing leg.
       moveAmounts: { sendAmount: args.sats, receiveAmount: args.quotedReceiveStable },

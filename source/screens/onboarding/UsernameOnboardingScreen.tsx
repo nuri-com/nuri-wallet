@@ -7,8 +7,7 @@ import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, View as RNView } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Button, ButtonText, View } from "@ds";
-import BrandDisplayTitle from "../../components/BrandDisplayTitle";
+import { Button, ButtonText, Text, View } from "@ds";
 import PasskeyWebAuthnPrfView, {
   type PasskeyWebAuthnPrfAssertionResult,
 } from "../../components/PasskeyWebAuthnPrfView";
@@ -292,12 +291,16 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
         <View
           direction="column"
           align="stretch"
-          justify="center"
+          justify="start"
           paddingX="xl"
+          paddingTop="lg"
           fill="grow-shrink"
           gap="lg"
         >
-          <BrandDisplayTitle>{t("screen.UsernameOnboarding.heading")}</BrandDisplayTitle>
+          {/* From the top like every new screen; the title centred: a screen you cannot leave (Lennard, 24 Nov 2026). */}
+          <Text size="xl" emphasis align="center">
+            {t("screen.UsernameOnboarding.heading")}
+          </Text>
           <UsernamePicker
             onContinue={onSubmit}
             busy={busy}
@@ -307,9 +310,10 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
             autoFocus
             placeholder={t("screen.UsernamePicker.onboardingPlaceholder")}
             showHeader={false}
-            statusMode="errors"
+            statusMode="all"
             showStatus
-            showPreview={false}
+            showPreview
+            previewCard
             showSubmitButton={false}
           />
         </View>
@@ -354,7 +358,7 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
 
 const styles = StyleSheet.create({
   container: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   footer: {
     alignItems: "stretch",

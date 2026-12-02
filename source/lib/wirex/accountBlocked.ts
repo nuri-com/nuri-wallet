@@ -58,6 +58,14 @@ export function visibleUkBankDetails(
   return { sortCode: ukBank.sortCode, accountNumber: ukBank.accountNumber };
 }
 
+/** The SWIFT receiving account (#264), withheld like the IBAN. */
+export function visibleSwiftBankDetails<T>(
+  isBlocked: boolean,
+  swiftBank: T | null | undefined,
+): { swiftBank: T | null } {
+  return { swiftBank: isBlocked ? null : (swiftBank ?? null) };
+}
+
 /** Issue and close card are dropped for a blocked account. */
 export function withoutBlockedCardActions<
   T extends { onIssueNewCard?: () => void; onCloseCard?: () => void },

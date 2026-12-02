@@ -62,6 +62,10 @@ export type SwapKitV2StoredOrder = {
    * sats for a Bitcoin leg). Persisted so the Bitcoin-rail pending row, which
    * has no store of its own, comes back after the app restarts. */
   moveAmounts?: { sendAmount?: number; receiveAmount?: number };
+  /** Prepared while its review was open and not confirmed yet: nothing was
+   *  signed for it. A row still carrying this on launch is an abandoned
+   *  review; it is cancelled, never resumed. */
+  unconfirmed?: boolean;
   /** When the user cancelled the passkey prompt for this order's funding
    * (#1780). While set, no automatic wake (foreground, restart, wallet
    * summary) may start a FRESH funding for it, so the user is not prompted

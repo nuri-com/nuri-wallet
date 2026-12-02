@@ -1,21 +1,20 @@
 import type { FC } from "react";
 import { useState } from "react";
-import { StyleSheet, View as RNView } from "react-native";
+import { Button, ButtonText, View } from "@ds";
 
-import { Button, ButtonText, Header, IconButton, Topbar, TopbarTrailing } from "@ds";
-
-import GeldsackIllustration from "../../assets/illustrations/geldsack.svg";
-import BrandStatusView from "../../components/BrandStatusView";
 import DsSheetHost from "../../components/DsSheetHost";
+import MoneyFigureCard from "../../components/MoneyFigureCard";
+import { HeadingTop } from "../../components/receive/ReceiveParts";
 import { t } from "../../lib/i18n";
 import { claimSwapKitSweep } from "../../services/swapkit/SwapKitV2SweepService";
 import type { SwapKitV2SweepResult } from "../../services/swapkit/SwapKitV2SweepService";
 import AppFooter from "../../components/AppFooter";
 
 /**
- * Fullscreen "we found money of yours!" claim sheet (swap_sweep) on the shared
- * BrandStatusView scaffold: brand display headline, the found amount under it,
- * animated brand illustration centered, one CTA in the footer.
+ * Fullscreen "Money found" claim sheet (swap_sweep): the title in the top row
+ * with Close on the right, the found amount on one card (its mark, the figure,
+ * the display-currency value under it), one CTA in the footer (Lennard, 24 Nov
+ * 2026: the new design, no illustration).
  *
  * One tap arms the sweep and the screen closes as soon as the first order is
  * adopted — the claim is the user's whole part in it. Each conversion then runs
@@ -29,17 +28,22 @@ type Props = {
   onClose: () => void;
   result: SwapKitV2SweepResult | null;
   /** The found amount, when the caller states it instead of a sweep result. */
-  amountText?: string;
+  figure?: { amount: string; detail?: string | null; logo?: number | null };
   /** The caller's own claim (the card's other currency): runs instead of the sweep. */
   onClaim?: () => Promise<void>;
 };
 
-const formatUsd = (value: unknown): string => {
+const USD_FLAG = require("../../assets/flags/usa.png");
+
+/** A sweep result states its total in dollars. */
+const sweepFigure = (value: unknown) => {
   const usd = Number(value);
-  return Number.isFinite(usd) && usd > 0 ? `~USD ${usd.toFixed(2)}` : "";
+  return Number.isFinite(usd) && usd > 0
+    ? { amount: `$ ${usd.toFixed(2)}`, logo: USD_FLAG }
+    : { amount: "" };
 };
 
-const SweepClaimSheet: FC<Props> = ({ visible, onClose, result, amountText, onClaim }) => {
+const SweepClaimSheet: FC<Props> = ({ visible, onClose, result, figure, onClaim }) => {
   const [busy, setBusy] = useState(false);
 
   const claim = async () => {
@@ -96,30 +100,11 @@ const SweepClaimSheet: FC<Props> = ({ visible, onClose, result, amountText, onCl
 
   return (
     <DsSheetHost visible={visible} onClose={onClose} mode="full">
-      <Header safeAreaTop chrome="canvas">
-        {/* Trailing-only topbar (no title row) — the same markup the success
-            screens use; the headline lives in the body. */}
-        <Topbar surface="transparent">
-          <TopbarTrailing>
-            <IconButton
-              icon="cross"
-              variant="soft"
-              accessibilityLabel={t("common.close")}
-              onPress={onClose}
-            />
-          </TopbarTrailing>
-        </Topbar>
-      </Header>
-
-      {/* The screen never scrolls — BrandStatusView shrinks the illustration to
-          the height the header and footer leave over. */}
-      <RNView style={styles.body}>
-        <BrandStatusView
-          title={t("screen.SweepClaimSheet.title")}
-          amount={amountText ?? formatUsd(result?.totalUsd)}
-          illustration={<GeldsackIllustration width={240} height={219} />}
-        />
-      </RNView>
+      <HeadingTop title={t("screen.SweepClaimSheet.title")} onClose={onClose} />
+      {/* grow: the button stays at the bottom, the card at the top. */}
+      <View direction="column" align="stretch" paddingX="lg" paddingTop="md" fill="grow">
+        <MoneyFigureCard {...(figure ?? sweepFigure(result?.totalUsd))} />
+      </View>
 
       <AppFooter>
         <Button
@@ -140,12 +125,5 @@ const SweepClaimSheet: FC<Props> = ({ visible, onClose, result, amountText, onCl
     </DsSheetHost>
   );
 };
-
-const styles = StyleSheet.create({
-  body: {
-    flex: 1,
-    minHeight: 0,
-  },
-});
 
 export default SweepClaimSheet;

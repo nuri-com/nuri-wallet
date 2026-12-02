@@ -149,15 +149,15 @@ function takePrefetchedLightningQuote(
 export async function prefetchArkadeIntentsLightningQuote(params: {
   invoice: string;
   refundAddress: string;
-}): Promise<void> {
+}): Promise<LightningPrefetchCost | null> {
   const invoice = String(params.invoice || "").trim();
   const refundAddress = String(params.refundAddress || "").trim();
-  if (!invoice || !refundAddress || !isValidArkAddress(refundAddress)) return;
+  if (!invoice || !refundAddress || !isValidArkAddress(refundAddress)) return null;
   const { amountSats: invoiceSats, expiresAt } = decodeBolt11Facts(invoice);
-  if (Number.isFinite(expiresAt) && expiresAt > 0 && Date.now() / 1000 >= expiresAt) return;
-  if (!isArkadeLightningAmountInRange(invoiceSats)) return;
+  if (Number.isFinite(expiresAt) && expiresAt > 0 && Date.now() / 1000 >= expiresAt) return null;
+  if (!isArkadeLightningAmountInRange(invoiceSats)) return null;
   const owner = await getEthereumAddress();
-  if (!owner) return;
+  if (!owner) return null;
   const request = lightningQuoteRequest({ invoice, invoiceSats, owner, refundAddress });
   const fetchedAtMs = Date.now();
   const quote = await quoteSwapKitV2({
@@ -169,9 +169,9 @@ export async function prefetchArkadeIntentsLightningQuote(params: {
   // the same predicate the send uses. No stated validity on THAT option: do not
   // hold the quote at all.
   const option = selectLightningOption(quote);
-  if (!option) return;
+  if (!option) return null;
   const validUntilMs = Date.parse(String(option.validUntil ?? ""));
-  if (!Number.isFinite(validUntilMs)) return;
+  if (!Number.isFinite(validUntilMs)) return null;
   prefetchedQuote = {
     key: quoteRequestKey(request),
     quote,
@@ -180,7 +180,16 @@ export async function prefetchArkadeIntentsLightningQuote(params: {
       validUntilMs - PREFETCH_EXPIRY_MARGIN_MS,
     ),
   };
+  // What the review states: the most this send funds (the invoice plus the
+  // corridor's fee, the option's accepted deposit) against what the invoice pays.
+  const paySats = Math.round(Number(option.depositAmount) * 1e8);
+  return Number.isSafeInteger(paySats) && paySats >= invoiceSats
+    ? { paySats, receiveSats: invoiceSats }
+    : null;
 }
+
+/** A prefetched Lightning send's cost: what leaves the wallet and what the invoice pays. */
+export type LightningPrefetchCost = { paySats: number; receiveSats: number };
 
 /** Drop any held quote (logout, send screen closed). */
 export function clearPrefetchedArkadeIntentsLightningQuote(): void {

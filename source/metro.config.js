@@ -79,12 +79,13 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     : context.resolveRequest(context, moduleName, platform);
 };
 
-// SVG transformer: treat .svg files as React components via react-native-svg-transformer.
+// SVG: .svg files are React components drawn by react-native-svg's SvgXml, via our own
+// small transformer (scripts/metro-svg-transformer.js) instead of react-native-svg-transformer.
 config.resolver.assetExts = config.resolver.assetExts.filter((ext) => ext !== "svg");
 config.resolver.sourceExts = [...config.resolver.sourceExts, "svg"];
 config.transformer = {
   ...config.transformer,
-  babelTransformerPath: require.resolve("react-native-svg-transformer/expo"),
+  babelTransformerPath: require.resolve("./scripts/metro-svg-transformer.js"),
 };
 
 module.exports = config;

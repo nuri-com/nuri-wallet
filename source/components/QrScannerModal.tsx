@@ -18,7 +18,7 @@ import {
 
 import DsSheetHost from "./DsSheetHost";
 import QrUploadButton from "./QrUploadButton";
-import { createScanHold } from "./qrScanHold";
+import { createScanHold, SCAN_STAYS_OPEN } from "./qrScanHold";
 import type { QrScannerProps } from "../types/debug";
 import { extractAddressFromQR, parseQr } from "../lib/qr";
 import { pastePrefill } from "../lib/qr/pastePrefill";
@@ -26,6 +26,9 @@ import { t } from "../lib/i18n";
 import AppFooter from "./AppFooter";
 
 type Props = QrScannerProps;
+
+/** How long the camera stays held after the caller's sheet over it closed. */
+const RESUME_AFTER_SHEET_MS = 1500;
 
 const QrScannerModal: React.FC<Props> = ({
   visible,
@@ -37,6 +40,7 @@ const QrScannerModal: React.FC<Props> = ({
   title,
   pasteLabel,
   onManualEntry,
+  paused = false,
 }) => {
   const [permission, requestPermission] = useCameraPermissions();
   const [mismatchMessage, setMismatchMessage] = useState<string | null>(null);
@@ -49,6 +53,13 @@ const QrScannerModal: React.FC<Props> = ({
   const resolvedPasteLabel = pasteLabel ?? t("screen.QrScannerModal.pasteLabel");
 
   const [topHeight, setTopHeight] = useState(0);
+  // The open area above the card: the viewfinder is the largest square that
+  // fits it inside the board's side insets.
+  const [finderArea, setFinderArea] = useState({ width: 0, height: 0 });
+  const finderSide = Math.max(
+    0,
+    Math.min(finderArea.width - 2 * FINDER_INSET, finderArea.height - FINDER_RADIUS),
+  );
 
   // Opening the sheet starts the camera free, with no message. Closing keeps
   // it held: the camera stays mounted through the exit animation and must not
@@ -62,6 +73,24 @@ const QrScannerModal: React.FC<Props> = ({
     else hold.close();
     return () => hold.close();
   }, [visible, hold]);
+
+  // The caller's sheet over the scanner: nothing is read under it, and the
+  // camera is free again once it is gone (the code that opened it kept the hold).
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  const wasPausedRef = useRef(false);
+  useEffect(() => {
+    if (paused) {
+      wasPausedRef.current = true;
+      return;
+    }
+    if (!wasPausedRef.current) return;
+    wasPausedRef.current = false;
+    if (!visible) return;
+    // A moment first: the code just dismissed is usually still in view.
+    const id = setTimeout(() => hold.release(), RESUME_AFTER_SHEET_MS);
+    return () => clearTimeout(id);
+  }, [paused, visible, hold]);
 
   useEffect(() => {
     if (!visible) {
@@ -117,6 +146,7 @@ const QrScannerModal: React.FC<Props> = ({
         const session = sessionRef.current;
         const refused = onUnknown ? await onUnknown(value) : "unrecognized";
         if (sessionRef.current !== session) return;
+        if (refused === SCAN_STAYS_OPEN) return;
         if (onUnknown && refused == null) {
           onClose();
           return;
@@ -147,6 +177,7 @@ const QrScannerModal: React.FC<Props> = ({
         const session = sessionRef.current;
         const errorMsg = await onParsedResult(parsed);
         if (sessionRef.current !== session) return;
+        if (errorMsg === SCAN_STAYS_OPEN) return;
         if (errorMsg) {
           console.log("[QrScannerModal] Rejected by caller", {
             type: parsed.type,
@@ -180,7 +211,7 @@ const QrScannerModal: React.FC<Props> = ({
 
   const handleBarcode = useCallback(
     (res: BarcodeScanningResult) => {
-      if (!hold.take()) return;
+      if (pausedRef.current || !hold.take()) return;
       void handleInput(String(res.data ?? ""), "scan").catch(() => {
         showTransientMessage(t("common.invalidQrTryAgain"));
       });
@@ -247,7 +278,23 @@ const QrScannerModal: React.FC<Props> = ({
   // The sheet works without camera access: the camera area stays dark with the
   // permission status inside, and Paste and Upload keep working.
   const renderCameraArea = () => {
-    if (cameraGranted) return null;
+    if (cameraGranted) {
+      // Structural: the camera shows, and reads, only inside the rounded
+      // square (send.html "send · scanner"); everything around it is the dark
+      // canvas. A DS box models no clipping and no measured side.
+      return finderSide > 0 ? (
+        <RNView style={styles.finderWrap}>
+          <RNView style={[styles.finder, { width: finderSide, height: finderSide }]}>
+            <CameraView
+              style={StyleSheet.absoluteFill}
+              facing="back"
+              onBarcodeScanned={handleBarcode}
+              barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+            />
+          </RNView>
+        </RNView>
+      ) : null;
+    }
     return (
       <NuriScope mode="dark">
         <View direction="column" align="center" justify="center" gap="lg" fill="grow" paddingX="xl">
@@ -283,23 +330,13 @@ const QrScannerModal: React.FC<Props> = ({
   return (
     <DsSheetHost visible={visible} onClose={onClose} mode="full">
       <RNView style={styles.root}>
-        {/* Structural: the camera sits behind the header and the open area,
-            reaching only far enough under the card for its rounded corners to
-            show the preview. It stops there so it cannot read a code hidden
-            behind the card. A DS box models no absolute layer or measurement. */}
+        {/* Structural: the dark canvas sits behind the header and the open
+            area, reaching far enough under the card for its rounded corners to
+            show it. A DS box models no absolute layer or measurement. */}
         <RNView style={[styles.cameraLayer, { height: topHeight + CARD_CORNER }]}>
-          {cameraGranted ? (
-            <CameraView
-              style={StyleSheet.absoluteFill}
-              facing="back"
-              onBarcodeScanned={handleBarcode}
-              barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-            />
-          ) : (
-            <NuriScope mode="dark">
-              <View chrome="canvas" fill="grow" />
-            </NuriScope>
-          )}
+          <NuriScope mode="dark">
+            <View chrome="canvas" fill="grow" />
+          </NuriScope>
         </RNView>
 
         <RNView
@@ -322,7 +359,17 @@ const QrScannerModal: React.FC<Props> = ({
             </Topbar>
           </Header>
 
-          <RNView style={styles.cameraArea}>{renderCameraArea()}</RNView>
+          <RNView
+            style={styles.cameraArea}
+            onLayout={(event) => {
+              const { width, height } = event.nativeEvent.layout;
+              setFinderArea((current) =>
+                current.width === width && current.height === height ? current : { width, height },
+              );
+            }}
+          >
+            {renderCameraArea()}
+          </RNView>
         </RNView>
 
         {/* Structural: the card takes the bottom 40% of the page (the camera
@@ -381,8 +428,12 @@ const QrScannerModal: React.FC<Props> = ({
   );
 };
 
-// The card's radiusTop="lg" (18 px): how far the camera reaches under it.
+// The card's radiusTop="lg" (18 px): how far the dark canvas reaches under it.
 const CARD_CORNER = 18;
+// The viewfinder of send.html's scanner board: DS space xl + lg (24 + 18) from
+// each side, corners radius lg.
+const FINDER_INSET = 42;
+const FINDER_RADIUS = 18;
 
 const styles = StyleSheet.create({
   root: {
@@ -406,6 +457,15 @@ const styles = StyleSheet.create({
   cameraArea: {
     flex: 1,
     minHeight: 0,
+  },
+  finderWrap: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  finder: {
+    borderRadius: FINDER_RADIUS,
+    overflow: "hidden",
   },
 });
 

@@ -1,16 +1,23 @@
 // @screen bitcoin.receive-unlock
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { StyleSheet, View as RNView } from "react-native";
 
-import { Button, ButtonText, Text, View } from "@ds";
+import { Button, ButtonText } from "@ds";
 import BiometricLockModal from "../../../components/BiometricLockModal";
-import BrandDisplayTitle from "../../../components/BrandDisplayTitle";
-import GotPaidIllustration from "../../../assets/illustrations/gotpaid.svg";
 import FullscreenLayer from "../../../components/FullscreenLayer";
+import MoneyFigureCard from "../../../components/MoneyFigureCard";
+import { formatFiat, satsToFiatIn } from "../../../lib/currency/displayFiat";
+import { useHomeCurrency } from "../../../lib/currency/useHomeCurrency";
+import { groupCount } from "../../../lib/formatting";
+import { BTC_LOGO, LIGHTNING_LOGO } from "../../../lib/railMarks";
+import { resolveFiatCode } from "../../../lib/tokens";
+import {
+  getBalancesSnapshot,
+  subscribeBalances,
+} from "../../../services/app/BalanceDriversService";
 import PasskeyWebAuthnPrfView, {
   type PasskeyWebAuthnPrfAssertionResult,
 } from "../../../components/PasskeyWebAuthnPrfView";
-import PopRiffleView from "../../../components/PopRiffleView";
 import { t } from "../../../lib/i18n";
 import {
   closesUnlockScreen,
@@ -28,6 +35,7 @@ import {
   UNLOCK_PASSKEY_RETRY_MS,
 } from "../../../services/arkade/internal/armedUnlockPasskey";
 import { reportUnlockFailureToSupport } from "../../../services/arkade/ArkadeUnlockSupportService";
+import { isNativePasskeyLoginAvailable } from "../../../services/auth/PasskeyNativeModuleService";
 import { getOrCreateArkadeIdentity } from "../../../services/arkade/internal/identity";
 import type {
   ArkadeReceiveUnlockProgressPayload,
@@ -48,19 +56,30 @@ type Props = {
   onClose: () => void;
 };
 
-function formatSats(sats: number): string {
-  return String(Math.max(0, Math.trunc(Number(sats || 0))));
-}
-
 export default function PaymentReceivedModal({ visible, state, onUnlock, onClose }: Props) {
+  // The amount in the display currency under the sats, from the price the home
+  // already holds; left out while there is none.
+  const home = useHomeCurrency();
+  const balances = useSyncExternalStore(subscribeBalances, getBalancesSnapshot);
+  const sats = Math.max(0, Math.trunc(Number(state.actionableSats || 0)));
+  const homeValue = satsToFiatIn(
+    sats,
+    home,
+    { rate: balances.btcFiatRate ?? null, currency: resolveFiatCode(balances.btcFiatCurrency) },
+    null,
+  );
   const [running, setRunning] = useState(false);
   const failureCountRef = useRef(0);
   // The button runs the passkey ceremony itself on the tap, for a lone
   // Lightning claim or a lone boarding sweep (#1938). Mixed work keeps the plain
   // button: one ceremony approves one approval, and the second would need the
   // focus the button's page took.
-  const oneTapKind = oneTapUnlockPasskeyKind(state.actionableItems);
-  const usesReceiveClaimPasskey = oneTapKind === "ln_receive_claim";
+  const workKind = oneTapUnlockPasskeyKind(state.actionableItems);
+  const usesReceiveClaimPasskey = workKind === "ln_receive_claim";
+  // Android runs passkeys through the native module: its WebView has no
+  // WebAuthn, so the in-button ceremony fails on every tap and those failures
+  // opened the support chat while the plain button's claim went through.
+  const oneTapKind = isNativePasskeyLoginAvailable() ? null : workKind;
   // A renewal is not a payment: it shows the real wallet lock screen users
   // already know ("Access wallet"), not a screen of its own.
   const renewal =
@@ -298,6 +317,7 @@ export default function PaymentReceivedModal({ visible, state, onUnlock, onClose
     <FullscreenLayer
       visible={visible}
       onRequestClose={onClose}
+      title={t("screen.PaymentReceivedModal.title")}
       footer={
         <>
           <RNView style={styles.unlockButton}>
@@ -348,18 +368,17 @@ export default function PaymentReceivedModal({ visible, state, onUnlock, onClose
         </>
       }
     >
-      <View direction="column" align="center" gap="md" paddingTop="lg">
-        <BrandDisplayTitle>{t("screen.PaymentReceivedModal.title")}</BrandDisplayTitle>
-        <Text size="xl" emphasis align="center">
-          {`BTC ${formatSats(state.actionableSats)} sats`}
-        </Text>
-      </View>
-
-      <View direction="column" align="center" justify="center" fill="grow">
-        <PopRiffleView active={visible}>
-          <GotPaidIllustration width={241} height={213} />
-        </PopRiffleView>
-      </View>
+      {/* The money that came in, on one card (Lennard, 24 Nov 2026). Lightning
+          only when every waiting item is a Lightning payment. */}
+      <MoneyFigureCard
+        amount={`\u20bf ${groupCount(sats)}`}
+        detail={homeValue === null ? null : formatFiat(homeValue, home, { style: "glyph" })}
+        logo={
+          state.lnReceiveClaimableCount > 0 && state.boardingSweepReadyCount === 0
+            ? LIGHTNING_LOGO
+            : BTC_LOGO
+        }
+      />
     </FullscreenLayer>
   );
 }

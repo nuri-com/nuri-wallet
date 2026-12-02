@@ -14,6 +14,7 @@ import {
 } from "./SwapKitV2Service";
 import { ownBitcoinDestinations } from "../bitcoin/ownDestinations";
 import { commitAndTrackV2Order } from "./SwapKitV2CommitFlow";
+import type { V2CommitConsent } from "./SwapKitV2CommitFlow";
 import { baseStableToken, type BaseStableAssetId } from "./SwapKitStableAssets";
 import { settleBindingForOrder } from "./SwapKitV2EvmRouteBinding";
 import {
@@ -133,6 +134,8 @@ export type ExecuteV2StableToBtcArgs = {
   refundAddress?: string;
   onStatus?: (text: string) => void;
   onOrderId?: (orderId: string) => void;
+  /** Prepared ahead of the user's confirmation (see V2CommitConsent). */
+  consent?: V2CommitConsent;
 };
 
 /**
@@ -197,6 +200,7 @@ export async function executeV2StableToBtc(
         stableDepositFor({ from, to: args.to }),
       ),
       onOrderId: args.onOrderId,
+      ...(args.consent ? { consent: args.consent } : {}),
       // The BTC destination rail (arkade/onchain) has no transfer store, so give
       // the move store the sats it receives to render the incoming leg.
       // quotedReceive is decimal BTC (canonical unit) — the Bitcoin rails count

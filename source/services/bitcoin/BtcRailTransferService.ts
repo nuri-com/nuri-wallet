@@ -17,6 +17,7 @@
 import { sendArkadeBitcoinOnchain } from "../arkade/ArkadeSendService";
 import { isArkadeMaxSendAmountError } from "../arkade/internal/maxSendAmount";
 import { isArkadeVtxoTooFreshError } from "../arkade/internal/settlementExpiryGap";
+import { isArkadeExitRepricedError } from "../arkade/internal/exitCost";
 import { errMsg } from "../../lib/errorMessage";
 import { EventBus } from "../events/AppEventBusService";
 import { bitcoinBalanceStore } from "./BitcoinBalanceStore";
@@ -45,6 +46,10 @@ export async function getOnchainToArkadeTransferableSats(
 export async function offboardArkadeToOnchain(params: {
   toAddress: string;
   amountSats: number;
+  /** Awaited right before the exit is submitted (a prepared review's tap). */
+  onBeforeBroadcast?: () => void | Promise<void>;
+  /** The most the exit may take, fees included (what the review showed). */
+  maxDebitSats?: number | null;
 }): Promise<OffboardArkadeToOnchainResult> {
   const toAddress = String(params.toAddress || "").trim();
   const amountSats = Math.max(0, Math.trunc(Number(params.amountSats)));
@@ -55,16 +60,18 @@ export async function offboardArkadeToOnchain(params: {
 
   bitcoinBalanceStore.holdArkadeOutgoingBalance("btc_rail_offboard", amountSats);
   try {
-    const { txid, offboardSats } = await sendArkadeBitcoinOnchain({
+    const { txid, debitSats } = await sendArkadeBitcoinOnchain({
       address: toAddress,
       amountSats,
+      ...(params.onBeforeBroadcast ? { onBeforeBroadcast: params.onBeforeBroadcast } : {}),
+      ...(params.maxDebitSats != null ? { maxDebitSats: params.maxDebitSats } : {}),
     });
-    // The offboard grosses the receiver amount up with the on-chain output fee,
-    // so the balance actually debited is `offboardSats`, not `amountSats`.
+    // The exit adds its fees (the onchain output's and the settled coins'),
+    // so the balance actually debited is `debitSats`, not `amountSats`.
     // Re-arm the anchor with the real figure or it waits on an overstated
     // balance and shows sats that are no longer spendable.
-    if (offboardSats !== amountSats) {
-      bitcoinBalanceStore.holdArkadeOutgoingBalance("btc_rail_offboard_gross", offboardSats);
+    if (debitSats !== amountSats) {
+      bitcoinBalanceStore.holdArkadeOutgoingBalance("btc_rail_offboard_gross", debitSats);
     }
     bitcoinBalanceStore.clearArkadeOutgoingBalanceHold("btc_rail_offboard_success");
     if (txid) {
@@ -95,6 +102,9 @@ export async function boardOnchainToArkade(params: {
   toAddress: string;
   amountSats: number;
   onchainSpendableSats: number;
+  /** Awaited after signing, right before the broadcast (a prepared review's
+   * tap: a spend signed without a prompt still waits for it). */
+  beforeBroadcast?: () => Promise<void>;
 }): Promise<BoardOnchainToArkadeResult> {
   const toAddress = String(params.toAddress || "").trim();
   const amountSats = Math.max(0, Math.trunc(Number(params.amountSats)));
@@ -109,7 +119,11 @@ export async function boardOnchainToArkade(params: {
     throw new Error("amount exceeds available balance after fees");
   }
 
-  const result = await sendBitcoinOnchainFromMusig2({ toAddress, amountSats });
+  const result = await sendBitcoinOnchainFromMusig2({
+    toAddress,
+    amountSats,
+    ...(params.beforeBroadcast ? { onBeforeBroadcast: params.beforeBroadcast } : {}),
+  });
   if (result.txid) {
     void PendingBitcoinSendsStore.add({
       txid: result.txid,
@@ -138,6 +152,9 @@ export function formatArkadeOffboardError(error: unknown): string {
       return `Funds cannot be moved now. Try again in about ${remainingMinutes} min.`;
     }
     return "Funds cannot be moved now. Please try again later.";
+  }
+  if (isArkadeExitRepricedError(error)) {
+    return "The fees changed. Check the amount and try again.";
   }
   if (isArkadeMaxSendAmountError(error)) {
     return `Max ${Math.max(0, Math.trunc(error.maxAmountSats))} available`;

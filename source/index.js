@@ -4,10 +4,15 @@
 import "./lib/polyfills/stringIsWellFormed";
 // Must be the first library import (react-native-gesture-handler requirement).
 import "react-native-gesture-handler";
+// React Native 0.86 removed StyleSheet.absoluteFillObject, which the vendored
+// design system still reads at load. Restore it before App (and the DS) load.
+import "./lib/polyfills/styleSheetAbsoluteFillObject";
 // Web only (no-op on native): install Metro's async-bundle loader before the
 // rest of the graph evaluates, so a dependency's dynamic import() can fetch its
 // chunk instead of failing with "Requiring unknown module".
 import "./lib/web/installMetroAsyncRequire";
+// The whole app one notch larger (text and buttons); before any screen draws.
+import "./lib/ui/appScale";
 import { registerRootComponent } from "expo";
 import { getRandomBytes } from "expo-crypto";
 import "react-native-get-random-values";

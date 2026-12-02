@@ -175,6 +175,13 @@ type Props = {
   query?: string;
 };
 
+// Opening a history draws one screen of rows at once and the rest in batches
+// right after (Lennard, 24 Nov 2026: the history took seconds to open). The rows
+// are already in memory; drawing every one of them, each with its avatar, in
+// the frame the page opens was what held the page back.
+export const FIRST_ROWS = 20;
+export const MORE_ROWS = 40;
+
 const ActivityList: React.FC<Props> = ({
   active,
   items,
@@ -342,7 +349,20 @@ const ActivityList: React.FC<Props> = ({
       ]),
     [contactRows, query, personOf],
   );
-  const sections = useMemo(() => buildSections(shown), [shown]);
+  const [rowLimit, setRowLimit] = useState(FIRST_ROWS);
+  // Back to one screen on every open, set while rendering so the opening frame
+  // already has it; a closing page keeps its rows while it slides away.
+  const [openedActive, setOpenedActive] = useState(active);
+  if (active !== openedActive) {
+    setOpenedActive(active);
+    if (active) setRowLimit(FIRST_ROWS);
+  }
+  useEffect(() => {
+    if (!active || rowLimit >= shown.length) return;
+    const next = setTimeout(() => setRowLimit((limit) => limit + MORE_ROWS), 0);
+    return () => clearTimeout(next);
+  }, [active, rowLimit, shown.length]);
+  const sections = useMemo(() => buildSections(shown.slice(0, rowLimit)), [shown, rowLimit]);
 
   return (
     <>
@@ -377,7 +397,9 @@ const ActivityList: React.FC<Props> = ({
           <View key={section.key} direction="column" align="stretch" justify="start" gap="md">
             {section.label ? (
               <View paddingX="lg">
-                <Text size="lg" emphasis>
+                {/* A step under the page title, so the title reads first
+                    (Lennard, 24 Nov 2026: both at lg looked like equals). */}
+                <Text size="md" emphasis>
                   {section.label}
                 </Text>
               </View>

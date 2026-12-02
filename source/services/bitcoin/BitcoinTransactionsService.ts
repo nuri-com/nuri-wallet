@@ -4,9 +4,6 @@
 // and arkade SDK history. Returns a flat unified array of rows plus the
 // per-source raw data the screen needs for source-specific UI (explorer link,
 // classification) without re-issuing fetches.
-//
-// Pending purchases (Mercuryo) are NOT history transactions — they are local
-// UI state owned by the screen and stay there.
 
 import { getBitcoinTransactionsCacheKey } from "../balance/transactions/cacheKeys";
 import { getCacheValue } from "../balance/TransactionCacheService";

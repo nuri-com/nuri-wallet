@@ -7,23 +7,6 @@ import type { FiatCode } from "../../lib/tokens";
 export const HOME_GROUP_KEYS = ["onchain", "wallet", "visa"] as const;
 export type HomeGroupKey = (typeof HOME_GROUP_KEYS)[number];
 
-/** The home card a rail belongs to; deep links and rows name rails. */
-export function homeGroupOf(key: string | null | undefined): HomeGroupKey | null {
-  switch (key) {
-    case "onchain":
-    case "arkade":
-      return "onchain";
-    case "wallet":
-    case "dollar":
-      return "wallet";
-    case "visa":
-    case "iban":
-      return "visa";
-    default:
-      return null;
-  }
-}
-
 /** An overview group's figure, in the display currency. Unknown → "—". */
 export function overviewFigure(value: number | null, home: FiatCode): string {
   return formatFiat(value, home, { style: "glyph", grouped: false });

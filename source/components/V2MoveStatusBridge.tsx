@@ -23,6 +23,7 @@ import { resumeSwapKitV2Order } from "../services/swapkit/SwapKitV2PendingTracke
 import { type MoveFailureAttempt, moveFailureAttempt } from "../services/support/MoveFailureReport";
 import { keepFailedReportReachable } from "../services/support/keepFailedReportReachable";
 import MoveFailureSheet from "./MoveFailureSheet";
+import { movePillShown } from "./movePillShown";
 import { movePillSignature, v2MoveLabel } from "./v2MoveLabel";
 
 /**
@@ -90,6 +91,18 @@ export default function V2MoveStatusBridge(): React.ReactElement | null {
       return;
     }
     const signature = movePillSignature(visible, othersRunning);
+    // Running and completed moves are the history icon's spinner on the home
+    // (home.html), not a pill beside it.
+    if (!movePillShown(visible.phase)) {
+      shownRef.current = signature;
+      if (onScreenRef.current) toast.hide();
+      if (isTerminalMovePhase(visible.phase)) {
+        const settledId = visible.orderId;
+        const timer = setTimeout(() => forgetV2Move(settledId), 6000);
+        return () => clearTimeout(timer);
+      }
+      return;
+    }
     const offer = () => {
       // A signing/confirmation surface owns the screen while it is open.
       if (hasOpenSurface() || shownRef.current === signature) return;

@@ -3,8 +3,8 @@
 This repository contains a **specific web release and the source needed to rebuild it**.
 It is not the development repository, a demo, or a copy of the native applications.
 
-**Result for this snapshot:** all **103 release files** matched the live site when
-checked on **2026-11-26**. Building the reduced web source reproduced all **101
+**Result for this snapshot:** all **102 release files** matched the live site when
+checked on **2026-12-02**. Building the reduced web source reproduced all **100
 application files byte for byte**. The remaining two files are deployment metadata and
 the WAICT integrity manifest.
 
@@ -46,9 +46,9 @@ JavaScript, connect a wallet, sign transactions or deploy anything.
 For this snapshot, success prints:
 
 ```text
-PASS: 103 live files match release 1e79ab2799cf32060943e1de7b23fcee74c9032c
-WAICT manifest: /waict/7YE-pL2a0Fi0tmr7OKi31g
-Release manifest SHA-256: 69782038500325b82703f16bf2feaff61e0b10181ff8320ac40ad21b886b9ba8
+PASS: 102 live files match release 3006e004d804363b372ac56e6f24a3074d6ff970
+WAICT manifest: /waict/nB7lP2RJQU6N5uxQ_ov2j0
+Release manifest SHA-256: 6a34ebca4f349a6d45a2787adea864d91647614e82090edeeab8f1f7fd1dd987
 ```
 
 A failed request or mismatch produces a nonzero exit status. It is not proof of an
@@ -68,13 +68,13 @@ freshly downloaded from the same server. First identify the intended release.
 | [`waict.mjs`](waict.mjs) | Builds and validates the WAICT integrity manifest; the production deploy uses the same file. |
 | [`.github/workflows/attest.yml`](.github/workflows/attest.yml) | The public rebuild-and-sign workflow that runs for every release tag. |
 
-The release contains **8 Expo JavaScript chunks**, 2 other JavaScript files
-(nuri-service-worker.js, jsQR.js), HTML, CSS, assets, 3 JSON files and the WAICT integrity manifest.
-The full inventory is **103 files / 18,421,908 bytes**. Checking only the main
+The release contains **8 Expo JavaScript chunks**, 1 other JavaScript files
+(nuri-service-worker.js), HTML, CSS, assets, 3 JSON files and the WAICT integrity manifest.
+The full inventory is **102 files / 18,588,388 bytes**. Checking only the main
 JavaScript file would leave other executable code and resources unchecked.
 
 The source subset was selected from Metro's emitted module graph, not by guessing
-which filenames looked unused. Its **809 emitted project source/asset files** were
+which filenames looked unused. Its **848 emitted project source/asset files** were
 preserved byte for byte; necessary build inputs are included as well. Shared code
 or a runtime debug helper can remain if it is part of that graph. Operational tools,
 plan archives, native projects and deployment workflows are not in the current tree.
@@ -94,7 +94,7 @@ There are three distinct identifiers:
 **Release manifest SHA-256:**
 
 ```text
-69782038500325b82703f16bf2feaff61e0b10181ff8320ac40ad21b886b9ba8
+6a34ebca4f349a6d45a2787adea864d91647614e82090edeeab8f1f7fd1dd987
 ```
 
 Compute it independently with Node.js:
@@ -104,17 +104,17 @@ node -e 'const fs=require("node:fs"),crypto=require("node:crypto"); console.log(
 ```
 
 The main application bundle is
-[`index-589dfc3da83af496bdea0eacaae16255.js`](web/_expo/static/js/web/index-589dfc3da83af496bdea0eacaae16255.js).
+[`index-044cd000f331e21729f38ff541034dd9.js`](web/_expo/static/js/web/index-044cd000f331e21729f38ff541034dd9.js).
 Its SHA-256 is:
 
 ```text
-91cf471053848836f99d7dbf4f270db5fe1c89356f5126cbd23c8c2e9d55f40c
+eb45753f501cd88861f596a82b0303b8564db8226de810318a277a0e9667644d
 ```
 
 To compare it with the live site without cloning anything:
 
 ```sh
-curl -s https://app.nuri.com/_expo/static/js/web/index-589dfc3da83af496bdea0eacaae16255.js | shasum -a 256
+curl -s https://app.nuri.com/_expo/static/js/web/index-044cd000f331e21729f38ff541034dd9.js | shasum -a 256
 ```
 
 This checks one file. `node verify.mjs` checks all of them.
@@ -167,7 +167,7 @@ rejecting missing, extra or changed files.
 ```mermaid
 flowchart LR
     S["Published web source and build inputs"] --> B["Clean Expo web build"]
-    B --> R["101 rebuilt application files"]
+    B --> R["100 rebuilt application files"]
     W["Recorded web release"] --> M["release.json: path, size, SHA-256"]
     R --> C["Compare complete file sets and bytes"]
     M --> C
@@ -176,10 +176,10 @@ flowchart LR
     C --> P["Pass only when every application file matches"]
 ```
 
-### Why 101 rebuilt files but 103 release files?
+### Why 100 rebuilt files but 102 release files?
 
 `web/deployment.json` records deployment-time information, including the source SHA,
-release ID and timestamp. `web/waict/7YE-pL2a0Fi0tmr7OKi31g` is the WAICT integrity manifest written
+release ID and timestamp. `web/waict/nB7lP2RJQU6N5uxQ_ov2j0` is the WAICT integrity manifest written
 at deploy time. Expo produces neither file. Rebuild mode excludes **only those two
 files** from the expected build output; it does not silently ignore arbitrary
 differences. The WAICT manifest is then recomputed from the rebuilt files and must match
@@ -192,14 +192,14 @@ the resulting application bytes were then checked, not assumed to be unchanged.
 
 | Recorded evidence | Value |
 | --- | --- |
-| Application version | `0.113.0` |
-| Deployment ID | `pwa-1e79ab2799cf` |
-| Original deployment source | `1e79ab2799cf32060943e1de7b23fcee74c9032c` |
-| Deployment timestamp | `2026-11-26T13:15:50Z` |
-| Last complete live comparison for this snapshot | `2026-11-26` |
+| Application version | `0.116.1` |
+| Deployment ID | `pwa-3006e004d804` |
+| Original deployment source | `3006e004d804363b372ac56e6f24a3074d6ff970` |
+| Deployment timestamp | `2026-12-02T13:48:03Z` |
+| Last complete live comparison for this snapshot | `2026-12-02` |
 | Rebuild environment | GitHub Actions, Node `22.23.5`, npm `10.9.9`, clean directory |
 | Original production CI | nuri-expo Deploy PWA, Node 22 |
-| Rebuild result | All 101 application files byte-identical |
+| Rebuild result | All 100 application files byte-identical |
 
 This is observed reproduction for these inputs/environments, not a claim that every
 future operating system, toolchain or environment override will produce identical

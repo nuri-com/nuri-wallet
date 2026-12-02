@@ -78,11 +78,11 @@ function effectiveRpId(rpId: string): string {
   return rpId;
 }
 
-function utf8(text: string): Uint8Array {
+function utf8(text: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(text);
 }
 
-function randomBytes(length: number): Uint8Array {
+function randomBytes(length: number): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(length);
   crypto.getRandomValues(out);
   return out;
@@ -99,7 +99,7 @@ function toBase64Url(buffer: ArrayBuffer | Uint8Array): string {
   return toBase64(buffer).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function base64UrlToBytes(value: string): Uint8Array {
+function base64UrlToBytes(value: string): Uint8Array<ArrayBuffer> {
   let normalized = String(value || "")
     .replace(/-/g, "+")
     .replace(/_/g, "/");
@@ -133,7 +133,7 @@ function readPrfFirst(credential: PublicKeyCredential): Uint8Array | null {
 
 async function getAssertion(opts: {
   rpId: string;
-  challenge: Uint8Array;
+  challenge: Uint8Array<ArrayBuffer>;
   credIdB64u?: string | null;
   prfSalt?: string;
   /** Set only by the plain "sign in with any of my passkeys" restore. */
@@ -195,6 +195,9 @@ async function getAssertion(opts: {
 
 /** Web has no native PasskeyModule; parity export for shared call-sites. */
 export const isNativePasskeyLoginAvailable = (): boolean => false;
+
+/** Web runs ceremonies in the top-level page straight from the tap: no WebView bridge. */
+export const usesWebViewPasskeyBridge = (): boolean => false;
 
 export const createWalletPasskeyCredential = async (
   rpId: string,

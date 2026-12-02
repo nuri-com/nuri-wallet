@@ -51,11 +51,13 @@ import {
   storeAuthData,
 } from "../../lib/secureKeyStorage";
 import { submitSignedApproval } from "../../lib/wirex/bridgeCallback";
+import { isCardDetailsTransportFailure } from "../../lib/wirex/cardDetailsFailure";
 import {
-  CARD_DETAILS_RESULT_TRANSIENT_RETRIES,
-  cardDetailsFailureReason,
-  isCardDetailsTransportFailure,
-} from "../../lib/wirex/cardDetailsFailure";
+  type CardSdkCredentialStore,
+  type CardSdkCredentials,
+  cardDetailsConfirmationMessage,
+  createCardSdkCredentialStore,
+} from "../../lib/wirex/cardSdk";
 import {
   assertWirexVirtualCardNames,
   isWirexCardLast4,
@@ -117,6 +119,10 @@ interface WirexBankAccount {
   // The UK account's details; null on every other account.
   account_number?: string | null;
   sort_code?: string | null;
+  // The SWIFT row's receiving currency and the reference a wire must carry
+  // (banking.nuri.com 0.50.0, #264); absent on older servers.
+  currency?: string | null;
+  mandatory_reference?: string | null;
 }
 
 export interface WirexCard {
@@ -173,6 +179,8 @@ const RAW_STATUS_LOG_REDACT_KEYS = new Set([
   "bic",
   "account_number",
   "sort_code",
+  "mandatory_reference",
+  "account_holder",
   "last4",
   "pan",
   "card_number",
@@ -268,19 +276,11 @@ interface WithdrawalResultData {
   fx?: { status?: string; to?: string; trade_id?: string; error?: string };
 }
 
-// ── Card details reveal shapes (from nuri-wirex-mcp) ──────────────────
-interface CardDetailsStartData {
-  session_id: string;
-  approval_url: string;
-}
-
-interface CardDetailsResultData {
-  status?: string;
-  card_id?: string;
-  // Observed live shape: details = { card_number, expiry_date }; cvv = { cvv }.
-  // Kept permissive for the string/bare-string variants the backend may return.
-  details?: Record<string, unknown> | string | null;
-  cvv?: Record<string, unknown> | string | null;
+// ── PCI card SDK credentials (from nuri-wirex-mcp /card/sdk/credentials) ──
+interface CardSdkCredentialsData {
+  access_token?: string;
+  expires_at?: number | null;
+  action_token?: string;
 }
 
 // ── User read (from nuri-wirex-mcp) ───────────────────────────────────
@@ -445,20 +445,6 @@ export class WirexNonJsonResponseError extends Error {
 }
 
 /**
- * A card-details reveal failed. `reason` is a short, non-sensitive cause
- * (lib/wirex/cardDetailsFailure.ts) that support dumps can read instead of the
- * old bare `failed: error` (#1448). Never carries card data.
- */
-export class WirexCardDetailsError extends Error {
-  readonly reason: string;
-  constructor(reason: string, cause?: unknown) {
-    super(`${LOG_TAG} card details reveal failed: ${reason}`, { cause });
-    this.name = "WirexCardDetailsError";
-    this.reason = reason;
-  }
-}
-
-/**
  * The hosted withdrawal could not be started: no connection, a timeout or a
  * server error. Nothing was signed, so the withdrawal goes onchain instead.
  */
@@ -475,13 +461,6 @@ export class WirexWithdrawBusyError extends Error {
     super("wirex_withdraw_busy");
     this.name = "WirexWithdrawBusyError";
   }
-}
-
-export interface WirexCardDetailsResult {
-  cardId: string;
-  cardNumber: string | null;
-  expiry: string | null;
-  cvv: string | null;
 }
 
 // ── User read ─────────────────────────────────────────────────────────
@@ -590,30 +569,6 @@ export interface WirexIssuedCard {
   cardId: string;
   card: WirexCard | null; // present only when the server echoes the new card
   reconciled: boolean; // true = the card already existed (lost response), not newly created
-}
-
-// Map the raw reveal payload to the parsed card fields. `details` is an object
-// { card_number, expiry_date } (or a bare PAN string); `cvv` arrives nested as
-// { cvv } (or occasionally a bare string). SECURITY: values are never logged.
-function parseWirexCardDetails(
-  data: CardDetailsResultData,
-): Omit<WirexCardDetailsResult, "cardId"> {
-  const { details, cvv } = data;
-  const readString = (source: unknown, keys: string[]): string | null => {
-    if (source && typeof source === "object") {
-      const record = source as Record<string, unknown>;
-      for (const key of keys) {
-        const value = record[key];
-        if (typeof value === "string" && value.length > 0) return value;
-      }
-    }
-    return null;
-  };
-  const cardNumber =
-    typeof details === "string" ? details : readString(details, ["card_number", "pan", "number"]);
-  const expiry = readString(details, ["expiry_date", "expiry", "exp"]);
-  const cvvValue = typeof cvv === "string" ? cvv : readString(cvv, ["cvv", "code"]);
-  return { cardNumber, expiry, cvv: cvvValue };
 }
 
 // ── Bounded polling ────────────────────────────────────────────────────
@@ -756,6 +711,12 @@ class WirexService {
   // so a cold cache triggers exactly one biometric signature, not one per read.
   private readSessionInFlight: Promise<string> | null = null;
 
+  // The card SDK's tokens (#2070), held only while a card sheet uses them and
+  // dropped with the read session on sign-out.
+  readonly cardSdk: CardSdkCredentialStore = createCardSdkCredentialStore(() =>
+    this.getCardSdkCredentials(),
+  );
+
   private get restBaseUrl(): string {
     return wirexConfig.restBaseUrl;
   }
@@ -820,6 +781,7 @@ class WirexService {
   clearReadSession(): void {
     this.readSession = null;
     this.readSessionInFlight = null;
+    this.cardSdk.clear();
   }
 
   // ── Push binding (wirex namespace) ───────────────────────────────────
@@ -3077,108 +3039,37 @@ class WirexService {
     }
   }
 
-  // ── Public: reveal full card details (PAN/CVV) ───────────────────────
-  // Mirrors the onboard→sign→poll pattern: start a bridge session, sign the
-  // approval on-device, then poll until the backend returns the decrypted
-  // card payload, parsed into { cardNumber, expiry, cvv }. SECURITY: the parsed
-  // values are never logged. Live backend shape: details = { card_number,
-  // expiry_date }; cvv = { cvv } (occasionally a bare string) — handled below.
-  async revealCardDetails(params: {
-    wallet: string;
-    cardId: string;
-    credentialId?: string | null;
-  }): Promise<WirexCardDetailsResult> {
-    const { wallet, cardId, credentialId } = params;
-    console.log(`${LOG_TAG} revealCardDetails: starting`, { cardId });
-
-    // 1) Begin the reveal → approval_url to sign.
-    const start = await this.post<CardDetailsStartData>(wirexConfig.routes.cardDetailsStart, {
-      wallet,
-      card_id: cardId,
-      ...(credentialId ? { credential_id: credentialId } : {}),
+  // ── Public: credentials for Wirex's PCI card SDK ─────────────────────
+  // The SDK draws card number, expiry and CVV inside Wirex-owned rows and
+  // fetches them from Wirex itself, so the values never pass through our
+  // servers or this app (#2070). It needs the Wirex user token and a one-time
+  // GetCardDetails action token; the server mints both against the read
+  // session plus this device's signature of Wirex's GetCardDetails message
+  // (one sign, the same message the old reveal signed). Step-up like the old
+  // reveal (#1898): the user confirms the key right then, never the session
+  // cache.
+  // SECURITY: the tokens are never logged.
+  async getCardSdkCredentials(): Promise<CardSdkCredentials> {
+    const nonce = Math.floor(Date.now() / 1000);
+    const { address, signature } = await this.buildSigner({ stepUp: true })({
+      message: cardDetailsConfirmationMessage(nonce),
     });
-
-    // 2) Sign + submit the approval on-device.
-    await submitSignedApproval({
-      approvalUrl: start.approval_url,
-      sign: this.buildSigner({ stepUp: true }),
-      credentialIdB64u: credentialId ?? undefined,
-    });
-
-    // 3) Poll card/details/result until the payload is ready. Every failure
-    // here names its cause (#1448): server refusal with its code + HTTP status,
-    // a terminal status, a non-JSON answer, or a transport failure. The poll is
-    // a read, so a dropped connection is retried a couple of times before it
-    // counts. Transport retries have their own budget: they never use up one of
-    // the POLL_MAX_ATTEMPTS answers, so a drop near the end is still retried and
-    // named as transport instead of still_pending.
-    let transportFailures = 0;
-    let answers = 0;
-    while (answers < POLL_MAX_ATTEMPTS) {
-      let data: CardDetailsResultData;
-      try {
-        data = await this.get<CardDetailsResultData>(wirexConfig.routes.cardDetailsResult, {
-          session_id: start.session_id,
-        });
-        transportFailures = 0;
-      } catch (pollError) {
-        if (
-          !(pollError instanceof WirexApiError) &&
-          !(pollError instanceof WirexNonJsonResponseError) &&
-          isCardDetailsTransportFailure(pollError) &&
-          transportFailures < CARD_DETAILS_RESULT_TRANSIENT_RETRIES
-        ) {
-          transportFailures += 1;
-          await sleep(POLL_INTERVAL_MS);
-          continue;
-        }
-        throw this.cardDetailsPollError(pollError);
-      }
-      answers += 1;
-      // Only an actual payload counts as success. A terminal status without
-      // payload means Wirex rejected the reveal — throw so the caller shows
-      // its retry state instead of an empty details modal.
-      if (data.details != null || data.cvv != null) {
-        return { cardId, ...parseWirexCardDetails(data) };
-      }
-      if (data.status != null && data.status !== "pending" && data.status !== "waiting") {
-        throw new WirexCardDetailsError(
-          cardDetailsFailureReason({ kind: "terminal_status", status: String(data.status) }),
-        );
-      }
-      await sleep(POLL_INTERVAL_MS);
-    }
-    throw new WirexCardDetailsError(
-      cardDetailsFailureReason({ kind: "still_pending", attempts: POLL_MAX_ATTEMPTS }),
+    const data = await this.postAuthorized<CardSdkCredentialsData>(
+      wirexConfig.routes.cardSdkCredentials,
+      { nonce, signature },
+      { expectedWallet: address },
     );
-  }
-
-  // Maps a failed result poll to its non-sensitive cause. A refusal's raw server
-  // text is NOT kept as `cause` (it is arbitrary and could echo card data); only
-  // errors whose own message is ours (transport, non-JSON) are.
-  private cardDetailsPollError(error: unknown): WirexCardDetailsError {
-    if (error instanceof WirexApiError) {
-      return new WirexCardDetailsError(
-        cardDetailsFailureReason({
-          kind: "refused",
-          code: error.code,
-          httpStatus: error.httpStatus,
-        }),
-      );
+    if (!data.access_token || !data.action_token) {
+      throw new Error(`${LOG_TAG} card sdk credentials incomplete`);
     }
-    if (error instanceof WirexNonJsonResponseError) {
-      return new WirexCardDetailsError(
-        cardDetailsFailureReason({ kind: "non_json", httpStatus: error.httpStatus }),
-        error,
-      );
-    }
-    if (isCardDetailsTransportFailure(error)) {
-      return new WirexCardDetailsError(cardDetailsFailureReason({ kind: "transport" }), error);
-    }
-    if (error instanceof Error && error.message.endsWith("returned no data")) {
-      return new WirexCardDetailsError(cardDetailsFailureReason({ kind: "no_data" }), error);
-    }
-    return new WirexCardDetailsError(cardDetailsFailureReason({ kind: "unknown" }), error);
+    const expiresAt =
+      typeof data.expires_at === "number" && data.expires_at > 0 ? data.expires_at : null;
+    return {
+      wallet: address,
+      accessToken: data.access_token,
+      expiresAt,
+      actionToken: data.action_token,
+    };
   }
 
   // ── Public: the account's user record (read-session gated) ──

@@ -876,6 +876,8 @@ export async function arkadeBootstrapClaimRegister(
     username: string;
     client_signer_pubkey: string;
     evm_address?: string;
+    /** Proves evm_address at signup (#183); see services/arkade/internal/evmBindingSignature.ts. */
+    evm_address_signature?: string;
     arkade_address?: string;
     btc_address?: string;
     /** The inviter from an invite link; the server records it for a new user only. */
@@ -901,6 +903,8 @@ export async function arkadeLnurlRegister(
     client_pk33?: string;
     aggregated_pk33?: string;
     evm_address?: string;
+    /** Proves evm_address at signup (#183); see services/arkade/internal/evmBindingSignature.ts. */
+    evm_address_signature?: string;
     arkade_address?: string;
     btc_address?: string;
     /** The inviter from an invite link; the server records it for a new user only. */

@@ -17,6 +17,7 @@ import { LOG_EMOJI, errorWithId, logWithId } from "../../lib/OperationLogUtils";
 import { paymentTimed, paymentTimingMark } from "../../lib/paymentTiming";
 import { getCacheValue, setCacheValue } from "../balance/TransactionCacheService";
 import { noteV2MovePaid } from "./SwapKitV2MoveStatus";
+import { backgroundTimeSupported, holdBackgroundTime } from "../../lib/backgroundTime";
 import {
   type SwapKitV2Action,
   type SwapKitV2OrderId,
@@ -147,6 +148,27 @@ function v2ActionDeadlineError(actionId: string): SwapKitV2Error {
   const error = new SwapKitV2Error(
     `v2 action ${actionId} passed its deadline before anything was sent; request it again`,
     { code: "action_deadline_passed", retryable: false },
+  );
+  (error as unknown as Record<PropertyKey, unknown>)[SENT_NOTHING] = true;
+  return error;
+}
+
+// Orders the user backed out of (Close on a review whose payment has not left
+// yet). Read at every executor's broadcast boundary, so a step that was
+// already being prepared when the user closed sends nothing: the order is then
+// cancelled on the server, never funded after it.
+const userCancelledOrders = new Set<string>();
+
+/** The user backed out of this order (or that is over). See cancelSwapKitV2OrderByUser. */
+export function setV2OrderUserCancelled(orderId: string, cancelled: boolean): void {
+  if (cancelled) userCancelledOrders.add(String(orderId));
+  else userCancelledOrders.delete(String(orderId));
+}
+
+function v2UserCancelledError(actionId: string): SwapKitV2Error {
+  const error = new SwapKitV2Error(
+    `v2 action ${actionId} was cancelled by the user before anything was sent`,
+    { code: "user_cancelled", retryable: false },
   );
   (error as unknown as Record<PropertyKey, unknown>)[SENT_NOTHING] = true;
   return error;
@@ -528,7 +550,20 @@ export type SwapKitV2DispatchOptions = {
    *  boundary (markStarted), so a durable write the funding depends on (the
    *  tracker's sats hold) runs while the funding is prepared, never after the
    *  broadcast. A rejection refuses the broadcast. */
-  beforeFunding?: Promise<void>;
+  beforeFunding?: Promise<void> | (() => Promise<void>);
+  /**
+   * An order prepared while its review is still being read. Nothing of it is
+   * sent before `given` resolves (the user's tap); a rejection (they closed
+   * the review, or it went stale) refuses the send with nothing moved.
+   * `onConfirmed` then runs once, before the send: the order is the user's
+   * from here.
+   */
+  consent?: { given: () => Promise<void>; onConfirmed?: () => void };
+  /** Runs once a step that moved money has left the wallet and its evidence is
+   *  on disk: from here the wallet's own balance shows the spend, so anything
+   *  held against it in the meantime (the tracker's sats hold) must stop being
+   *  deducted on top. Must not throw. */
+  afterFunding?: () => void;
   /** Diagnostics only: called once, synchronously, right before a journaled
    *  action's durable evidence is re-submitted (the executor does not run).
    *  Must not throw; it cannot change what is submitted. */
@@ -556,6 +591,21 @@ export function assertExecutableActions(
  * Returns the refreshed order view from swap_submit.
  */
 export async function executeAndSubmitV2Action(
+  orderId: SwapKitV2OrderId,
+  action: SwapKitV2Action,
+  options: SwapKitV2DispatchOptions,
+): Promise<SwapKitV2OrderView> {
+  // Held from before the signature until the server has the evidence: if the
+  // user leaves right after signing, iOS still lets the step finish.
+  const releaseBackgroundTime = holdBackgroundTime("swap-step");
+  try {
+    return await runAndSubmitV2Action(orderId, action, options);
+  } finally {
+    releaseBackgroundTime();
+  }
+}
+
+async function runAndSubmitV2Action(
   orderId: SwapKitV2OrderId,
   action: SwapKitV2Action,
   options: SwapKitV2DispatchOptions,
@@ -659,9 +709,25 @@ export async function executeAndSubmitV2Action(
     if (deadlineMs <= Date.now()) throw v2ActionDeadlineError(actionId);
   };
   let markedStarted = false;
+  // A fresh action of an order the user backed out of sends nothing. A started
+  // one (reconciling) only reports what already left, so it always runs.
+  const refuseIfUserCancelled = () => {
+    if (!ctx.previouslyStarted && userCancelledOrders.has(String(orderId))) {
+      throw v2UserCancelledError(actionId);
+    }
+  };
   const markStarted = async () => {
     if (markedStarted) return;
-    await options.beforeFunding;
+    // A prepared order stops here until its review is confirmed. A started one
+    // (reconciling) only reports what already left and never waits.
+    if (options.consent && !ctx.previouslyStarted) {
+      await options.consent.given();
+      options.consent.onConfirmed?.();
+    }
+    await (typeof options.beforeFunding === "function"
+      ? options.beforeFunding()
+      : options.beforeFunding);
+    refuseIfUserCancelled();
     markedStarted = true;
     await markActionStarted(orderId, actionId);
     // The hold and the marker are awaited here, at the send itself, so they can
@@ -670,7 +736,13 @@ export async function executeAndSubmitV2Action(
     // sent nothing, so the marker is dropped below and the action stays
     // re-runnable. A started one (reconciling) never reaches this hook.
     if (!ctx.previouslyStarted) ctx.assertBeforeDeadline?.();
-    noteV2MovePaid(orderId);
+    // Checked again with nothing left to await before the send: a Close that
+    // landed while the marker was written still sends nothing.
+    refuseIfUserCancelled();
+    // Signed (the passkey, or the EVM key): where iOS lets the app finish the
+    // send and its report after the user leaves, nothing more needs them, so
+    // the review lets go here. Elsewhere it waits for the report below.
+    if (backgroundTimeSupported() && !isReRunnableApprove(action)) noteV2MovePaid(orderId);
   };
   ctx.markStarted = markStarted;
 
@@ -711,6 +783,11 @@ export async function executeAndSubmitV2Action(
   // PERSIST-BEFORE-SUBMIT: the evidence is durable before the network call, so
   // a crash mid-submit retries into the replay path above.
   await journalEvidence(orderId, actionId, evidence);
+  if (markedStarted && !isReRunnableApprove(action)) {
+    try {
+      options.afterFunding?.();
+    } catch {}
+  }
 
   logWithId(
     `${LOG_EMOJI.bitcoin} SwapKitV2.action`,
@@ -719,13 +796,18 @@ export async function executeAndSubmitV2Action(
     { source: `${SOURCE}#executeAndSubmitV2Action`, event: "FLOW", action: action.kind },
   );
 
-  return submitSwapKitV2Evidence({
+  const submitted = await submitSwapKitV2Evidence({
     orderId,
     recoveryKey: options.recoveryKey,
     actionId,
     idempotencyKey: action.idempotencyKey,
     ...evidence,
   });
+  // The payment is out AND the server knows: nothing left needs the app, so
+  // it may be closed. Not after an approve, which only lets the payment that
+  // follows it happen, and not for a step that moved nothing.
+  if (markedStarted && !isReRunnableApprove(action)) noteV2MovePaid(orderId);
+  return submitted;
 }
 
 async function executeV2Action(

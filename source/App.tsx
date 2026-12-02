@@ -1,5 +1,5 @@
-// biome-ignore lint/correctness/noUnusedImports: React needed for JSX fragments
-import React, { useState, useEffect, useCallback, useRef, useSyncExternalStore } from "react";
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from "react";
+import { resumeArkadeExitIfStarted } from "./services/arkade/ArkadeExitService";
 import { View, StyleSheet, Platform, Linking, AppState } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
@@ -15,6 +15,8 @@ import { View as DsView } from "@ds";
 import UnifiedHomeScreen from "./screens/home/UnifiedHomeScreen";
 import { openHomeRail } from "./screens/home/rails";
 import Wirex3dsApprovalHost from "./screens/wirex/Wirex3dsApprovalHost";
+import { ENS_PARENT_DOMAIN } from "./config/constants";
+import { applyVerifiedHomeHandle } from "./screens/home/homeIdentity";
 import PaymentReceivedModal from "./screens/bitcoin/components/PaymentReceivedModal";
 import { useArkadeReceiveUnlockMonitor } from "./screens/bitcoin/hooks/useArkadeReceiveUnlock";
 import { ARKADE_OPEN_UNLOCK_WALLET_EVENT } from "./services/arkade/ArkadeReceiveUnlockService";
@@ -30,7 +32,7 @@ import { parsePayIntent } from "./lib/pay/payIntent";
 import { queuePayIntent } from "./lib/pay/payIntentStore";
 import { payLinkBrowserUrl } from "./lib/pay/payAppHandoff";
 import { PAY_LINK_ORIGIN } from "./config/endpoints";
-import { hydrateAndResumeMercuryoOrders } from "./services/mercuryo/MercuryoPendingTracker";
+import { dropRetiredStores } from "./services/app/retiredStores";
 import {
   DEBUG_UI_ENABLED,
   DebugArkadeModal,
@@ -115,6 +117,8 @@ import {
   stopSupportUnreadSync,
 } from "./services/nostr/NostrUnreadSync";
 import { homeCurrencyService } from "./lib/currency/HomeCurrencyService";
+import { balanceUnitService } from "./lib/currency/balanceUnit";
+import { heldCurrencyService } from "./lib/currency/HeldCurrencyService";
 import { useAppLocale } from "./lib/i18n/useAppLocale";
 import { initializeLanguagePreference } from "./services/app/LanguagePreferenceService";
 import {
@@ -123,6 +127,7 @@ import {
 } from "./services/bitcoin/BitcoinBootstrapService";
 import {
   decideRestoreClientMatch,
+  recoveryStatusFromNostrBackupProof,
   restoreClientMatchDiagnostic,
 } from "./lib/auth/restoreClientMatch";
 import { arkadeRecoveryStatusForCredId } from "./services/arkade/ArkadeCredIdAccountService";
@@ -130,7 +135,12 @@ import { arkadeBootstrapClaimRegister, arkadeInfo } from "./services/arkade/Arka
 import { ArkadeRemoteIdentity } from "./services/arkade/ArkadeRemoteIdentity";
 import { getOrCreateArkadeIdentity } from "./services/arkade/internal/identity";
 import {
+  receiveOwnerCredId,
+  signEvmBindingIfUnlocked,
+} from "./services/arkade/internal/evmBindingSignature";
+import {
   restoreArkadeRecoveryBackup,
+  hasArkadeNostrExitBackup,
   isArkadeRecoveryBackupNotFoundError,
   primeRecoveryBackupKeyFromPrf,
   runLazyCredPubkeyBackfill,
@@ -437,6 +447,9 @@ function WalletApp() {
     // Same reason: signing the EVM address proof (#1708) reads the EVM key,
     // silent from the warm cache.
     runEvmAddressProof();
+    // A started emergency withdrawal (#1627) keeps going: it needs no key and
+    // no prompt, only the app running to send each step once the last confirms.
+    void resumeArkadeExitIfStarted().catch(() => {});
   }, []);
 
   useEffect(
@@ -636,13 +649,11 @@ function WalletApp() {
     if (SWAPKIT_ENABLED) void runLegacyArkadeRefunds();
   }, [isSignedInWithPRF, isAppActive, biometricLockVisible]);
 
-  // Mercuryo checkout runs in the OS browser, so a purchase is only observable
-  // through the provider's status endpoint. Resuming on every foreground is what
-  // lets a purchase survive the sheet closing or the app being killed mid-checkout.
+  // Rows an older version left in stores of removed features can never finish:
+  // they are deleted, never shown as pending.
   useEffect(() => {
-    if (!isSignedInWithPRF || !isAppActive) return;
-    void hydrateAndResumeMercuryoOrders();
-  }, [isSignedInWithPRF, isAppActive]);
+    void dropRetiredStores().catch(() => {});
+  }, []);
 
   // One read at launch seeds the support badge; every later refresh rides the
   // foreground sync started in the AppState handler above.
@@ -820,9 +831,16 @@ function WalletApp() {
     // Auto-open Welcome (sign-in) WebView on launch if not signed in
     (async () => {
       try {
-        // The stored language and display currency apply before the first
-        // frame, so nothing renders in the device language and then flips.
-        await Promise.all([homeCurrencyService.initialize(), initializeLanguagePreference()]);
+        // The stored language, display currency and cash currency apply before
+        // the first frame, so nothing renders in the device language and then
+        // flips. The cash currency never follows the display one (it is purely
+        // display), so the two load side by side.
+        await Promise.all([
+          homeCurrencyService.initialize(),
+          heldCurrencyService.initialize(),
+          balanceUnitService.initialize(),
+          initializeLanguagePreference(),
+        ]);
         setCurrencyReady(true);
         // A logout whose wipe was not verified is finished before anything
         // reads the keychain: the old wallet never opens again, and the device
@@ -1473,6 +1491,11 @@ function WalletApp() {
         } finally {
           zeroize(prfForBootstrap);
         }
+        // The wallet's Nostr key, derived in memory: it reads this wallet's
+        // Nostr backup when the Nuri server can't answer (#1626, #1630).
+        const restoreNostrKey = deriveNostrKeypairFromBitcoinKey(
+          bootstrapResult.bitcoinPrivateKey,
+        ).sk;
         try {
           console.log(
             "[App:handleStatelessPayload] Completed PRF bootstrap via deriveWalletRootsFromPrf",
@@ -1508,7 +1531,29 @@ function WalletApp() {
             } catch (gateErr) {
               const msg = gateErr instanceof Error ? gateErr.message : String(gateErr);
               console.error("[App:handleStatelessPayload] restore gate: query failed", msg);
-              throw gateErr;
+              // Nuri can't be asked (#1626). A Nostr exit backup that this
+              // passkey opens and that names this client key is an Arkade
+              // account's own backup, so the restore goes on from it.
+              const prfForGate = new Uint8Array(payload.prf);
+              let nostrBackupOk = false;
+              try {
+                nostrBackupOk = await hasArkadeNostrExitBackup(
+                  prfForGate,
+                  restoreNostrKey,
+                  bootstrapResult.bitcoinPublicKey,
+                );
+              } finally {
+                zeroize(prfForGate);
+              }
+              if (!nostrBackupOk) throw gateErr;
+              console.log(
+                "[App:handleStatelessPayload] restore gate: server down, Nostr backup found",
+              );
+              // The backup names this client key, so the binding the #1086
+              // gate below asks for is proven here without the server.
+              recoveryStatus = recoveryStatusFromNostrBackupProof() as NonNullable<
+                typeof recoveryStatus
+              >;
             }
             console.log("[App:handleStatelessPayload] restore gate: result", {
               hasRecoveryBlock: recoveryStatus !== null,
@@ -1706,7 +1751,7 @@ function WalletApp() {
             }
             try {
               const { summary: restoreSummary, passkeyCredPubkeyB64u: restoredCredPubkey } =
-                await restoreArkadeRecoveryBackup(identity, payload.credIdB64u);
+                await restoreArkadeRecoveryBackup(identity, payload.credIdB64u, restoreNostrKey);
               console.log("[App:handleStatelessPayload] Arkade recovery backup restored", {
                 items: restoreSummary.storageItemCount,
                 hardModeComplete: restoreSummary.hardModeComplete,
@@ -1781,7 +1826,11 @@ function WalletApp() {
           if (arkadeRestoreRetryAfterKeyPersist) {
             try {
               const { summary: restoreSummary, passkeyCredPubkeyB64u: restoredCredPubkey } =
-                await restoreArkadeRecoveryBackup(new ArkadeRemoteIdentity(), payload.credIdB64u);
+                await restoreArkadeRecoveryBackup(
+                  new ArkadeRemoteIdentity(),
+                  payload.credIdB64u,
+                  restoreNostrKey,
+                );
               arkadeRestoreFailed = false;
               console.log(
                 "[App:handleStatelessPayload] Arkade recovery backup restored after key persist",
@@ -1863,6 +1912,7 @@ function WalletApp() {
           if (bootstrapResult) {
             zeroize(bootstrapResult.bitcoinPrivateKey);
             zeroize(bootstrapResult.ethereumPrivateKey);
+            zeroize(restoreNostrKey);
           }
         }
       } catch (e) {
@@ -1901,10 +1951,19 @@ function WalletApp() {
           getBitcoinAddress(),
           getPendingReferrer(),
         ]);
+        // The server takes an EVM address only with its signature (#183). The
+        // key is unlocked right after the wallet was created; if not, the
+        // address is left out and the next profile sync adds it.
+        const evmAddressSignature = await signEvmBindingIfUnlocked(
+          evmAddress,
+          receiveOwnerCredId(identity),
+        );
         const registration = await arkadeBootstrapClaimRegister(bootstrapAssertion, {
           username,
           client_signer_pubkey: publicContext.clientPk33,
-          ...(evmAddress ? { evm_address: evmAddress } : {}),
+          ...(evmAddress && evmAddressSignature
+            ? { evm_address: evmAddress, evm_address_signature: evmAddressSignature }
+            : {}),
           ...(btcAddress ? { btc_address: btcAddress } : {}),
           ...(referrer ? { referrer } : {}),
         });
@@ -2120,7 +2179,7 @@ function WalletApp() {
           mounted (cold launch, between screens) — every fullscreen surface,
           legacy included, paints its own background on top. */}
           <DsView chrome="canvas" direction="column" align="stretch" fill="grow-shrink">
-            <StatusBar style="dark" translucent backgroundColor="transparent" />
+            <StatusBar style="dark" />
 
             {/* One screen. Everything the three tabs used to own is reachable
               from here; the balances come from the headless drivers, so nothing
@@ -2276,13 +2335,7 @@ function WalletApp() {
           <PleaseUpdateAppModal
             visible={updateModalVisible}
             storeUrl={IOS_APP_STORE_URL}
-            description={
-              updateModalVersion
-                ? t("modal.PleaseUpdateAppModal.updateRequiredDescription", {
-                    version: updateModalVersion,
-                  })
-                : undefined
-            }
+            version={updateModalVersion}
           />
 
           {/* Claim screen for an incoming Arkade Lightning payment. Rendered at
@@ -2302,7 +2355,12 @@ function WalletApp() {
           {/* BiometricLockModal registers its overlay layer when it becomes
           visible, stacking above anything open at that moment. Screen-level
           modals are dismissed via resetMainScreensUi() before it is shown. */}
-          <BiometricLockModal visible={biometricLockVisible} />
+          <BiometricLockModal
+            visible={biometricLockVisible}
+            username={
+              applyVerifiedHomeHandle(null, signedInHandle, ENS_PARENT_DOMAIN)?.username ?? null
+            }
+          />
 
           {/* Desktop browsers get a "scan to open on your phone" block over the
           whole app — Nuri is a mobile wallet. Touch devices are never gated.

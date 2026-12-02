@@ -14,9 +14,9 @@
 // Wallet helper — so a screen gets one `closeAll()` for its reset path instead
 // of having to remember each of them.
 //
-// SECURITY: no card data is stored here. PAN / expiry / CVV / PIN stay inside
-// useWirexCardReveal / useWirexAppleWallet, in memory only while their sheet is
-// open, with the generation guards those hooks own. Nothing here is logged.
+// SECURITY: no card data exists in the app at all: card number, expiry and CVV
+// are drawn by Wirex's PCI SDK inside its own rows (#2070). Nothing here is
+// logged.
 //
 // .tsx rather than .ts: closing a card confirms itself with a DS Alert rendered
 // into the toast host — the sheet is gone by then and the card silently drops
@@ -70,11 +70,9 @@ export type WirexCardLifecycle = {
 export function useWirexCardLifecycle(snapshot: WirexCardState): WirexCardLifecycle {
   // Top-anchored, auto-dismissing DS toast (same runtime as the Copied toast).
   const toast = useToast();
-  // The details sheet's open/tab state and its card secrets, including the
-  // generation guards that keep a slow reveal from repopulating them after close.
+  // The details sheet's open/tab state and the card it shows.
   const reveal = useWirexCardReveal();
-  // Apple Wallet helper (manual add). SECURITY: PAN/expiry/CVV held in memory
-  // only while the sheet is open, cleared on close — same posture as the reveal.
+  // Apple Wallet helper (manual add), showing the card through the same SDK rows.
   const appleWallet = useWirexAppleWallet();
   // Close-attempt failure, shown only on the close confirm page. Kept here (not
   // in the service's actionError) so it can't leak into the freeze alert.
@@ -122,18 +120,18 @@ export function useWirexCardLifecycle(snapshot: WirexCardState): WirexCardLifecy
     reveal.reveal,
   ]);
 
-  // Manual "Add to wallet": reveal the PAN (one biometric signing), auto-copy it
-  // so the paste is ready, and show the manual steps. Wirex has no in-app
-  // provisioning anywhere, so every platform does the same thing — copy the
-  // number and open the wallet app — and the row is offered wherever there is a
-  // usable card to add.
+  // Manual "Add to wallet": show the card in the SDK rows (one biometric
+  // signing), where the user copies the number, plus the manual steps. Wirex has
+  // no in-app provisioning anywhere, so every platform does the same thing
+  // (copy the number and open the wallet app), and the row is offered wherever
+  // there is a usable card to add.
   const openAppleWallet = useMemo<(() => void) | undefined>(() => {
     if (!cardReady) return undefined;
     const cardId = activeCard?.id;
     if (!cardId || !snapshot.card?.id) return undefined;
     // Adding to a wallet reveals the PAN: same gate as the reveal.
     if (!mayRevealCardSecrets(snapshot.isAccountBlocked, cardId)) return undefined;
-    return () => void appleWallet.open(cardId);
+    return () => appleWallet.open(cardId);
   }, [cardReady, activeCard?.id, snapshot.card?.id, snapshot.isAccountBlocked, appleWallet.open]);
 
   const issueNewCard = useCallback(() => {
