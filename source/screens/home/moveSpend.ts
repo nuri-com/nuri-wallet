@@ -43,6 +43,24 @@ export function moveSourceAmount(input: {
   return Math.round(typed * scale) === Math.round(available * scale) ? available : typed;
 }
 
+/**
+ * Whether an exit of `sourceAmount` is more than the Lightning balance allows.
+ * The exit's maximum spends every coin net of its fees, so an amount at or
+ * under it plus its fee never exceeds the balance; an amount whose coins would
+ * leave change the operator refuses costs `Infinity`. The source figure (the
+ * balance less the node's change floor) is not the bound: spending everything
+ * leaves no change (#2122).
+ */
+export function moveExitOverBalance(input: {
+  sourceAmount: number;
+  spendSats: number;
+  exitMaxSats: number | null;
+}): boolean {
+  const { sourceAmount, spendSats, exitMaxSats } = input;
+  if (!Number.isFinite(spendSats)) return true;
+  return exitMaxSats !== null && sourceAmount > exitMaxSats;
+}
+
 /** Whether a move leaves Arkade by a collaborative exit: every arkade -> onchain move. */
 export function moveExits(fromKey?: string | null, toKey?: string | null): boolean {
   return fromKey === "arkade" && toKey === "onchain";

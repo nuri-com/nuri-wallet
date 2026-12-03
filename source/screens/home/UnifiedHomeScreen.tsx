@@ -2316,7 +2316,10 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
                 toAddress,
                 amountSats: sats,
                 maxDebitSats: reviewed.debitSats,
-                ...(consent ? { onBeforeBroadcast: () => consent.whenConfirmed() } : {}),
+                // `given`, not `whenConfirmed`: it also marks the review ready.
+                // An exit asks for no passkey before it is submitted, so
+                // nothing else would ever let the button be tapped (#2122).
+                ...(consent ? { onBeforeBroadcast: () => consent.given() } : {}),
               }),
             null,
             {
@@ -2347,7 +2350,9 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
               toAddress,
               amountSats: sats,
               onchainSpendableSats,
-              ...(consent ? { beforeBroadcast: () => consent.whenConfirmed() } : {}),
+              // `given`: a spend signed without a prompt still marks the review
+              // ready and waits for its tap (#2122).
+              ...(consent ? { beforeBroadcast: () => consent.given() } : {}),
             }),
           null,
           {
@@ -2554,9 +2559,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   // one is never swapped away), so money held in the other one stays on the
   // home as its own row instead of being hidden.
   // Highest value on top, as on dev (each row compared in the home currency).
-  // Bitcoin by name and logo, so nobody has to know what Lightning is (#2094):
-  // a lone Lightning balance is just "Bitcoin"; beside an onchain balance the
-  // two read "Bitcoin Lightning" and "Bitcoin", as in every balance picker.
+  // The Lightning balance is always "Bitcoin Lightning", also when it is the
+  // only bitcoin balance (#2122): "Move to Bitcoin first" names the onchain one.
   const onchainRowShown = onchainActive && onchainSats > 0;
   const walletBlockRowsUnsorted: (WalletBlockRow & { homeValue: number | null })[] = [
     cashRow(mainCash),
@@ -2565,11 +2569,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       key: "arkade",
       homeValue: arkadeSats === 0 ? 0 : satsToHome(arkadeSats),
       image: BTC_LOGO,
-      label: t(
-        onchainRowShown
-          ? "screen.HomeScreen.railBitcoinLightning"
-          : "screen.HomeScreen.railBitcoin",
-      ),
+      label: t("screen.HomeScreen.railBitcoinLightning"),
       // One line per row (Lennard, 24 Nov 2026): the sats line under the
       // converted value made bitcoin rows taller than the cash row.
       value: inBitcoin ? satsGlyph(arkadeSats) : homeGlyph(satsToHome(arkadeSats)),
@@ -2738,7 +2738,16 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         // Every balance a payment can come from tops the card up (#2091): the
         // cash currency is a plain transfer, bitcoin and the other stable are
         // priced swaps into the card's settlement currency. Cash is the default.
-        onTopUp={() => openLockedMove(mainCash, "visa", "to", sendBalances)}
+        // Bitcoin Lightning has no route to the card's stable (swapkit #467), so
+        // it is no top-up source (#2122).
+        onTopUp={() =>
+          openLockedMove(
+            mainCash,
+            "visa",
+            "to",
+            sendBalances.filter((balance) => balance !== "arkade"),
+          )
+        }
         onWithdraw={() => openLockedMove("visa", mainCash, "to", ["visa"])}
         onCardDetails={openCardDetails}
         onBankDetails={openBankDetails}

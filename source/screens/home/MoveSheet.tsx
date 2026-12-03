@@ -58,6 +58,7 @@ import { useFiatAmountInput } from "../../lib/useFiatAmountInput";
 import type { SwapAssetId } from "../../services/swapkit/SwapContract";
 import {
   moveSourceAmount,
+  moveExitOverBalance,
   moveExits,
   moveSourceCeiling,
   moveSpendAmount,
@@ -553,8 +554,11 @@ const MoveSheet: React.FC<Props> = ({
   const exitsNow = moveExits(from?.key, to?.key);
   const overBalance =
     exitsNow && exitSpend
-      ? !Number.isFinite(spendAmount) || (exitMax !== null && sourceAmount > exitMax)
+      ? moveExitOverBalance({ sourceAmount, spendSats: spendAmount, exitMaxSats: exitMax })
       : from?.available != null && spendAmount > from.available;
+  // An exit's fee is unknown until the operator's fees and the coins are read:
+  // the CTA waits for it rather than let the balance itself be typed and sent.
+  const exitCostUnknown = exitsNow && !exitSpend;
   // A source whose balance has not been read yet states no ceiling. That is not
   // "no limit": running a move against a figure nobody knows spends money the
   // rail may not hold, so the CTA waits for the read instead of guessing.
@@ -772,6 +776,7 @@ const MoveSheet: React.FC<Props> = ({
       !hasAmount ||
       overBalance ||
       unknownBalance ||
+      exitCostUnknown ||
       boundBlock ||
       arkadeToStable
     )
@@ -826,11 +831,14 @@ const MoveSheet: React.FC<Props> = ({
             })
           : overBalance
             ? t("screen.SepaAmountConfirmationModal.insufficientHint")
-            : t("component.SendReviewSheet.review");
+            : exitCostUnknown
+              ? t("component.SendReviewSheet.preparing")
+              : t("component.SendReviewSheet.review");
   const ctaDisabled =
     !pairChosen ||
     !hasAmount ||
     unknownBalance ||
+    exitCostUnknown ||
     // The message beside a live button is a button that does nothing: `next()`
     // returns immediately on an over-balance amount, so the CTA has to say so.
     overBalance ||
@@ -894,11 +902,15 @@ const MoveSheet: React.FC<Props> = ({
 
   // What leaves and what arrives, as the review states them: the bitcoin
   // figures carry their value in the display currency after them.
+  // A Lightning <-> Onchain move delivers the amount and its fee comes on top,
+  // so what leaves is the two together (#2122).
   const quotedSend = quotedFrom
     ? (shownQuote?.sendAmount ?? sourceAmount)
     : reviewPriced && shownQuote
       ? shownQuote.sendAmount
-      : sourceAmount;
+      : btcTransfer && btcCost
+        ? btcCost.receiveSats + btcCost.feeSats
+        : sourceAmount;
   // The order's own figure once it is prepared (never above what was quoted:
   // the wallet refuses that).
   const sentValue =
