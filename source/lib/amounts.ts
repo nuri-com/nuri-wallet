@@ -13,6 +13,17 @@ export const parseEurAmount = (text: string): number => {
   return euros;
 };
 
+// A typed money amount: digits with at most two decimals, a comma read as the
+// decimal point, a trailing point kept while the user is still typing.
+export const clampCentsInput = (raw: string): string => {
+  const s = raw.replace(/,/g, ".");
+  const match = s.match(/^(\d+)(?:\.(\d*))?/);
+  if (!match) return "";
+  const decimals = (match[2] ?? "").replace(/\D/g, "").slice(0, 2);
+  if (s.includes(".") && !decimals) return `${match[1]}.`;
+  return decimals ? `${match[1]}.${decimals}` : match[1];
+};
+
 export const parseFiatAmount = (value: unknown): number => {
   const parsed = Number.parseFloat(String(value || "").trim());
   return Number.isFinite(parsed) ? parsed : 0;
@@ -58,4 +69,21 @@ export const stableAmountText = (value: number): string => {
 export const formatBalance = (amount: number) => {
   const [whole, decimal] = amount.toFixed(2).split(".");
   return { whole, decimal };
+};
+
+/**
+ * Prefill for an amount carried in by a payment QR. The exact string is what
+ * gets sent; the display is capped to 2 decimals. The balance plays no part:
+ * an amount above it is still shown, and the send screen blocks its CTA with
+ * the over-balance hint (#1486). Clearing it left the user with an empty field
+ * and no reason why.
+ */
+export const scannedAmountPrefill = (
+  scanned: string | null | undefined,
+): { exact: string | null; display: string } => {
+  const numeric = scanned != null ? Number(scanned) : 0;
+  if (scanned == null || !Number.isFinite(numeric) || numeric <= 0) {
+    return { exact: null, display: "" };
+  }
+  return { exact: scanned, display: truncateDecimalString(scanned, 2) };
 };

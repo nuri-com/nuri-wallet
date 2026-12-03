@@ -8,7 +8,6 @@ import { FlatList, View as RNView, StyleSheet } from "react-native";
 import {
   Button,
   ButtonText,
-  Footer,
   Header,
   IconButton,
   Text,
@@ -35,6 +34,7 @@ import {
   createNip04DirectMessage,
   createNip17GiftWrap,
   getOrCreateNostrKeypair,
+  isUsableNostrKeypair,
   NOSTR_KINDS,
   normalizeNostrPubkey,
   openNip04DirectMessage,
@@ -47,7 +47,7 @@ import { setCachedSupportUnreadCount, getSupportUnreadCount } from "../lib/nostr
 import { getAuthData, getEthereumAddress, storeAuthData } from "../lib/secureKeyStorage";
 import { ensureDmRelayListPublished } from "../services/nostr/NostrDmRelayListService";
 import { sendSupportDump } from "../services/support/SupportDumpService";
-import { hasAbortedTeardown, requestUserLogout } from "../services/app/UserLogoutService";
+import { requestUserLogout } from "../services/app/UserLogoutService";
 import LogoutConfirmSheet from "./LogoutConfirmSheet";
 import { logWithId, LOG_EMOJI } from "../lib/OperationLogUtils";
 import { t } from "../lib/i18n";
@@ -119,6 +119,7 @@ type Props = {
 const LOCAL_BACKUP_RELAY = String(process.env.EXPO_PUBLIC_NOSTR_BACKUP_RELAY || "").trim();
 
 import { DEFAULT_NOSTR_RELAYS } from "../config/endpoints";
+import AppFooter from "./AppFooter";
 const DEFAULT_RELAYS = [LOCAL_BACKUP_RELAY, ...DEFAULT_NOSTR_RELAYS].filter(Boolean);
 
 const SUPPORT_CONTACT_LABEL = "Nuri";
@@ -307,7 +308,6 @@ const NostrChatModal: React.FC<Props> = ({
   );
   const [switchingPasskey, setSwitchingPasskey] = useState(false);
   const [showSwitchPasskeyConfirm, setShowSwitchPasskeyConfirm] = useState(false);
-  const [switchPasskeyBlocked, setSwitchPasskeyBlocked] = useState(hasAbortedTeardown);
   const [protocolByContact, setProtocolByContact] = useState<Record<string, ContactProtocol>>({});
   const [deliveryByMessageId, setDeliveryByMessageId] = useState<
     Record<string, "pending" | "sent" | "failed">
@@ -337,7 +337,11 @@ const NostrChatModal: React.FC<Props> = ({
         credPubkeyB64u: result.credPubkeyB64u ?? "",
       });
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
+      // Plain copy on screen, the native module's text only in the log (#1383).
+      console.warn("[NostrChatModal] native passkey create failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      setStatus(t("screen.NostrChatModal.passkeyCreateFailed"));
     } finally {
       setNativePasskeyBusy(false);
     }
@@ -716,6 +720,11 @@ const NostrChatModal: React.FC<Props> = ({
 
   useEffect(() => {
     let cancelled = false;
+    // Drop the previous open's keys first. A blocked-restore keypairOverride is wiped
+    // (zeroized) by App when the chat closes, and the fresh pair below only lands after
+    // a later render, so a send on reopen would otherwise sign with that zeroed key
+    // ("invalid scalar: out of range", #2017).
+    setKeys(null);
     if (!visible) return;
     logWithId(
       `${LOG_EMOJI.auth} Support.chat`,
@@ -731,6 +740,12 @@ const NostrChatModal: React.FC<Props> = ({
       try {
         const pair = keypairOverride ?? (await getOrCreateNostrKeypair());
         if (!cancelled) {
+          if (!isUsableNostrKeypair(pair)) {
+            // Never sign with a wiped key; say so instead of failing every send.
+            console.warn("[NostrChatModal] key load failed", { error: "unusable keypair" });
+            setStatus(t("screen.NostrChatModal.keyError"));
+            return;
+          }
           if (!keypairOverride) {
             try {
               await storeAuthData(NOSTR_PUBKEY_CACHE_KEY, pair.pkHex);
@@ -752,12 +767,11 @@ const NostrChatModal: React.FC<Props> = ({
         }
       } catch (e: unknown) {
         if (!cancelled) {
-          const msg = e instanceof Error ? e.message : null;
-          setStatus(
-            msg
-              ? t("screen.NostrChatModal.keyErrorWithMessage", { message: msg })
-              : t("screen.NostrChatModal.keyError"),
-          );
+          // The error text stays in the log, never on screen (#1383).
+          console.warn("[NostrChatModal] key load failed", {
+            error: e instanceof Error ? e.message : String(e),
+          });
+          setStatus(t("screen.NostrChatModal.keyError"));
         }
       }
     })();
@@ -1114,7 +1128,7 @@ const NostrChatModal: React.FC<Props> = ({
       setStatus(t("screen.NostrChatModal.openNuriChatToShareLogs"));
       return;
     }
-    if (!keys) {
+    if (!isUsableNostrKeypair(keys)) {
       setStatus(t("screen.NostrChatModal.keysNotReadyYet"));
       return;
     }
@@ -1439,9 +1453,9 @@ const NostrChatModal: React.FC<Props> = ({
   ]);
 
   const handleSend = (override?: unknown) => {
-    if (!keys) {
+    if (!isUsableNostrKeypair(keys)) {
       setStatus(t("screen.NostrChatModal.keysNotReady"));
-      console.warn("[NostrChatModal] Send failed: keys not ready");
+      console.warn("[NostrChatModal] Send failed: keys not ready", { wiped: Boolean(keys) });
       return;
     }
     if (!activeRecipient) {
@@ -1479,12 +1493,11 @@ const NostrChatModal: React.FC<Props> = ({
         markContactProtocol(activeRecipient, "giftwrap");
       }
     } catch (error: unknown) {
-      const errMsg = error instanceof Error ? error.message : null;
-      setStatus(
-        errMsg
-          ? t("screen.NostrChatModal.sendErrorWithMessage", { message: errMsg })
-          : t("screen.NostrChatModal.sendError"),
-      );
+      // The error text stays in the log, never on screen (#1383).
+      console.warn("[NostrChatModal] message encrypt failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      setStatus(t("screen.NostrChatModal.sendError"));
       return;
     }
 
@@ -1680,6 +1693,8 @@ const NostrChatModal: React.FC<Props> = ({
     const msg = autoSendMessage?.trim();
     if (!msg || autoSentRef.current) return;
     if (!keys || !supportHex || activeRecipient !== supportHex) return;
+    // A wiped key would fail and burn the one-off send; wait for the fresh pair.
+    if (!isUsableNostrKeypair(keys)) return;
     autoSentRef.current = true;
     handleSend(msg);
   }, [visible, autoSendMessage, keys, supportHex, activeRecipient]);
@@ -1727,16 +1742,12 @@ const NostrChatModal: React.FC<Props> = ({
           ? t("screen.NostrChatModal.shareLogsFailed")
           : t("screen.NostrChatModal.shareLogsLabel");
 
-  const handleSwitchPasskey = async () => {
+  const handleSwitchPasskey = () => {
     if (switchingPasskey) return;
     setSwitchingPasskey(true);
-    setStatus(null);
-    const result = await requestUserLogout();
-    if (result === "blocked") {
-      setSwitchPasskeyBlocked(true);
-      setStatus(t("screen.NostrChatModal.switchPasskeyFailed"));
-      setSwitchingPasskey(false);
-    }
+    void requestUserLogout().then((result) => {
+      if (result === "failed") setSwitchingPasskey(false);
+    });
   };
 
   return (
@@ -1819,12 +1830,12 @@ const NostrChatModal: React.FC<Props> = ({
                 accent="lilac"
                 onPress={() => EventBus.emit("app:openInternalLink", V1_WALLET_MIGRATION_LINK)}
               >
-                <ButtonText>Migrate Funds</ButtonText>
+                <ButtonText>{t("screen.NostrChatModal.migrateFunds")}</ButtonText>
               </Button>
             ) : keypairOverride && onCreatePasskey && autoSentRef.current ? (
               <View direction="column" align="stretch" gap="sm">
                 <ChatBubble outgoing={false} highlight>
-                  We updated Nuri, please create a new passkey here.
+                  {t("screen.NostrChatModal.newPasskeyPrompt")}
                 </ChatBubble>
                 {isNativePasskeyLoginAvailable() ? (
                   <Button
@@ -1834,12 +1845,12 @@ const NostrChatModal: React.FC<Props> = ({
                     disabled={nativePasskeyBusy}
                     onPress={() => void handleNativeCreatePasskey()}
                   >
-                    <ButtonText>Create Passkey Wallet</ButtonText>
+                    <ButtonText>{t("screen.PasskeyLoginScreen.passkeyButton")}</ButtonText>
                   </Button>
                 ) : (
                   <PasskeyWebAuthnPrfView
                     mode="create"
-                    buttonLabel="Create Passkey Wallet"
+                    buttonLabel={t("screen.PasskeyLoginScreen.passkeyButton")}
                     label={newPasskeyLabel}
                     onAttemptStart={() => setStatus(null)}
                     onCreateResult={onCreatePasskey}
@@ -1855,15 +1866,7 @@ const NostrChatModal: React.FC<Props> = ({
       {/* The composer is a direct panel child, not wrapped in a manual
         keyboard-padding view: the DS Modal already shrinks the panel by the
         keyboard, so any padding here would double-offset it. */}
-      <Footer
-        safeAreaBottom
-        chrome="canvas"
-        direction="column"
-        align="stretch"
-        gap="sm"
-        paddingBottom="sm"
-        paddingX="lg"
-      >
+      <AppFooter canvas>
         {displayStatus ? (
           <Text size="md" muted align="center">
             {displayStatus}
@@ -1888,15 +1891,12 @@ const NostrChatModal: React.FC<Props> = ({
             {t("screen.NostrChatModal.sendButtonLabel")}
           </TextFieldButton>
         </TextField>
-      </Footer>
+      </AppFooter>
       <LogoutConfirmSheet
         visible={showSwitchPasskeyConfirm}
         busy={switchingPasskey}
-        blocked={switchPasskeyBlocked}
-        onClose={() => {
-          if (!switchingPasskey && !switchPasskeyBlocked) setShowSwitchPasskeyConfirm(false);
-        }}
-        onConfirm={() => void handleSwitchPasskey()}
+        onClose={() => setShowSwitchPasskeyConfirm(false)}
+        onConfirm={handleSwitchPasskey}
       />
     </DsSheetHost>
   );

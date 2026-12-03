@@ -4,6 +4,7 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { Button, ButtonText, NuriScope, Text, useNuriTheme, View } from "@ds";
 import { PRF_SALT } from "../config/constants";
 import { WALLET_RP_ID } from "../config/passkey";
+import { PASSKEY_FOCUS_REJECTION_SOURCE } from "../lib/auth/passkeyFocus";
 import { normalizePrfOutput, zeroize } from "../lib/crypto";
 import PasskeyWebAuthnPrfWeb from "./PasskeyWebAuthnPrfWeb";
 
@@ -52,9 +53,15 @@ export type PasskeyWebAuthnPrfProps = {
   overlay?: boolean;
   disabled?: boolean;
   onAttemptStart?: () => void;
+  /** The tap only focused the page: no ceremony ran, the button stays for the next tap. */
+  onFocusRetry?: () => void;
   onCreateResult?: (result: PasskeyWebAuthnPrfCreateResult) => void;
   onAssertionResult?: (result: PasskeyWebAuthnPrfAssertionResult) => void;
   onError: (message: string) => void;
+  /** The page never loaded or its WebView process died: no in-page tap can
+   *  start a ceremony any more. Hosts layering this over a native button use
+   *  it to retire the overlay so the button underneath takes the tap. */
+  onLoadFailure?: () => void;
 };
 
 const escapeHtml = (value: string): string =>
@@ -241,6 +248,13 @@ function buildHtml(opts: {
           } catch(e) {
             var name = e && e.name ? e.name : "Error";
             var msg = e && e.message ? e.message : String(e);
+            // The tap only gave this page its focus (lib/auth/passkeyFocus):
+            // keep the button for the next tap instead of failing the ceremony.
+            if (name === "NotAllowedError" && /${PASSKEY_FOCUS_REJECTION_SOURCE}/i.test(msg)) {
+              post("info:focus_retry");
+              setBusy(false);
+              return;
+            }
             post("error:" + mode + ":" + name + ":" + msg);
             setBusy(false);
           }
@@ -297,9 +311,11 @@ function PasskeyWebAuthnPrfViewInner({
   overlay = false,
   disabled,
   onAttemptStart,
+  onFocusRetry,
   onCreateResult,
   onAssertionResult,
   onError,
+  onLoadFailure,
 }: PasskeyWebAuthnPrfProps) {
   const prfRef = useRef<Uint8Array | null>(null);
   const [unsupported, setUnsupported] = useState(false);
@@ -358,6 +374,12 @@ function PasskeyWebAuthnPrfViewInner({
         return;
       }
 
+      // Focus refusal: the page keeps its button for another tap, no error.
+      if (data === "info:focus_retry") {
+        onFocusRetry?.();
+        return;
+      }
+
       if (data.startsWith("create:")) {
         const [, prfB64u, credId, credPubkey] = data.split(":");
         try {
@@ -406,7 +428,7 @@ function PasskeyWebAuthnPrfViewInner({
         onError(data);
       }
     },
-    [onAttemptStart, onCreateResult, onAssertionResult, onError, replacePrf],
+    [onAttemptStart, onFocusRetry, onCreateResult, onAssertionResult, onError, replacePrf],
   );
 
   if (unsupported) {
@@ -444,6 +466,10 @@ function PasskeyWebAuthnPrfViewInner({
       javaScriptEnabled
       domStorageEnabled
       onMessage={handleMessage}
+      onError={onLoadFailure ? () => onLoadFailure() : undefined}
+      onHttpError={onLoadFailure ? () => onLoadFailure() : undefined}
+      onContentProcessDidTerminate={onLoadFailure ? () => onLoadFailure() : undefined}
+      onRenderProcessGone={onLoadFailure ? () => onLoadFailure() : undefined}
       style={overlay ? styles.webviewOverlay : fillScreen ? styles.webviewFill : styles.webview}
       containerStyle={
         overlay ? styles.webviewOverlay : fillScreen ? styles.webviewFill : styles.webviewContainer
@@ -466,7 +492,7 @@ const styles = StyleSheet.create({
     backgroundColor: "transparent",
   },
   webviewOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: "transparent",
   },
 });

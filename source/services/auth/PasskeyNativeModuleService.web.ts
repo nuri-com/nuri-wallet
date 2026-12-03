@@ -78,11 +78,11 @@ function effectiveRpId(rpId: string): string {
   return rpId;
 }
 
-function utf8(text: string): Uint8Array {
+function utf8(text: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(text);
 }
 
-function randomBytes(length: number): Uint8Array {
+function randomBytes(length: number): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(length);
   crypto.getRandomValues(out);
   return out;
@@ -99,7 +99,7 @@ function toBase64Url(buffer: ArrayBuffer | Uint8Array): string {
   return toBase64(buffer).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function base64UrlToBytes(value: string): Uint8Array {
+function base64UrlToBytes(value: string): Uint8Array<ArrayBuffer> {
   let normalized = String(value || "")
     .replace(/-/g, "+")
     .replace(/_/g, "/");
@@ -133,11 +133,16 @@ function readPrfFirst(credential: PublicKeyCredential): Uint8Array | null {
 
 async function getAssertion(opts: {
   rpId: string;
-  challenge: Uint8Array;
+  challenge: Uint8Array<ArrayBuffer>;
   credIdB64u?: string | null;
   prfSalt?: string;
+  /** Set only by the plain "sign in with any of my passkeys" restore. */
+  acceptPickedCredential?: boolean;
+  /** Aborts the pending get() so a later ceremony is not refused as "already pending". */
+  signal?: AbortSignal;
 }): Promise<PublicKeyCredential> {
   ensureWebAuthn();
+  opts.signal?.throwIfAborted();
   // Naming the credential is what we want everywhere it works: the browser
   // goes straight to the wallet's passkey with no chooser. Android Chrome is
   // the exception — measured on Android 15 / Chrome 153, a get() with a
@@ -165,9 +170,24 @@ async function getAssertion(opts: {
       prf: { eval: { first: utf8(opts.prfSalt) } },
     };
   }
-  const assertion = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential | null;
+  const assertion = (await navigator.credentials.get({
+    publicKey,
+    ...(opts.signal ? { signal: opts.signal } : {}),
+  })) as PublicKeyCredential | null;
   if (!assertion) throw new Error("empty_assertion");
-  if (expectedCredIdB64u && toBase64Url(assertion.rawId) !== expectedCredIdB64u) {
+  // The exact credential is enforced by default. One shape relaxes it, and only
+  // for the plain restore where the platform cannot filter the picker (Android
+  // shows every nuri.com passkey because allowCredentials is dropped above):
+  // there the pick IS the user's choice, the PRF derives the wallet, and the
+  // server recovery gate decides validity. Registration, the username claim,
+  // signing and every recovery read keep the strict check: pairing one
+  // credential's metadata with another credential's seed is unrecoverable.
+  const acceptedByPick = Boolean(opts.acceptPickedCredential) && hangsOnAllowCredentials();
+  if (
+    expectedCredIdB64u &&
+    !acceptedByPick &&
+    toBase64Url(assertion.rawId) !== expectedCredIdB64u
+  ) {
     throw new Error("assertion_credential_mismatch");
   }
   return assertion;
@@ -175,6 +195,9 @@ async function getAssertion(opts: {
 
 /** Web has no native PasskeyModule; parity export for shared call-sites. */
 export const isNativePasskeyLoginAvailable = (): boolean => false;
+
+/** Web runs ceremonies in the top-level page straight from the tap: no WebView bridge. */
+export const usesWebViewPasskeyBridge = (): boolean => false;
 
 export const createWalletPasskeyCredential = async (
   rpId: string,
@@ -245,12 +268,15 @@ export const useExistingWalletPasskey = async (
   rpId: string,
   prfSalt: string,
   credIdB64u?: string | null,
+  opts?: { acceptPickedCredential?: boolean; signal?: AbortSignal },
 ): Promise<NativePasskeyResult> => {
   const assertion = await getAssertion({
     rpId,
     challenge: randomBytes(32),
     credIdB64u,
     prfSalt,
+    acceptPickedCredential: opts?.acceptPickedCredential,
+    signal: opts?.signal,
   });
   const prf = readPrfFirst(assertion);
   if (!prf) throw new Error("missing_assertion_prf");

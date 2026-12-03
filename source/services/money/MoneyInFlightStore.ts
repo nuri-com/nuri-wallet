@@ -70,14 +70,14 @@ export type MoneyInFlightKind =
   | "swap"
   /** A bitcoin or stablecoin send, and bitcoin rail-to-rail transfers. id = txid / tx hash. */
   | "send"
-  /** Bitcoin bought from outside the app (Mercuryo). id = its merchant id. */
-  | "purchase"
   /** A wallet -> card pocket transfer. id = the Base tx hash. */
   | "card_topup"
   /** A card pocket -> wallet withdrawal. id = the withdrawal's move id. */
   | "card_withdraw"
   /** A SEPA transfer out of the card. id = Wirex's transfer id. */
-  | "sepa";
+  | "sepa"
+  /** Money added from another wallet. id = `<pay record key>#<start time>`. */
+  | "wallet_topup";
 
 /**
  * How a record knows it is no longer in flight. Derived from the kind, never
@@ -87,9 +87,9 @@ export type InFlightDoneRule =
   | { type: "order"; orderId: string }
   | { type: "baseTx"; hash: string }
   | { type: "bitcoinSend"; txid: string }
-  | { type: "purchase"; id: string }
   | { type: "cardWithdraw" }
-  | { type: "sepa"; transferId: string };
+  | { type: "sepa"; transferId: string }
+  | { type: "payWallet"; key: string };
 
 export function inFlightDoneRule(record: MoneyInFlight): InFlightDoneRule {
   switch (record.kind) {
@@ -102,17 +102,24 @@ export function inFlightDoneRule(record: MoneyInFlight): InFlightDoneRule {
         : { type: "bitcoinSend", txid: record.id };
     case "card_topup":
       return { type: "baseTx", hash: record.id };
-    case "purchase":
-      return { type: "purchase", id: record.id };
     case "card_withdraw":
       return { type: "cardWithdraw" };
     case "sepa":
       return { type: "sepa", transferId: record.id };
+    case "wallet_topup":
+      return { type: "payWallet", key: record.id.split("#")[0] };
   }
 }
 
 const CACHE_KEY = "money:in-flight:v1";
 const CHANGED = "money:inFlightChanged";
+/**
+ * How a finished move ended, announced by whoever knows it just before its
+ * record is finished: `{ id, outcome: "completed" | "failed" }`. A record
+ * finished without it ended in a way nobody could judge.
+ */
+const OUTCOME = "money:inFlightOutcome";
+export type InFlightOutcomePayload = { id: string; outcome: "completed" | "failed" };
 
 let memory: MoneyInFlight[] = [];
 let loaded = false;
@@ -159,13 +166,15 @@ const isLeg = (value: unknown): value is MoneyLeg => {
   );
 };
 
+// A stored record of a kind not listed here ("purchase", from the removed
+// Mercuryo buy) has nothing left that could finish it: it is dropped on load.
 const KINDS: ReadonlySet<string> = new Set([
   "swap",
   "send",
-  "purchase",
   "card_topup",
   "card_withdraw",
   "sepa",
+  "wallet_topup",
 ]);
 
 const isRecord = (value: unknown): value is MoneyInFlight => {
@@ -267,6 +276,7 @@ export const MoneyInFlightStore = {
   adoptMissing,
   hydrate: ensureLoaded,
   CHANGED,
+  OUTCOME,
   /** Tests only. */
   _resetForTests(opts: { cold?: boolean } = {}): void {
     memory = [];

@@ -48,8 +48,14 @@ function unifiedArkadeRowToTransaction(atx: UnifiedTransaction): BitcoinTransact
     timestamp: atx.timestamp,
     status: atx.status,
     txid: atx.txid,
+    ...(atx.arkTxid ? { arkTxid: atx.arkTxid } : {}),
+    ...(atx.exitTxid ? { exitTxid: atx.exitTxid } : {}),
     kind: atx.kind,
     isMigrationTx: atx.isMigrationTx,
+    counterpartyScripts: atx.counterpartyScripts,
+    ...(atx.counterpartyAddresses ? { counterpartyAddresses: atx.counterpartyAddresses } : {}),
+    ...(atx.boarding ? { boarding: true as const } : {}),
+    ...(atx.boardingTxid ? { boardingTxid: atx.boardingTxid } : {}),
   };
 }
 
@@ -113,7 +119,10 @@ export const arkadeProvider: BtcL2Provider = {
 
   async send(target: BitcoinSendTarget): Promise<BitcoinSendResult> {
     if (target.kind === "bolt11") {
-      const result = await payArkadeLightningInvoice({ invoice: target.invoice });
+      const result = await payArkadeLightningInvoice({
+        invoice: target.invoice,
+        payBy: target.payBy,
+      });
       emitPostSendRefresh();
       return { kind: "bolt11", paymentHash: result.paymentHash, raw: result };
     }
@@ -121,6 +130,7 @@ export const arkadeProvider: BtcL2Provider = {
       const result = await payArkadeLightningInvoice({
         invoice: target.lnurl,
         amountSats: target.amountSats > 0 ? target.amountSats : undefined,
+        ...(target.invoice ? { lnurlInvoice: target.invoice } : {}),
       });
       emitPostSendRefresh();
       return { kind: "lnurl", paymentHash: result.paymentHash, raw: result };
@@ -129,6 +139,7 @@ export const arkadeProvider: BtcL2Provider = {
       const txid = await sendArkadeToArk({
         address: target.address,
         amountSats: target.amountSats,
+        onSigned: target.onSigned,
       });
       emitPostSendRefresh();
       return { kind: "ark_send", txid, raw: txid };
@@ -136,6 +147,7 @@ export const arkadeProvider: BtcL2Provider = {
     const { txid } = await sendArkadeBitcoinOnchain({
       address: target.address,
       amountSats: target.amountSats,
+      ...(target.maxDebitSats != null ? { maxDebitSats: target.maxDebitSats } : {}),
     });
     emitPostSendRefresh();
     return { kind: "bitcoin_onchain", txid, raw: txid };

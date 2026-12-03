@@ -139,7 +139,7 @@ const wirexActivityRow = (
   item: WirexActivityItem,
   rates: FxRates | undefined,
   home: FiatCode,
-  row: { title: string; settledLabel: string; onPress?: () => void },
+  row: { title: string; settledLabel: string },
 ): ActivityItem => {
   const isCredit = item.direction === "Inbound";
   const paid = isCredit ? item.destination_amount : item.source_amount;
@@ -151,7 +151,6 @@ const wirexActivityRow = (
       ? item.status_reason || t("screen.CardTransactionsModal.statusFailed")
       : row.settledLabel;
   return {
-    onPress: row.onPress,
     icon: isFailed ? "cross" : isCredit ? "plus" : "arrow-up",
     label: row.title,
     // A sublabel that just repeats the title adds nothing — time only then.
@@ -177,6 +176,31 @@ const byPendingThenNewest = (a: ActivityItem, b: ActivityItem): number => {
   return (b.createdAt ?? "").localeCompare(a.createdAt ?? "");
 };
 
+// ── What a credit to the card actually is ─────────────────────────────────
+// Money in is not automatically a refund: someone can also push money onto the
+// card from their own card. Only the item's own evidence decides, so a push to
+// card never reads as a refund from Wirex.
+const REFUND_OPERATION_REASONS = new Set(["refund", "reversal"]);
+
+function isRefundCredit(item: WirexActivityItem): boolean {
+  const reasons = (item.operations ?? []).map((o) =>
+    (o.operation_reason ?? "").trim().toLowerCase(),
+  );
+  if (reasons.some((reason) => REFUND_OPERATION_REASONS.has(reason))) return true;
+  // An external card is the sender of a push to card, never a refunding merchant.
+  if (item.source?.type === "ExternalCard") return false;
+  // A card purchase reversed to the card: a card transaction with a merchant.
+  return (
+    item.type === "CardTransaction" &&
+    Boolean(item.source?.merchant?.name || item.destination?.merchant?.name)
+  );
+}
+
+/** The last four of the card that pushed money in, when the feed names it. */
+function senderCardLast4(item: WirexActivityItem): string {
+  return (item.source?.card?.pan_last ?? "").trim();
+}
+
 export function mapWirexCardTransactions(
   items: WirexActivityItem[],
   rates?: FxRates,
@@ -185,15 +209,25 @@ export function mapWirexCardTransactions(
   if (!Array.isArray(items)) return [];
 
   return items
-    .map((item) =>
-      wirexActivityRow(item, rates, home, {
-        title: merchantName(item) || t("screen.CardTransactionsModal.typePayment"),
-        settledLabel:
-          item.direction === "Inbound"
-            ? t("screen.CardTransactionsModal.typeRefund")
+    .map((item) => {
+      const isCredit = item.direction === "Inbound";
+      const refund = isCredit && isRefundCredit(item);
+      // A credit that is not a refund came from someone else's card.
+      const depositLast4 = isCredit && !refund ? senderCardLast4(item) : "";
+      const deposit = isCredit && !refund;
+      return wirexActivityRow(item, rates, home, {
+        title: deposit
+          ? depositLast4
+            ? t("screen.CardPayout.cardRow", { last4: depositLast4 })
+            : t("screen.CardTransactionsModal.typePushToCard")
+          : merchantName(item) || t("screen.CardTransactionsModal.typePayment"),
+        settledLabel: refund
+          ? t("screen.CardTransactionsModal.typeRefund")
+          : deposit
+            ? t("screen.CardTransactionsModal.typePushToCard")
             : t("screen.CardTransactionsModal.typePayment"),
-      }),
-    )
+      });
+    })
     .sort(byPendingThenNewest);
 }
 
@@ -233,8 +267,8 @@ export type WirexBankCounterparty = { iban: string; bic: string; name: string };
  * into ready-to-render `ActivityItem` rows for `components/ActivitySheet`.
  * Mirrors `mapWirexCardTransactions` but titles rows by the bank counterparty
  * (or a generic "Bank transfer" label) instead of a merchant name.
- * `onCounterpartyPress` (when given) becomes the row's onPress for every row
- * whose counterparty IBAN is known — the send-again entry point.
+ * `onCounterpartyPress` (when given) becomes the row's Send again for every
+ * row whose counterparty IBAN is known.
  */
 export function mapWirexBankActivity(
   items: WirexActivityItem[],
@@ -252,14 +286,41 @@ export function mapWirexBankActivity(
         bic: (subject?.bank_account?.bic || "").trim(),
         name: bankCounterpartyName(item),
       };
-      return wirexActivityRow(item, rates, home, {
-        title: counterparty.name || t("screen.WirexSendChoice.sepaTitle"),
-        settledLabel: t("screen.WirexSendChoice.sepaTitle"),
-        onPress:
-          onCounterpartyPress && counterparty.iban
-            ? () => onCounterpartyPress(counterparty)
-            : undefined,
+      // A push to card names the card it went to; it has no bank counterparty.
+      const cardLast4 =
+        item.type === "CardTransfer" ? (item.destination?.card?.pan_last ?? "").trim() : "";
+      const row = wirexActivityRow(item, rates, home, {
+        title: cardLast4
+          ? t("screen.CardPayout.cardRow", { last4: cardLast4 })
+          : counterparty.name || t("screen.WirexSendChoice.sepaTitle"),
+        settledLabel: t(
+          item.type === "CardTransfer"
+            ? "screen.CardPayout.activityLabel"
+            : "screen.WirexSendChoice.sepaTitle",
+        ),
       });
+      const iban = counterparty.iban.replace(/\s+/g, "").toUpperCase();
+      // Whoever the transfer went to or came from can be saved by its IBAN.
+      return iban
+        ? {
+            ...row,
+            ...(onCounterpartyPress
+              ? { onSendAgain: () => onCounterpartyPress(counterparty) }
+              : {}),
+            incoming: item.direction === "Inbound",
+            saveOffer: {
+              destination: {
+                type: "bank" as const,
+                raw: iban,
+                iban,
+                // May be empty: saving opens the add form, which looks it up.
+                bic: counterparty.bic,
+                ...(counterparty.name ? { holder: counterparty.name } : {}),
+              },
+              ...(counterparty.name ? { name: counterparty.name } : {}),
+            },
+          }
+        : row;
     })
     .sort(byPendingThenNewest);
 }

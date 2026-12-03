@@ -14,7 +14,8 @@ import {
   AUTH_STORAGE_KEYS,
 } from "../../lib/secureKeyStorage";
 import { newOp, LOG_EMOJI } from "../../lib/OperationLogUtils";
-import { randomBytes, bytesToHex } from "../../lib/bytes";
+import { randomBytes, bytesToHex, hexToBytes } from "../../lib/bytes";
+import { hmacSha256, utf8ToBytes } from "../../lib/crypto/index";
 import { disableSharedCookiesOnce } from "../app/WebViewSessionService";
 import { homeCurrencyService } from "../../lib/currency/HomeCurrencyService";
 
@@ -233,11 +234,14 @@ class AuthStateManager {
       walletUsername: string | null;
       walletCreated: "musig2+csv" | null;
     }>,
-  ): Promise<void> {
+    stillValid?: () => boolean,
+  ): Promise<boolean> {
     const flagsStr = await getAuthData(AUTH_STORAGE_KEYS.AUTH_FLAGS);
+    if (stillValid && !stillValid()) return false;
     const flags = flagsStr ? JSON.parse(flagsStr) : {};
     const newFlags = { ...flags, ...updates };
     await storeAuthData(AUTH_STORAGE_KEYS.AUTH_FLAGS, JSON.stringify(newFlags));
+    return true;
   }
 
   // Generate HMAC headers for authenticated requests
@@ -258,11 +262,9 @@ class AuthStateManager {
     const bodyStr = body == null ? "" : typeof body === "string" ? body : JSON.stringify(body);
     const message = `${method}\n${path}\n${bodyStr}\n${timestamp}|${nonce}`;
 
-    // Import crypto-js for HMAC
-    const CryptoJS = require("crypto-js");
-    const key = CryptoJS.enc.Hex.parse(this.authState.authKeyHex);
-    const hmac = CryptoJS.HmacSHA256(message, key);
-    const signature = hmac.toString(CryptoJS.enc.Hex);
+    const signature = bytesToHex(
+      hmacSha256(hexToBytes(this.authState.authKeyHex), utf8ToBytes(message)),
+    );
 
     const headers = {
       "X-User-Id": this.authState.userId,
@@ -428,6 +430,43 @@ class AuthStateManager {
     return { ok: true };
   }
 
+  /**
+   * Persist a wallet passkey identity as a REPLACEMENT, never a merge.
+   *
+   * A restore can end on a different passkey than the one this device held
+   * (Android cannot filter its picker, so the user's pick is the identity). The
+   * upsert above merges, which would pair the new credential with the previous
+   * wallet's public keys and sign every later recovery read for the wrong
+   * wallet. Here nothing of the previous identity survives: only the new
+   * credential, its public key and the client signer key derived from the new
+   * PRF are written.
+   */
+  async replaceWalletPasskeyIdentity(
+    walletPasskeyCredIdB64u: string,
+    walletPasskeyCredPubkeyB64u?: string,
+    clientPk33?: string,
+  ): Promise<{ ok: boolean; reason?: string }> {
+    const credId = String(walletPasskeyCredIdB64u || "").trim();
+    if (!credId) {
+      return { ok: false, reason: "missing_cred_id" };
+    }
+    const credPubkey = String(walletPasskeyCredPubkeyB64u || "").trim() || undefined;
+    const userExternal = String(clientPk33 || "").trim() || undefined;
+
+    await this.ensureLoadPromise();
+    const replaced: NonNullable<AuthState["walletPublicKeys"]> = {
+      walletPasskeyCredIdB64u: credId,
+      ...(credPubkey ? { walletPasskeyCredPubkeyB64u: credPubkey } : {}),
+      ...(userExternal ? { userExternal, userInternal: userExternal } : {}),
+    };
+
+    await storeAuthData("@auth:wallet_public_keys", JSON.stringify(replaced));
+    this.authState.walletPublicKeys = replaced;
+    this.authState.isSignedIn = await this.deriveSignedInFromKeys(this.authState.walletPublicKeys);
+    this.notifyListeners();
+    return { ok: true };
+  }
+
   async getCosignerCompressedPubkey(): Promise<string | null> {
     try {
       // Only accept the actual 33-byte compressed key stored during setup
@@ -485,17 +524,28 @@ class AuthStateManager {
     this.notifyListeners();
   }
 
-  async setWalletUsername(value: string): Promise<void> {
+  /**
+   * `forCredId` binds the write to one wallet: if a different passkey is signed
+   * in at any point before the write lands (logout, account switch), nothing is
+   * written and this returns false.
+   */
+  async setWalletUsername(value: string, forCredId?: string): Promise<boolean> {
     const normalized = String(value || "")
       .trim()
       .toLowerCase();
     if (!/^[a-z0-9](?:[a-z0-9._-]{1,30}[a-z0-9])?$/.test(normalized)) {
       throw new Error("wallet username is invalid");
     }
+    const sameWallet = () =>
+      forCredId === undefined ||
+      this.authState.walletPublicKeys?.walletPasskeyCredIdB64u === forCredId;
     await this.ensureLoadPromise();
-    await this.updateAuthFlags({ walletUsername: normalized });
+    if (!sameWallet()) return false;
+    const written = await this.updateAuthFlags({ walletUsername: normalized }, sameWallet);
+    if (!written || !sameWallet()) return false;
     this.authState.walletUsername = normalized;
     this.notifyListeners();
+    return true;
   }
 
   async markPasskeyUnregistered(): Promise<void> {

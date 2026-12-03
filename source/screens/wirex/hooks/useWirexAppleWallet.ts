@@ -1,23 +1,21 @@
 // screens/wirex/hooks/useWirexAppleWallet.ts
 // The manual "Add to Apple Wallet" helper behind WirexAppleWalletModal. Wirex
-// has no in-app provisioning, so this is reveal-PAN + auto-copy + deep-link to
-// the Wallet app, and the modal renders the manual steps. Extracted from
-// its screen so every surface offering the button drives it identically.
+// has no in-app provisioning, so the sheet shows the card through Wirex's PCI
+// SDK rows (#2070), where the user copies the number, and deep-links to the
+// Wallet app. Extracted from its screen so every surface offering the button
+// drives it identically.
 //
-// SECURITY: PAN / expiry / CVV live in this hook's state ONLY while the sheet is
-// open. `close()` bumps a generation counter first, so a reveal still in flight
-// can neither re-show nor re-copy the PAN afterwards. Nothing here is logged.
-import { useCallback, useRef, useState } from "react";
+// SECURITY: no card data exists here: the app cannot read the number, so it no
+// longer copies it for the user; the copy runs inside the SDK row. Nothing here
+// is logged.
+import { useCallback, useState } from "react";
 import { Linking, Platform } from "react-native";
-import { copyToClipboard } from "../../../lib/copyToClipboard";
-import { getEthereumAddress } from "../../../lib/secureKeyStorage";
-import { type WirexCardDetailsResult, wirexService } from "../../../services/wirex/WirexService";
 
 /**
  * Where "open the wallet app" goes. Apple's wallet answers a scheme; Google's is
  * reached through its own https address, which opens the installed app and
- * otherwise lands on the web page that explains it — either way the copied card
- * number is already on the clipboard.
+ * otherwise lands on the web page that explains it; either way the number the
+ * user copied in the sheet is on the clipboard.
  *
  * A PWA reports `web` on both phones, so the platform is read from the browser
  * there rather than from React Native.
@@ -33,65 +31,30 @@ function walletAppUrl(): string {
 
 export type WirexAppleWalletState = {
   visible: boolean;
-  revealing: boolean;
-  details: WirexCardDetailsResult | null;
-  /** Reveal the PAN for `cardId`, copy it, and show the manual steps. */
-  open: (cardId: string) => Promise<void>;
-  /** Re-copy the PAN from the sheet. */
-  copyNumber: () => void;
-  /** Copy the PAN and deep-link into the Wallet app. */
+  /** The card the sheet shows, or null. */
+  cardId: string | null;
+  /** Show `cardId` and the manual steps. */
+  open: (cardId: string) => void;
+  /** Deep-link into the Wallet app. */
   openWalletApp: () => Promise<void>;
   close: () => void;
 };
 
 export function useWirexAppleWallet(): WirexAppleWalletState {
-  const [visible, setVisible] = useState(false);
-  const [revealing, setRevealing] = useState(false);
-  const [details, setDetails] = useState<WirexCardDetailsResult | null>(null);
-  const generationRef = useRef(0);
+  const [cardId, setCardId] = useState<string | null>(null);
 
-  const open = useCallback(async (cardId: string) => {
-    if (!cardId) return;
-    generationRef.current += 1;
-    const generation = generationRef.current;
-    setVisible(true);
-    setRevealing(true);
-    setDetails(null);
-    try {
-      const wallet = await getEthereumAddress();
-      if (!wallet) throw new Error("no_wallet");
-      const d = await wirexService.revealCardDetails({ wallet, cardId });
-      // Superseded by a close or a newer reveal while we awaited: never re-show
-      // or re-copy the PAN.
-      if (generationRef.current !== generation) return;
-      setDetails(d);
-      if (d.cardNumber) void copyToClipboard(d.cardNumber); // never log the PAN
-    } catch {
-      // modal shows the unavailable state
-      if (generationRef.current === generation) setDetails(null);
-    } finally {
-      if (generationRef.current === generation) setRevealing(false);
-    }
+  const open = useCallback((id: string) => {
+    if (id) setCardId(id);
   }, []);
 
-  const copyNumber = useCallback(() => {
-    if (details?.cardNumber) void copyToClipboard(details.cardNumber);
-  }, [details]);
-
   const openWalletApp = useCallback(async () => {
-    if (details?.cardNumber) void copyToClipboard(details.cardNumber);
     try {
       await Linking.openURL(walletAppUrl());
     } catch {}
-  }, [details]);
-
-  const close = useCallback(() => {
-    // Invalidate an in-flight reveal so it can't repopulate after close.
-    generationRef.current += 1;
-    setVisible(false);
-    setRevealing(false);
-    setDetails(null); // don't keep PAN/expiry/CVV in memory after close
   }, []);
 
-  return { visible, revealing, details, open, copyNumber, openWalletApp, close };
+  // Unmounts the SDK rows, which drops their tokens.
+  const close = useCallback(() => setCardId(null), []);
+
+  return { visible: cardId !== null, cardId, open, openWalletApp, close };
 }

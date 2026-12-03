@@ -7,8 +7,7 @@ import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, View as RNView } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Button, ButtonText, View } from "@ds";
-import BrandDisplayTitle from "../../components/BrandDisplayTitle";
+import { Button, ButtonText, Text, View } from "@ds";
 import PasskeyWebAuthnPrfView, {
   type PasskeyWebAuthnPrfAssertionResult,
 } from "../../components/PasskeyWebAuthnPrfView";
@@ -20,6 +19,7 @@ import {
 } from "../../services/auth/PasskeyNativeModuleService";
 import { t } from "../../lib/i18n";
 import { useKeyboardHeight } from "../../lib/useKeyboardHeight";
+import { bottomGapPx } from "../../lib/ui/bottomGap";
 import {
   acquireUsernameAssertionLock,
   completeUsernamePasskeyAssertion,
@@ -34,7 +34,6 @@ type Props = {
 };
 
 const FOOTER_KEYBOARD_GAP = 24;
-const FOOTER_BOTTOM_MIN = 48;
 const PREFETCH_RETRY_MS = 2500;
 const CLAIM_BUSY_TRANSITION_TIMEOUT_MS = 5000;
 
@@ -265,9 +264,7 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
   }, [markClaimSubmitted, passkeyPrefetch, retryPrefetch, submitControl]);
 
   const footerBottomPadding =
-    keyboardHeight > 0
-      ? keyboardHeight + FOOTER_KEYBOARD_GAP
-      : Math.max(insets.bottom, FOOTER_BOTTOM_MIN);
+    keyboardHeight > 0 ? keyboardHeight + FOOTER_KEYBOARD_GAP : bottomGapPx(insets.bottom);
   const submitLabel = submitControl?.label ?? t("screen.UsernamePicker.continue");
   // Keep Continue actionable while native preparation is unavailable. The
   // native handler reports the missing preparation and joins/restarts the
@@ -294,12 +291,16 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
         <View
           direction="column"
           align="stretch"
-          justify="center"
+          justify="start"
           paddingX="xl"
+          paddingTop="lg"
           fill="grow-shrink"
           gap="lg"
         >
-          <BrandDisplayTitle>{t("screen.UsernameOnboarding.heading")}</BrandDisplayTitle>
+          {/* From the top like every new screen; the title centred: a screen you cannot leave (Lennard, 24 Nov 2026). */}
+          <Text size="xl" emphasis align="center">
+            {t("screen.UsernameOnboarding.heading")}
+          </Text>
           <UsernamePicker
             onContinue={onSubmit}
             busy={busy}
@@ -309,9 +310,10 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
             autoFocus
             placeholder={t("screen.UsernamePicker.onboardingPlaceholder")}
             showHeader={false}
-            statusMode="errors"
+            statusMode="all"
             showStatus
-            showPreview={false}
+            showPreview
+            previewCard
             showSubmitButton={false}
           />
         </View>
@@ -356,7 +358,7 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
 
 const styles = StyleSheet.create({
   container: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
   },
   footer: {
     alignItems: "stretch",

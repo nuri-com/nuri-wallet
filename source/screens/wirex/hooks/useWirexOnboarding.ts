@@ -14,7 +14,8 @@ import { Linking, Platform } from "react-native";
 import { LOG_EMOJI, logWithId, warnWithId } from "../../../lib/OperationLogUtils";
 import { getEthereumAddress } from "../../../lib/secureKeyStorage";
 import { wirexKycPermalink } from "../../../lib/wirex/kycPermalink";
-import { wirexService } from "../../../services/wirex/WirexService";
+import { nextStepAfterApprovedOnboarding } from "../../../services/wirex/WirexOnboardingOutcome";
+import { WIREX_EMAIL_IN_USE_ERROR, wirexService } from "../../../services/wirex/WirexService";
 
 const SOURCE = "screens/wirex/hooks/useWirexOnboarding.ts";
 
@@ -43,6 +44,10 @@ export type WirexOnboardingState = {
   emailEntryVisible: boolean;
   busy: boolean;
   failed: boolean;
+  /** The last attempt failed because the email belongs to another account. */
+  emailInUse: boolean;
+  /** This wallet's already saved account email, shown filled in on the email screen. */
+  savedEmail: string | null;
   /** Open the email screen — the first-time "Open Free Account" entry point. */
   start: () => void;
   /** Close the email screen without onboarding. */
@@ -58,6 +63,8 @@ export function useWirexOnboarding(options?: WirexOnboardingOptions): WirexOnboa
   const [emailEntryVisible, setEmailEntryVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [emailInUse, setEmailInUse] = useState(false);
+  const [savedEmail, setSavedEmail] = useState<string | null>(null);
 
   const resolveKycIdentity = useCallback(() => {
     const username = String(authenticatedUsername || "")
@@ -79,7 +86,27 @@ export function useWirexOnboarding(options?: WirexOnboardingOptions): WirexOnboa
         throw new Error("no_wallet");
       }
       const { username, permalink } = resolveKycIdentity();
-      await wirexService.onboard({ username, email });
+      const onboardResult = await wirexService.onboard({ username, email });
+      if (onboardResult.outcome === "approved_without_link") {
+        const status = await wirexService.getStatus({ wallet: address });
+        if (nextStepAfterApprovedOnboarding(status.verificationStatus) === "complete") {
+          logWithId(
+            `${LOG_EMOJI.card} WirexOnboarding`,
+            "approved onboarding state refreshed",
+            { status: "approved" },
+            {
+              context: "user",
+              event: "FLOW",
+              scope: "WirexOnboarding",
+              action: "openFreeAccount",
+              source: `${SOURCE}#onboardAndLaunchKyc`,
+            },
+          );
+          beforeKyc?.();
+          onKycFinished?.();
+          return;
+        }
+      }
       logWithId(
         `${LOG_EMOJI.card} WirexOnboarding`,
         "identity verification ready",
@@ -99,12 +126,25 @@ export function useWirexOnboarding(options?: WirexOnboardingOptions): WirexOnboa
     [onKycFinished, resolveKycIdentity],
   );
 
+  // A signup that was left before the account status reached the server still
+  // has its email saved on this device, and only that email is accepted again.
+  // Fill it in so the user is not asked for something the app already knows.
   const start = useCallback(() => {
     setFailed(false);
+    setEmailInUse(false);
+    setSavedEmail(null);
     setEmailEntryVisible(true);
+    void (async () => {
+      const wallet = await getEthereumAddress();
+      if (!wallet) return;
+      const email = await wirexService.getOnboardEmail(wallet).catch((): null => null);
+      if (email) setSavedEmail(email);
+    })();
   }, []);
   const cancel = useCallback(() => {
     setFailed(false);
+    setEmailInUse(false);
+    setSavedEmail(null);
     setEmailEntryVisible(false);
   }, []);
 
@@ -115,6 +155,7 @@ export function useWirexOnboarding(options?: WirexOnboardingOptions): WirexOnboa
       if (busy) return;
       onBeforeStart?.();
       setFailed(false);
+      setEmailInUse(false);
       setBusy(true);
       try {
         logWithId(
@@ -133,6 +174,7 @@ export function useWirexOnboarding(options?: WirexOnboardingOptions): WirexOnboa
         await onboardAndLaunchKyc(pinnedEmail, () => setEmailEntryVisible(false));
       } catch (e) {
         setFailed(true);
+        setEmailInUse(e instanceof Error && e.message === WIREX_EMAIL_IN_USE_ERROR);
         warnWithId(
           `${LOG_EMOJI.card} WirexOnboarding`,
           // Reason goes in the message (not just extra): the clean console
@@ -200,6 +242,8 @@ export function useWirexOnboarding(options?: WirexOnboardingOptions): WirexOnboa
     emailEntryVisible,
     busy,
     failed,
+    emailInUse,
+    savedEmail,
     start,
     cancel,
     submitEmail,

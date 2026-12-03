@@ -247,7 +247,7 @@ const DebugWirexSignUpModal: React.FC<Props> = ({ visible, onClose, walletAddres
   const [aaTraceLog, setAaTraceLog] = useState<string>("");
   const [onboardingErrorRaw, setOnboardingErrorRaw] = useState<string>("");
   const liveProgressPollingRef = useRef(false);
-  const passkeyWebViewRef = useRef<WebView>(null);
+  const passkeyWebViewRef = useRef<WebView<object>>(null);
   const passkeyCaptureResolverRef = useRef<
     | ((
         value: {
@@ -4273,7 +4273,7 @@ const DebugWirexSignUpModal: React.FC<Props> = ({ visible, onClose, walletAddres
                             WebAuthn is unavailable in this embedded view.
                           </Text>
                         ) : (
-                          <WebView
+                          <WebView<object>
                             ref={passkeyWebViewRef}
                             key={`wirex-passkey-web-${passkeyCaptureSessionKey}-${passkeyWebviewKey}`}
                             source={{

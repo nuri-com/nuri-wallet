@@ -8,49 +8,81 @@
 // withTimeout, etc.) are imported back from the legacy debug service during the
 // prod/debug migration.
 
+import { holdBackgroundTime } from "../../lib/backgroundTime";
 import { ArkAddress, DustChangeError, Ramps, SettlementEventType } from "@arkade-os/sdk";
 import { bytesToHex } from "../../lib/crypto";
 import { errMsg } from "../../lib/errorMessage";
 import { shortTime } from "../../lib/logShared";
 import { withOutgoingBrowserApproval } from "./internal/browserApproval";
+import { paymentTimed, paymentTimingEnabled, paymentTimingMark } from "../../lib/paymentTiming";
 import {
   clearPendingBatchCommitmentTx,
   setPendingBatchCommitmentTx,
 } from "./internal/batchCommitment";
 import { emitTrace, logArkadeWalletSignTrace } from "./internal/logging";
 import { ArkadeMaxSendAmountError } from "./internal/maxSendAmount";
-import { fetchArkNodeInfoWithRetry } from "./internal/network";
+import { fetchArkNodeInfoWithRetry, getRecentArkNodeInfo } from "./internal/network";
 import { assertArkadeRecoveryCsvCompatible } from "./internal/recovery";
 import {
   ArkadeVtxoTooFreshError,
   latestVtxoExpiryMs,
   parseSettlementMinExpiryGapMs,
 } from "./internal/settlementExpiryGap";
+import { rememberSettlementMinExpiryGapMs } from "./internal/vtxoSettleability";
 import {
-  getSettlementMinExpiryGapMs,
-  partitionVtxosBySettleability,
-  rememberSettlementMinExpiryGapMs,
-} from "./internal/vtxoSettleability";
+  type ArkadeExitCost,
+  ArkadeExitRepricedError,
+  exitBudgetSats,
+  pickExitCoins,
+} from "./internal/exitCost";
 import { grossUpOffboardSats } from "./internal/offboardGrossUp";
-import { assertMeetsVtxoMinimum, requireVtxoMinimumSats } from "./internal/sendMinimums";
+import { planSendChangeSplit } from "./internal/sendChangeSplit";
+import {
+  assertMeetsVtxoMinimum,
+  requireVtxoMinimumSats,
+  vtxoMinimumSatsOrNull,
+} from "./internal/sendMinimums";
 import { createArkadeServerSwapIntent } from "./internal/swapIntents";
 import { truncateForLog } from "./internal/utils";
 import { getOrCreateWallet } from "./internal/walletCache";
-import { ensureSettlementMinExpiryGapMs } from "./ArkadeApiService";
 import { arkadeServerConfigService } from "./ArkadeServerConfigService";
 import { loadArkadeWalletSummary } from "./ArkadeWalletService";
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+type ArkadeSendCoin = Awaited<
+  ReturnType<Awaited<ReturnType<typeof getOrCreateWallet>>["getSpendableVtxos"]>
+>[number];
+
+/**
+ * The coins the wallet itself would spend for an ark send, read the same way
+ * `wallet.send` reads them, or null when the wallet cannot answer.
+ *
+ * Null is "no opinion": a wallet that cannot be read must never turn a send
+ * into a refusal.
+ */
+export async function readSendChangeCoins(): Promise<ArkadeSendCoin[] | null> {
+  try {
+    return await paymentTimed("arkade send split", async () => {
+      const wallet = await getOrCreateWallet();
+      return await wallet.getSpendableVtxos({ withRecoverable: false });
+    });
+  } catch {
+    return null;
+  }
 }
 
-function spendableVtxoBalance(vtxosRaw: unknown): number {
-  if (!Array.isArray(vtxosRaw)) return Number.NaN;
-  return vtxosRaw.reduce((sum, coin) => {
-    if (!isRecord(coin) || coin.isSpent === true) return sum;
-    const value = Number(coin.value);
-    return Number.isFinite(value) && value > 0 ? sum + value : sum;
-  }, 0);
+/**
+ * The change split for an offchain send of `amountSats` that is not routed
+ * through `sendArkadeToArk` (the Lightning lockup funding calls `wallet.send`
+ * itself). Same planner, same coins, same node floor; an unreadable node or
+ * wallet answers `auto` and the send keeps its previous behaviour.
+ */
+export async function planArkadeSendChange(amountSats: number) {
+  const nodeInfo = await getRecentArkNodeInfo(
+    arkadeServerConfigService.getArkadeNodeUrl().replace(/\/+$/, ""),
+  ).catch((): null => null);
+  const minVtxoSats = vtxoMinimumSatsOrNull(nodeInfo);
+  if (minVtxoSats === null) return { kind: "auto" as const };
+  return planSendChangeSplit(await readSendChangeCoins(), amountSats, minVtxoSats);
 }
 
 // Server-declared onchain-output floor. An offboard creates a real onchain UTXO,
@@ -77,30 +109,40 @@ export async function getArkadeOnchainSendMinimumSats(): Promise<number> {
 }
 
 /**
- * `Ramps.offboard()` settles every VTXO `wallet.getVtxos()` reports, and one
- * too-fresh VTXO makes the server refuse the entire settlement. There is no way
- * to hand it a subset, so the wallet it reads is wrapped: same object, same
- * `settle`/`getAddress`, but `getVtxos` answers with the settleable ones only.
- * All fee, change and dust logic stays in the SDK.
+ * The smallest ark-to-ark send the node accepts (its `vtxoMinAmount`), read
+ * live, or null when the node cannot be read. The send itself re-reads it and
+ * fails closed, so null only means the screen has no figure to state.
  */
-function settleableWalletFacade<T extends { getVtxos: (...args: unknown[]) => Promise<unknown> }>(
-  wallet: T,
-): T {
-  return new Proxy(wallet, {
-    get(target, prop, receiver) {
-      if (prop !== "getVtxos") {
-        const value = Reflect.get(target, prop, receiver);
-        return typeof value === "function" ? value.bind(target) : value;
-      }
-      return async (...args: unknown[]) => {
-        const vtxos = await target.getVtxos(...args);
-        const { settleable } = partitionVtxosBySettleability(
-          vtxos as ReadonlyArray<Record<string, unknown>>,
-        );
-        return settleable;
-      };
-    },
-  }) as T;
+export async function getArkadeArkSendMinimumSats(): Promise<number | null> {
+  const info = await fetchArkNodeInfoWithRetry(
+    arkadeServerConfigService.getArkadeNodeUrl().replace(/\/+$/, ""),
+  ).catch((): null => null);
+  return vtxoMinimumSatsOrNull(info);
+}
+
+/**
+ * What an exit from this wallet costs (see `exitCost.ts`), from the operator's
+ * live fee programs and the coins the exit would read. Null while either
+ * cannot be read: the exit itself re-reads both and refuses before the
+ * passkey, so null only means the screen has no figure to reserve.
+ */
+export async function readArkadeExitCost(): Promise<ArkadeExitCost | null> {
+  try {
+    const [info, wallet] = await Promise.all([
+      fetchArkNodeInfoWithRetry(arkadeServerConfigService.getArkadeNodeUrl().replace(/\/+$/, "")),
+      getOrCreateWallet(),
+    ]);
+    const feeInfo = info?.fees;
+    if (!feeInfo) return null;
+    const coins = await wallet.getSpendableVtxos({
+      withRecoverable: true,
+      withUnrolled: false,
+      genericallySpendableOnly: true,
+    });
+    return { feeInfo, coins, minChangeSats: vtxoMinimumSatsOrNull(info) ?? 0 };
+  } catch {
+    return null;
+  }
 }
 
 function toSatsNumber(value: unknown): number {
@@ -115,6 +157,9 @@ export type ArkadeOnchainSendResult = {
    * amount grossed up with the on-chain output fee. Callers that anchor the
    * outgoing balance must use this, not the receiver amount. */
   offboardSats: number;
+  /** All that leaves the arkade balance: `offboardSats` plus the input fees of
+   * the coins the exit settled. */
+  debitSats: number;
 };
 
 export async function sendArkadeBitcoinOnchain(params: {
@@ -123,6 +168,10 @@ export async function sendArkadeBitcoinOnchain(params: {
   /** Fires after preflight and approval, immediately before the offboard is
    * submitted — the irreversible boundary (see sendArkadeToArk). */
   onBeforeBroadcast?: () => void | Promise<void>;
+  /** The most the exit may take from the balance, fees included: the figure
+   * the user reviewed. More (fees or coins changed since) is refused before
+   * the passkey. */
+  maxDebitSats?: number | null;
 }): Promise<ArkadeOnchainSendResult> {
   const address = String(params.address || "").trim();
   const amountSats = Number(params.amountSats);
@@ -185,38 +234,16 @@ export async function sendArkadeBitcoinOnchain(params: {
     // The onchain fee is deducted from the offboard amount, so the wallet only
     // has to hold the requested sats — no separate funding amount as with the
     // former chain swap.
-    // `wallet.getBalance()` also waits for boarding UTXOs and pending-recovery
-    // storage. Neither can fund an offboard, and either can block this preflight.
-    // Match `Ramps.offboard()` instead: only unspent VTXOs are spendable here.
-    await ensureSettlementMinExpiryGapMs();
-    const allVtxos = await wallet.getVtxos();
-    // A VTXO the server would refuse as too fresh cannot fund this send, so it
-    // must not count towards the maximum offered either — otherwise the user is
-    // shown an amount that fails at settlement.
-    const { settleable, tooFresh, tooFreshSats } = partitionVtxosBySettleability(allVtxos);
-    if (tooFresh.length > 0) {
-      logArkadeWalletSignTrace("send_bitcoin_onchain_vtxo_filter", {
-        status: "ok",
-        vtxos_total: Array.isArray(allVtxos) ? allVtxos.length : 0,
-        vtxos_settleable: settleable.length,
-        vtxos_too_fresh: tooFresh.length,
-        too_fresh_sats: tooFreshSats,
-        min_expiry_gap_ms: getSettlementMinExpiryGapMs() ?? "unknown",
-        expected_next: "offboard_settleable_only",
-      });
-    }
-    const availableSats = spendableVtxoBalance(settleable);
-    if (Number.isFinite(availableSats) && availableSats < sats) {
-      const maxAmountSats = Math.max(0, Math.trunc(availableSats));
-      logArkadeWalletSignTrace("send_bitcoin_onchain_max_amount_hint", {
-        status: "available",
-        requested_sats: sats,
-        available_sats: maxAmountSats,
-        max_amount_sats: maxAmountSats,
-        expected_next: "ui_sets_max_amount_before_passkey",
-      });
-      throw new ArkadeMaxSendAmountError(maxAmountSats);
-    }
+    // Read the coins exactly as `Ramps.offboard()` reads them. The operator no
+    // longer refuses a freshly made coin, it charges it instead, so every
+    // spendable coin can fund the exit; the fee is on each coin's whole value,
+    // so the exit names the coins it needs (free ones first) rather than
+    // settling, and paying for, the whole balance.
+    const coins = await wallet.getSpendableVtxos({
+      withRecoverable: true,
+      withUnrolled: false,
+      genericallySpendableOnly: true,
+    });
 
     // No pre-created intent. `settle()` signs a register-intent proof whose
     // outputs include this destination, so the approval flow derives the intent
@@ -234,19 +261,45 @@ export async function sendArkadeBitcoinOnchain(params: {
         expected_next: "check_available_covers_gross_amount",
       });
     }
-    if (Number.isFinite(availableSats) && availableSats < offboardSats) {
-      // The fee pushed the send past the balance: offer the largest amount that
-      // still arrives in full rather than letting the settle fail.
-      const maxReceiverSats = Math.max(0, Math.trunc(availableSats - (offboardSats - sats)));
+    const exitCoins = pickExitCoins(
+      coins,
+      feeInfo,
+      offboardSats,
+      vtxoMinimumSatsOrNull(providerInfo) ?? 0,
+    );
+    if (exitCoins.coins.length === 0) {
+      // Covered, but only with change the operator refuses: offer the amount
+      // that leaves exactly its floor as change. Otherwise the fees pushed the
+      // send past the balance: offer the largest amount that still arrives in
+      // full. Either way it is refused here, before the passkey.
+      const availableSats = exitBudgetSats(coins, feeInfo);
+      const minChangeSats = vtxoMinimumSatsOrNull(providerInfo) ?? 0;
+      const maxReceiverSats =
+        exitCoins.dustChangeSats !== undefined
+          ? Math.max(0, Math.trunc(sats - (minChangeSats - exitCoins.dustChangeSats)))
+          : Math.max(0, Math.trunc(availableSats - (offboardSats - sats)));
       logArkadeWalletSignTrace("send_bitcoin_onchain_max_amount_hint", {
         status: "available",
         requested_sats: sats,
         available_sats: Math.trunc(availableSats),
         max_amount_sats: maxReceiverSats,
-        reason: "output_fee_exceeds_balance",
+        reason: exitCoins.dustChangeSats !== undefined ? "dust_change" : "fees_exceed_balance",
         expected_next: "ui_sets_max_amount_before_passkey",
       });
       throw new ArkadeMaxSendAmountError(maxReceiverSats);
+    }
+
+    const debitSats = offboardSats + exitCoins.inputFeesSats;
+    const maxDebitSats = Number(params.maxDebitSats);
+    if (params.maxDebitSats != null && Number.isFinite(maxDebitSats) && debitSats > maxDebitSats) {
+      logArkadeWalletSignTrace("send_bitcoin_onchain_repriced", {
+        status: "refused",
+        sats,
+        reviewed_debit_sats: Math.trunc(maxDebitSats),
+        debit_sats: debitSats,
+        expected_next: "ui_shows_new_price",
+      });
+      throw new ArkadeExitRepricedError(debitSats);
     }
 
     stage = "offboard";
@@ -269,7 +322,7 @@ export async function sendArkadeBitcoinOnchain(params: {
         },
         async () => {
           await params.onBeforeBroadcast?.();
-          return new Ramps(settleableWalletFacade(wallet)).offboard(
+          return new Ramps(wallet).offboard(
             address,
             feeInfo,
             BigInt(offboardSats),
@@ -283,6 +336,8 @@ export async function sendArkadeBitcoinOnchain(params: {
                 setPendingBatchCommitmentTx(String(event.unsignedCommitmentTx || ""));
               }
             },
+            // Named, so only these coins are settled and charged.
+            exitCoins.coins,
           );
         },
         {
@@ -331,19 +386,31 @@ export async function sendArkadeBitcoinOnchain(params: {
         });
       });
 
-    return { txid, offboardSats };
+    return { txid, offboardSats, debitSats };
   } catch (error: unknown) {
     // A dust-sized change VTXO is the one offboard rejection the caller can act
     // on: exiting the full balance leaves no change. Re-thrown as a typed max
     // hint so the UI offers that amount instead of a bare failure.
     if (error instanceof DustChangeError) {
-      const availableSats = await getOrCreateWallet()
-        .then((wallet) => wallet.getVtxos())
-        .then(spendableVtxoBalance)
-        .catch((): null => null);
-      const maxAmountSats = Number.isFinite(availableSats)
-        ? Math.max(0, Math.trunc(availableSats))
-        : 0;
+      // The whole balance, as the exit can deliver it: each coin net of its
+      // input fee, then the destination's own output fee.
+      const maxAmountSats = await (async () => {
+        const [wallet, info] = await Promise.all([
+          getOrCreateWallet(),
+          fetchArkNodeInfoWithRetry(
+            arkadeServerConfigService.getArkadeNodeUrl().replace(/\/+$/, ""),
+          ),
+        ]);
+        if (!info?.fees) return 0;
+        const coins = await wallet.getSpendableVtxos({
+          withRecoverable: true,
+          withUnrolled: false,
+          genericallySpendableOnly: true,
+        });
+        const budget = exitBudgetSats(coins, info.fees);
+        const outputFee = grossUpOffboardSats(budget, address, info.fees) - budget;
+        return Math.max(0, Math.trunc(budget - outputFee));
+      })().catch(() => 0);
       logArkadeWalletSignTrace("send_bitcoin_onchain_result", {
         status: "failed",
         sats,
@@ -426,11 +493,16 @@ export async function sendArkadeBitcoinOnchain(params: {
 export async function sendArkadeToArk(params: {
   address: string;
   amountSats: number;
-  /** Fires AFTER every preflight and AFTER the user approves, immediately
-   * before `wallet.send` — the irreversible boundary. A failed preflight or a
-   * cancelled approval never reaches it, so a caller recording "may have sent"
-   * here is never stranded by a refusal that moved nothing. */
+  /** Fires once the transaction is signed (after the passkey) and before the
+   * SDK submits it: the irreversible boundary. The signer awaits it, so a
+   * rejection here refuses the submit. A failed preflight or a cancelled
+   * passkey never reaches it, so a caller recording "may have sent" here is
+   * never stranded by a refusal that moved nothing, and its durable writes run
+   * while the user confirms instead of before the prompt. */
   onBeforeBroadcast?: () => void | Promise<void>;
+  /** Fires once the send's transaction is signed (after the passkey), before
+   * the SDK submits it. See ArmSpendApprovalSummary.onSigned. */
+  onSigned?: (txid: string) => void | Promise<void>;
 }): Promise<string> {
   const address = String(params.address || "").trim();
   const amountSats = Number(params.amountSats);
@@ -458,27 +530,17 @@ export async function sendArkadeToArk(params: {
     status: "attempt",
     detail: `sats=${sats} recipient=${truncateForLog(address, 90)}`,
   });
+  // If the user leaves right after the passkey, iOS still lets this finish.
+  const releaseBackgroundTime = holdBackgroundTime("ark-send");
   try {
-    const wallet = await getOrCreateWallet();
-    logArkadeWalletSignTrace("send_ark_wallet_ready", {
-      sats,
-      expected_next: "wallet_send_requests_signatures",
-    });
-    const decoded = ArkAddress.decode(address);
-    if (decoded.hrp !== wallet.network.hrp) {
-      throw new Error(
-        `ark address network mismatch: expected ${wallet.network.hrp}, got ${decoded.hrp}`,
-      );
-    }
-    await assertArkadeRecoveryCsvCompatible(wallet, "send_ark");
     // The node's own floor, checked BEFORE an intent exists and before the user
     // is asked to approve anything. `wallet.send` would refuse the same amount
     // moments later, but by then the approval has been armed and a passkey
     // prompt has been spent on a send that could never go out. Fail closed when
     // the node cannot be read: an unknown floor is not a floor of zero, and the
     // offboard path already refuses on the same missing information.
-    const nodeInfo = await fetchArkNodeInfoWithRetry(
-      arkadeServerConfigService.getArkadeNodeUrl().replace(/\/+$/, ""),
+    const nodeInfo = await paymentTimed("arkade node info", () =>
+      getRecentArkNodeInfo(arkadeServerConfigService.getArkadeNodeUrl().replace(/\/+$/, "")),
     ).catch((): null => null);
     const minVtxoSats = requireVtxoMinimumSats(nodeInfo);
     logArkadeWalletSignTrace("send_ark_minimum_check", {
@@ -488,14 +550,70 @@ export async function sendArkadeToArk(params: {
       expected_next: sats >= minVtxoSats ? "create_swap_intent" : "surface_minimum_error",
     });
     assertMeetsVtxoMinimum(sats, minVtxoSats);
-    const swapIntentId = await createArkadeServerSwapIntent({
-      kind: "ark_send",
-      finalRecipient: address,
-      finalAmountSats: sats,
-      fundingAddress: address,
-      fundingAmountSats: sats,
-      op: "send_ark",
+    // Above the floor, the swap intent is created on the Nuri server while the
+    // wallet loads and its timelock is checked: none of them needs another.
+    // Every check below still runs before anything is approved or signed; an
+    // intent left by a failed check is never used.
+    const swapIntent = paymentTimed("nuri swap intent", () =>
+      createArkadeServerSwapIntent({
+        kind: "ark_send",
+        finalRecipient: address,
+        finalAmountSats: sats,
+        fundingAddress: address,
+        fundingAmountSats: sats,
+        op: "send_ark",
+      }),
+    );
+    swapIntent.catch(() => {});
+    const wallet = await paymentTimed("arkade wallet ready", () => getOrCreateWallet());
+    logArkadeWalletSignTrace("send_ark_wallet_ready", {
+      sats,
+      expected_next: "wallet_send_requests_signatures",
     });
+    // The amount is only half of what arkd checks. Every output has to clear
+    // the same floor and the tx has to conserve sats exactly, so a send whose
+    // change would land under it cannot exist at all: the server refuses it
+    // with `output #1 amount is lower than min vtxo amount` after the passkey
+    // has already been approved (issue #1595). Decide now, while nothing has
+    // been signed: spend one more VTXO to lift the change over the floor, or
+    // refuse with the largest amount that fits.
+    const split = planSendChangeSplit(await readSendChangeCoins(), sats, minVtxoSats);
+    const splitSelectedSats =
+      split.kind === "grow"
+        ? split.coins.reduce((sum, coin) => sum + Math.max(0, Math.trunc(Number(coin.value))), 0)
+        : 0;
+    logArkadeWalletSignTrace("send_ark_change_split", {
+      status: split.kind,
+      sats,
+      min_vtxo_sats: minVtxoSats,
+      selected_coins:
+        split.kind === "grow" ? split.coins.length : split.kind === "refuse" ? 0 : "wallet",
+      selected_sats:
+        split.kind === "grow" ? splitSelectedSats : split.kind === "refuse" ? 0 : "wallet",
+      // Output #0 is the recipient; the wallet's change is the only other
+      // output an ark send generates.
+      change_sats:
+        split.kind === "grow" ? splitSelectedSats - sats : split.kind === "refuse" ? 0 : "wallet",
+      ...(split.kind === "refuse" ? { max_amount_sats: split.maxSendableSats } : {}),
+      side_effect: "none",
+      expected_next:
+        split.kind === "refuse" ? "ui_sets_max_amount_before_passkey" : "approval_armed",
+    });
+    if (split.kind === "refuse") {
+      throw new ArkadeMaxSendAmountError(split.maxSendableSats);
+    }
+    const selectedVtxos = split.kind === "grow" ? split.coins : null;
+    const decoded = ArkAddress.decode(address);
+    if (decoded.hrp !== wallet.network.hrp) {
+      throw new Error(
+        `ark address network mismatch: expected ${wallet.network.hrp}, got ${decoded.hrp}`,
+      );
+    }
+    await paymentTimed("arkade timelock check", () =>
+      assertArkadeRecoveryCsvCompatible(wallet, "send_ark"),
+    );
+    const swapIntentId = await swapIntent;
+    paymentTimingMark("approval armed");
     const txid = String(
       await withOutgoingBrowserApproval(
         {
@@ -508,13 +626,47 @@ export async function sendArkadeToArk(params: {
           source: "arkade",
           approvalScope: "direct_send_session",
           swapIntentId,
+          ...(params.onBeforeBroadcast || params.onSigned || paymentTimingEnabled()
+            ? {
+                onSigned: async (signedTxid: string) => {
+                  paymentTimingMark("passkey done, transaction signed");
+                  await params.onBeforeBroadcast?.();
+                  await params.onSigned?.(signedTxid);
+                },
+              }
+            : {}),
         },
         async () => {
-          await params.onBeforeBroadcast?.();
-          return wallet.send({
-            address,
-            amount: sats,
-          });
+          paymentTimingMark("approved, building and signing (passkey next)");
+          // Dev builds: time the SDK's coin load on its own, to split its build time.
+          const timedWallet = wallet as unknown as {
+            getSpendableVtxos: (...args: unknown[]) => Promise<unknown>;
+          };
+          const loadCoins = timedWallet.getSpendableVtxos;
+          if (paymentTimingEnabled()) {
+            timedWallet.getSpendableVtxos = (...args: unknown[]) =>
+              paymentTimed("SDK loads spendable coins", () => loadCoins.apply(wallet, args));
+          }
+          try {
+            // `selectedVtxos` only when the split had to grow the wallet's own
+            // pick to clear the node's floor: every other send keeps letting
+            // the SDK choose.
+            return await paymentTimed("arkade send (build, passkey, submit)", () =>
+              withCoinSyncAhead(wallet, () =>
+                selectedVtxos
+                  ? wallet.send({
+                      recipients: [{ address, amount: sats }],
+                      selectedVtxos,
+                    })
+                  : wallet.send({
+                      address,
+                      amount: sats,
+                    }),
+              ),
+            );
+          } finally {
+            if (paymentTimingEnabled()) timedWallet.getSpendableVtxos = loadCoins;
+          }
         },
       ),
     );
@@ -574,6 +726,8 @@ export async function sendArkadeToArk(params: {
       detail: `sats=${sats} durMs=${Date.now() - startedAtMs} err=${truncateForLog(errMsg(error, "unknown"), 180)}`,
     });
     throw error;
+  } finally {
+    releaseBackgroundTime();
   }
 }
 
@@ -587,6 +741,57 @@ export async function sendArkadeToArk(params: {
  * querying the indexer for the lockup's own script and matching the funding
  * txid — the vout is whatever index the send actually produced.
  */
+/** Read ahead what an Arkade send waits for, while something else runs (the
+ *  server commit): the node's info. Read-only and never throws. */
+export function warmArkadeSend(): void {
+  void getRecentArkNodeInfo(arkadeServerConfigService.getArkadeNodeUrl().replace(/\/+$/, "")).catch(
+    () => {},
+  );
+  // The wallet's coins are synced with the indexer now (about a second), and
+  // the send right after reuses that sync (see SEND_COIN_SYNC_REUSE_MS).
+  const startedAt = Date.now();
+  const synced = paymentTimed("coin sync ahead (during commit)", async () => {
+    const wallet = await getOrCreateWallet();
+    const manager = await wallet.getContractManager();
+    await manager.getContractsWithVtxos();
+  });
+  synced.catch(() => {});
+  coinSyncAhead = { startedAt, synced };
+}
+
+/** How long a coin sync made ahead (warmArkadeSend) may serve the send that
+ *  follows it. Coins this wallet is spending or locking are excluded by the
+ *  SDK either way; a coin spent elsewhere meanwhile makes the Arkade server
+ *  refuse the send, so nothing can be spent twice. */
+const SEND_COIN_SYNC_REUSE_MS = 20_000;
+let coinSyncAhead: { startedAt: number; synced: Promise<void> } | null = null;
+
+/** Run `send` reusing the coin sync made ahead, when there is a fresh one;
+ *  otherwise exactly as before (the SDK syncs inside the send). The reuse
+ *  window is open only for this send. */
+async function withCoinSyncAhead<T>(
+  wallet: Awaited<ReturnType<typeof getOrCreateWallet>>,
+  send: () => Promise<T>,
+): Promise<T> {
+  const ahead = coinSyncAhead;
+  coinSyncAhead = null;
+  if (!ahead || Date.now() - ahead.startedAt > SEND_COIN_SYNC_REUSE_MS) return send();
+  const ready = await paymentTimed("coin sync ahead ready", () =>
+    ahead.synced.then(
+      () => true,
+      () => false,
+    ),
+  );
+  if (!ready) return send();
+  const manager = await paymentTimed("contract manager", () => wallet.getContractManager());
+  manager.setVtxoSyncMaxAge(SEND_COIN_SYNC_REUSE_MS);
+  try {
+    return await send();
+  } finally {
+    manager.setVtxoSyncMaxAge(0);
+  }
+}
+
 export async function fundArkadeIntentsOutpoint(params: {
   lockupAddress: string;
   amountSats: number;
@@ -633,18 +838,51 @@ export async function fundArkadeIntentsOutpoint(params: {
     throw new Error("arkade_intents_fund cannot resolve its outpoint: indexer unavailable");
   }
   const lockupScriptHex = bytesToHex(ArkAddress.decode(lockupAddress).pkScript);
-  const res = await indexer.getVtxos({ scripts: [lockupScriptHex] });
-  const candidates = (res.vtxos ?? []).filter(
-    (v) => (!arkTxid || String(v.txid || "") === arkTxid) && Number(v.value) === amountSats,
-  );
-  const created = candidates.length === 1 ? candidates[0] : null;
-  if (!created || !Number.isSafeInteger(Number(created.vout))) {
-    throw new Error(
-      "arkade_intents_fund could not confirm the created outpoint at the lockup script",
-    );
+  // The indexer can lag the send that just returned: the transaction is
+  // accepted, but its output is not listed at the lockup script yet. One read
+  // straight after the broadcast then reported a funded send as failed
+  // (swapkit #418). So an output that is not visible yet is read again for a
+  // bounded time. Nothing here sends: the funding happened once, above, and
+  // every retry only reads the indexer. A read that finds MORE than one match
+  // is ambiguous and fails at once; waiting cannot make it unambiguous.
+  let lastSeen = 0;
+  for (let attempt = 0; ; attempt += 1) {
+    let vtxos: Array<{ txid?: string; vout?: number; value?: string | number }> | null = null;
+    try {
+      const res = await paymentTimed("arkade find funded output", () =>
+        indexer.getVtxos({ scripts: [lockupScriptHex] }),
+      );
+      vtxos = res.vtxos ?? [];
+    } catch (error) {
+      if (attempt >= FUND_OUTPOINT_READ_DELAYS_MS.length) throw error;
+    }
+    if (vtxos) {
+      lastSeen = vtxos.length;
+      const candidates = vtxos.filter(
+        (v) => (!arkTxid || String(v.txid || "") === arkTxid) && Number(v.value) === amountSats,
+      );
+      if (candidates.length > 1) {
+        throw new Error(
+          `arkade_intents_fund could not confirm the created outpoint at the lockup script: ${candidates.length} matching outputs`,
+        );
+      }
+      const created = candidates[0];
+      if (created && Number.isSafeInteger(Number(created.vout))) {
+        return {
+          arkTxid: String(created.txid),
+          outpoint: { txid: String(created.txid), vout: Number(created.vout) },
+        };
+      }
+    }
+    const delay = FUND_OUTPOINT_READ_DELAYS_MS[attempt];
+    if (delay === undefined) break;
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
-  return {
-    arkTxid: String(created.txid),
-    outpoint: { txid: String(created.txid), vout: Number(created.vout) },
-  };
+  throw new Error(
+    `arkade_intents_fund could not confirm the created outpoint at the lockup script: not listed after ${FUND_OUTPOINT_READ_DELAYS_MS.length + 1} reads (${lastSeen} outputs at the script${arkTxid ? ", funding sent" : ""})`,
+  );
 }
+
+/** Waits between indexer reads for a just-funded lockup output: about 14 s
+ *  in all, well inside the funding deadline the server gives the action. */
+export const FUND_OUTPOINT_READ_DELAYS_MS = [500, 1_000, 2_000, 4_000, 6_500] as const;

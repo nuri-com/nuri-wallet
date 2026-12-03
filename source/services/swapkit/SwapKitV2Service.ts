@@ -19,6 +19,14 @@
 import { SWAPKIT_V2_MCP_URL } from "../../config/endpoints";
 import { SWAPKIT_ENABLED } from "../../config/network";
 import { LOG_EMOJI, errorWithId, logWithId } from "../../lib/OperationLogUtils";
+import { paymentTimed } from "../../lib/paymentTiming";
+import {
+  type V2RefundMaterial,
+  v2AcceptsCommitRefundMaterial,
+  v2CommitRefundMaterial,
+  warmV2CommitRefundMaterial,
+} from "./SwapKitV2CommitRefundMaterial";
+import { rememberV2QuoteCommitKey, v2QuoteCommitHint } from "./SwapKitV2QuoteCommitKey";
 
 const SOURCE = "services/swapkit/SwapKitV2Service.ts";
 
@@ -225,20 +233,29 @@ export class SwapKitV2Error extends Error {
   readonly code: string | null;
   readonly httpStatus: number;
   readonly retryable: boolean;
+  /** The server tool call that failed (`swap.commit`, `swap_submit`, …), set
+   * by the transport so a support report can name the phase even when the
+   * server's own message is an opaque "internal error; reference = …". */
+  tool: string | null;
   constructor(
     message: string,
-    opts: { code?: string | null; httpStatus?: number; retryable?: boolean } = {},
+    opts: { code?: string | null; httpStatus?: number; retryable?: boolean; tool?: string } = {},
   ) {
     super(message);
     this.name = "SwapKitV2Error";
     this.code = opts.code ?? null;
     this.httpStatus = opts.httpStatus ?? 0;
     this.retryable = opts.retryable === true;
+    this.tool = opts.tool ?? null;
   }
 }
 
 const ERROR_CODE_PATTERNS: Array<[RegExp, string]> = [
+  // Raised by the engine before any order exists (the accepted quote is gone
+  // or was for another request): definitive, nothing was created.
+  [/^quote expired\b/i, "quote_expired"],
   [/order_in_flight|already in flight/i, "order_in_flight"],
+  [/solver refused|exposure_cap|provider_at_capacity|insufficient_float/i, "provider_refused"],
   [/unmapped_provider_state/i, "unmapped_provider_state"],
   [/missing_capability/i, "missing_capability"],
   [/signer_incompatible/i, "signer_incompatible"],
@@ -248,7 +265,7 @@ const ERROR_CODE_PATTERNS: Array<[RegExp, string]> = [
   [/no executable option|no_route/i, "no_route"],
 ];
 
-function classifyErrorCode(message: string): string | null {
+export function classifyErrorCode(message: string): string | null {
   for (const [pattern, code] of ERROR_CODE_PATTERNS) {
     if (pattern.test(message)) return code;
   }
@@ -285,6 +302,17 @@ function parseEnvelope(rawText: string): JsonRpcEnvelope {
 }
 
 async function callSwapKitV2Tool<T>(name: string, args: Record<string, unknown>): Promise<T> {
+  // Status polls are left out: they run on their own and would only add noise.
+  if (name === "swap_status" || name === "swap_list") return callSwapKitV2ToolOnce<T>(name, args);
+  const mode = typeof args.mode === "string" ? `.${args.mode}` : "";
+  return paymentTimed(`server ${name}${mode}`, () => callSwapKitV2ToolOnce<T>(name, args), {
+    from: typeof args.from === "string" ? args.from : undefined,
+    to: typeof args.to === "string" ? args.to : undefined,
+    withRefundMaterial: args.refundMaterial ? true : undefined,
+  });
+}
+
+async function callSwapKitV2ToolOnce<T>(name: string, args: Record<string, unknown>): Promise<T> {
   // Mainnet-only, same hard gate as v1: a testnet build must never open a real
   // mainnet swap.
   if (!SWAPKIT_ENABLED) {
@@ -338,6 +366,9 @@ async function callSwapKitV2Tool<T>(name: string, args: Record<string, unknown>)
     );
     return payload;
   } catch (error) {
+    if (error instanceof SwapKitV2Error && !error.tool) {
+      error.tool = typeof args.mode === "string" ? `${name}.${args.mode}` : name;
+    }
     errorWithId(
       `${LOG_EMOJI.network} SwapKitV2.api`,
       `${name} failed status=${status || "unknown"} dur=${Date.now() - started}ms`,
@@ -399,8 +430,61 @@ export function resetSwapKitV2CapabilitiesCache(): void {
 export async function quoteSwapKitV2(
   args: Omit<SwapKitV2SwapArgs, "mode">,
 ): Promise<SwapKitV2QuoteResponse> {
+  // A committable quote (it names a destination) also names the commit to come,
+  // so the server prepares that commit's storage while the providers quote
+  // (SwapKitV2QuoteCommitKey). A caller that already knows its commit key passes
+  // it; otherwise a new one is remembered for the commit of this quote. Only a
+  // hint: without the wallet's recovery key it is left out.
+  const commitHint = args.settleTarget
+    ? await v2QuoteCommitHint(String(args.owner), {
+        idempotencyKey: typeof args.idempotencyKey === "string" ? args.idempotencyKey : undefined,
+        recoveryKey: typeof args.recoveryKey === "string" ? args.recoveryKey : undefined,
+      })
+    : null;
+  // An Arkade payment's commit carries the wallet's refund key; it is derived
+  // while this quote runs and the user reviews it, not after the tap.
+  const quoteCapabilities: readonly string[] = Array.isArray(args.capabilities)
+    ? args.capabilities
+    : [];
+  if (
+    args.settleTarget &&
+    args.from === "BTC_ARKADE" &&
+    quoteCapabilities.includes("arkade_refund_material")
+  ) {
+    warmV2CommitRefundMaterial(String(args.owner));
+  }
   await getSwapKitV2Capabilities();
-  return callSwapKitV2Tool<SwapKitV2QuoteResponse>("swap", { ...args, mode: "quote" });
+  const response = await callSwapKitV2Tool<SwapKitV2QuoteResponse>("swap", {
+    ...args,
+    ...(commitHint ?? {}),
+    mode: "quote",
+  });
+  if (commitHint && !args.idempotencyKey) {
+    rememberV2QuoteCommitKey(
+      (response.options ?? []).map((option) => String(option.quoteId ?? "")),
+      commitHint.idempotencyKey,
+    );
+  }
+  return { ...response, options: preferPermitOptions(response.options ?? []) };
+}
+
+/**
+ * A provider's permit option (`<provider>:permit:<from>-><to>`) runs the same
+ * provider quote with an EIP-2612 signature instead of a separate approve()
+ * transaction: one on-chain transaction instead of two (LI.FI), or none at all
+ * (CoW). When the server offers it, the approve option of the SAME provider and
+ * pair (`<provider>:<provider>:<from>-><to>`) is never offered: it is the same
+ * swap, slower and paying more gas. Every other option is left untouched, and
+ * the approve option stays wherever no permit option exists for it.
+ */
+export function preferPermitOptions<T extends { optionId: string }>(options: T[]): T[] {
+  const permitted = new Set<string>();
+  for (const option of options) {
+    const match = /^([^:]+):permit:(.+)$/.exec(option.optionId);
+    if (match) permitted.add(`${match[1]}:${match[1]}:${match[2]}`);
+  }
+  if (permitted.size === 0) return options;
+  return options.filter((option) => !permitted.has(option.optionId));
 }
 
 export async function commitSwapKitV2(
@@ -412,6 +496,8 @@ export async function commitSwapKitV2(
     recoveryKey: string;
     acceptedDepositAmount: string;
     minimumSettleAmount: string;
+    /** The wallet's refund material, when the caller already holds it. */
+    refundMaterial?: V2RefundMaterial;
   },
 ): Promise<SwapKitV2OrderView> {
   if (!args.settleTarget)
@@ -425,8 +511,26 @@ export async function commitSwapKitV2(
       "commit requires acceptedDepositAmount and minimumSettleAmount consent bounds",
       { code: "consent_bounds_missing" },
     );
-  await getSwapKitV2Capabilities();
-  const view = await callSwapKitV2Tool<SwapKitV2OrderView>("swap", { ...args, mode: "commit" });
+  const caps = await getSwapKitV2Capabilities();
+  // Sent ahead only to a server that takes it (contract 2.5.0); the order then
+  // comes back with its funding action instead of asking for the material.
+  const { refundMaterial: given, ...commit } = args;
+  const refundMaterial = v2AcceptsCommitRefundMaterial(caps.contractVersion)
+    ? (given ??
+      (await paymentTimed("wallet refund material", () =>
+        v2CommitRefundMaterial({
+          from: String(args.from),
+          owner: String(args.owner ?? ""),
+          capabilities: Array.isArray(args.capabilities) ? (args.capabilities as string[]) : [],
+          idempotencyKey: args.idempotencyKey,
+        }),
+      )))
+    : null;
+  const view = await callSwapKitV2Tool<SwapKitV2OrderView>("swap", {
+    ...commit,
+    ...(refundMaterial ? { refundMaterial } : {}),
+    mode: "commit",
+  });
   assertKnownActionKinds(view.actions);
   return view;
 }
@@ -517,6 +621,8 @@ export async function sweepSwapKitV2(args: {
   capabilities?: readonly string[];
   signerClass?: SwapKitV2SignerClass;
   idempotencyKey?: string;
+  /** Required by the server to commit (confirm:true) an order. */
+  recoveryKey?: string;
 }): Promise<SwapKitV2SweepResponse> {
   if (args.confirm) await getSwapKitV2Capabilities();
   return callSwapKitV2Tool<SwapKitV2SweepResponse>("swap_sweep", args);

@@ -12,7 +12,6 @@
 // refresh is coalesced; see `claimPollOwnership` and `refresh`.
 
 import { walletService } from "./WalletService";
-import { blockchainService } from "./BlockchainService";
 import {
   getBitcoinBalance,
   balanceFromArkadeSummary,
@@ -27,14 +26,7 @@ import {
 } from "../balance/BalanceCacheService";
 import { getEthereumAddress } from "../../lib/secureKeyStorage";
 import { cachedBitcoinBalance } from "./cachedBalance";
-import { PendingPurchasesStore, isMercuryoPending } from "../app/PendingPurchasesStore";
-import {
-  isMatchSafeForRow,
-  matchPendingIncomingCandidate,
-} from "../../lib/bitcoin/pendingTxMatcher";
-import { getArkadeWalletSummarySnapshot } from "../arkade/ArkadeWalletService";
 import { shortAddress } from "../../lib/formatting";
-import { BITCOIN_PENDING_TX_CHECK_COOLDOWN_MS } from "../../config/constants";
 import type { ArkadeWalletSummary } from "../arkade/types/wallet";
 import { group, logger } from "../../lib/log";
 import {
@@ -52,8 +44,6 @@ export type BitcoinBalanceSnapshot = {
   unconfirmedSats: number;
   mempoolNetSatsFromTxs: number;
   pendingIncomingTxid: string | null;
-  /** Recompute trigger for purchase-derived pending rows. */
-  pendingPurchasesVersion: number;
   /** Full mode-aware balance (arkade byChannel/detail live here). */
   bitcoinBalance: BitcoinBalance;
 };
@@ -129,7 +119,6 @@ class BitcoinBalanceStore {
     unconfirmedSats: 0,
     mempoolNetSatsFromTxs: 0,
     pendingIncomingTxid: null,
-    pendingPurchasesVersion: 0,
     bitcoinBalance: EMPTY_BITCOIN_BALANCE,
   };
   private listeners = new Set<(snapshot: BitcoinBalanceSnapshot) => void>();
@@ -138,11 +127,6 @@ class BitcoinBalanceStore {
   // identity discard their results instead of leaking into the new session.
   private sessionGeneration = 0;
 
-  private pendingTxCheck: { at: number; address: string | null; inFlight: boolean } = {
-    at: 0,
-    address: null,
-    inFlight: false,
-  };
   private arkadeOutgoingBalanceHoldUntilMs = 0;
   // Used only to restore the pre-send amount when a send fails before a fresh
   // settled-balance read arrives.
@@ -194,7 +178,6 @@ class BitcoinBalanceStore {
    */
   reset(): void {
     this.sessionGeneration += 1;
-    this.pendingTxCheck = { at: 0, address: null, inFlight: false };
     this.arkadeOutgoingBalanceHoldUntilMs = 0;
     this.arkadeOutgoingBalanceHoldReason = "";
     this.clearArkadeOutgoingExpectedTotal();
@@ -205,13 +188,8 @@ class BitcoinBalanceStore {
       unconfirmedSats: 0,
       mempoolNetSatsFromTxs: 0,
       pendingIncomingTxid: null,
-      pendingPurchasesVersion: 0,
       bitcoinBalance: EMPTY_BITCOIN_BALANCE,
     });
-  }
-
-  bumpPendingPurchasesVersion(): void {
-    this.setSnapshot({ pendingPurchasesVersion: this.snapshot.pendingPurchasesVersion + 1 });
   }
 
   /**
@@ -239,7 +217,6 @@ class BitcoinBalanceStore {
     if (pending) return pending;
     const run = (async () => {
       await this.refreshArkade(forceFresh);
-      void this.runArkadePendingCleanup(reason);
     })().finally(() => {
       if (this.refreshInFlight.get(forceFresh) === run) this.refreshInFlight.delete(forceFresh);
     });
@@ -617,215 +594,6 @@ class BitcoinBalanceStore {
           source: "services/bitcoin/BitcoinBalanceStore.ts#refreshArkade",
         },
       );
-    }
-  }
-
-  // Arkade equivalent of refreshLegacy's pending-purchase cleanup. Bought funds
-  // land on the BOARDING address, but runPendingTxCheck's only legacy caller
-  // scans the MuSig2 address — so in arkade the Mercuryo "processing" placeholder
-  // was never eligible for removal. Reuse the SAME scan + matcher, just pointed
-  // at the boarding address. Boarding comes from the warm summary snapshot
-  // (no fresh fetch, no passkey prompt); with no boarding yet we retry next tick.
-  // (#688)
-  private async runArkadePendingCleanup(reason: BitcoinBalanceRefreshReason): Promise<void> {
-    try {
-      let pendingCount = 0;
-      try {
-        pendingCount = PendingPurchasesStore.list().length;
-      } catch {}
-      // Stay silent on the hot refresh path: only act/log when a placeholder
-      // actually exists to clear (the 99% case is nothing pending).
-      if (pendingCount === 0) return;
-      // A bought purchase settles to the MuSig2 on-chain address; the boarding
-      // address is only where older, arkade-destined ones landed. Both are
-      // scanned so a placeholder from either era can clear.
-      const boarding = (getArkadeWalletSummarySnapshot()?.boardingAddress || "").trim();
-      const snapshot = walletService.getAddressSnapshot();
-      const addresses = Array.from(
-        new Set([snapshot.musig2Address.trim(), boarding].filter(Boolean)),
-      );
-      console.log("[BitcoinScreen][mercuryo] cleanup", {
-        reason,
-        addresses: addresses.length,
-        pendingCount,
-      });
-      if (addresses.length === 0) return;
-      // Scope the arkade reuse: Mercuryo rows ONLY (no 1Click linking — that branch
-      // would otherwise mark an unrelated NearIntent swap complete off a boarding tx),
-      // and require a CONFIRMED on-chain tx so the row survives the mempool/boarding
-      // window instead of vanishing while the headline (available) balance is still
-      // catching up. (#688 review)
-      // ponytail: "confirmed boarding" is the visibility floor, not the sweep-to-available
-      // ceiling — a row can still clear a beat before the swept VTXO lands. Tighten to
-      // available-balance gating only if premature clears are actually observed.
-      for (const address of addresses) {
-        await this.runPendingTxCheck(address, reason, {
-          requireConfirmed: true,
-        });
-      }
-    } catch (e: unknown) {
-      try {
-        console.log(
-          "[BitcoinScreen][mercuryo][arkade] cleanup error",
-          e instanceof Error ? e.message : String(e),
-        );
-      } catch {}
-    }
-  }
-
-  private async runPendingTxCheck(
-    addr: string,
-    source: BitcoinBalanceRefreshReason,
-    opts?: { requireConfirmed?: boolean },
-  ): Promise<void> {
-    const requireConfirmed = opts?.requireConfirmed === true;
-    const generation = this.sessionGeneration;
-    try {
-      await PendingPurchasesStore.cleanup();
-      const pendingPaid = PendingPurchasesStore.list().filter(isMercuryoPending);
-
-      if (pendingPaid.length === 0) return;
-      if (this.pendingTxCheck.address !== addr) {
-        this.pendingTxCheck = {
-          at: 0,
-          address: addr,
-          inFlight: false,
-        };
-      }
-      if (this.pendingTxCheck.inFlight) return;
-      const now = Date.now();
-      const isPoll = source === "poll";
-      if (isPoll && now - this.pendingTxCheck.at < BITCOIN_PENDING_TX_CHECK_COOLDOWN_MS) {
-        const suffix = addr ? String(addr).slice(-6) : "unknown";
-        console.log("[BitcoinScreen][pending] tx scan skipped (cooldown)", {
-          source,
-          addressSuffix: suffix,
-        });
-        return;
-      }
-      this.pendingTxCheck.inFlight = true;
-      this.pendingTxCheck.at = now;
-      const suffix = addr ? String(addr).slice(-6) : "unknown";
-      console.log("[BitcoinScreen][pending] tx scan started", {
-        pendingPurchases: pendingPaid.length,
-        source,
-        addressSuffix: suffix,
-      });
-      const timeoutMs = 8000;
-      const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs));
-      const txs = await Promise.race([blockchainService.fetchAddressTransactions(addr), timeout]);
-      if (!Array.isArray(txs)) {
-        console.log("[BitcoinScreen][pending] tx scan timed out", {
-          timeoutMs,
-          source,
-          addressSuffix: suffix,
-        });
-        return;
-      }
-      // biome-ignore lint/suspicious/noExplicitAny: esplora tx shape is untyped
-      const receivedForAddress = (t: any) => {
-        // biome-ignore lint/suspicious/noExplicitAny: esplora vin shape
-        const ins = (t?.vin || []).reduce((sum: number, vin: any) => {
-          const a = vin?.prevout?.scriptpubkey_address;
-          const v = vin?.prevout?.value || 0;
-          return sum + (a === addr ? v : 0);
-        }, 0);
-        // biome-ignore lint/suspicious/noExplicitAny: esplora vout shape
-        const outs = (t?.vout || []).reduce((sum: number, vout: any) => {
-          const a = vout?.scriptpubkey_address;
-          const v = vout?.value || 0;
-          return sum + (a === addr ? v : 0);
-        }, 0);
-        return outs - ins;
-      };
-      const incomingCandidatesFull = txs
-        // biome-ignore lint/suspicious/noExplicitAny: esplora tx shape
-        .map((t: any) => {
-          const txid = String(t?.txid || "").trim();
-          if (!txid) return null;
-          const net = receivedForAddress(t);
-          if (!Number.isFinite(net) || net <= 0) return null;
-          // biome-ignore lint/suspicious/noExplicitAny: esplora status shape
-          const blockTimeRaw = (t as any)?.status?.block_time;
-          const blockTime =
-            typeof blockTimeRaw === "number" && Number.isFinite(blockTimeRaw)
-              ? Number(blockTimeRaw)
-              : null;
-          return {
-            txid,
-            amountSats: net,
-            confirmed: !!t?.status?.confirmed,
-            blockTime,
-          };
-        })
-        .filter(Boolean)
-        .slice(0, 12) as Array<{
-        txid: string;
-        amountSats: number;
-        confirmed: boolean;
-        blockTime: number | null;
-      }>;
-      const incomingCandidates = incomingCandidatesFull.slice(0, 8).map((c) => ({
-        txid: `${c.txid.slice(0, 12)}...`,
-        amountSats: c.amountSats,
-        confirmed: c.confirmed,
-      }));
-      try {
-        console.log("[BitcoinScreen][pending] tx scan candidates", {
-          txCount: txs.length,
-          incoming: incomingCandidates,
-        });
-      } catch {}
-      if (pendingPaid.length > 0) {
-        for (const p of pendingPaid) {
-          const expectedRaw = Number(p?.amountSats ?? 0);
-          const expected =
-            Number.isFinite(expectedRaw) && expectedRaw > 0 ? Math.floor(expectedRaw) : 0;
-          // biome-ignore lint/suspicious/noExplicitAny: pending purchase shape
-          const createdAtRaw = Number((p as any)?.createdAt ?? 0);
-          const hasCreatedAt = Number.isFinite(createdAtRaw) && createdAtRaw > 0;
-          // requireConfirmed (arkade boarding): match only confirmed candidates so a
-          // mempool tx can't be the chosen match and stall removal while a confirmed
-          // one exists in the same set. (#688 review)
-          const candidatesForMatch = requireConfirmed
-            ? incomingCandidatesFull.filter((c) => c.confirmed)
-            : incomingCandidatesFull;
-          const match = matchPendingIncomingCandidate({
-            expectedSats: expected,
-            createdAtMs: hasCreatedAt ? createdAtRaw : null,
-            candidates: candidatesForMatch,
-          });
-          const willRemove = isMatchSafeForRow({ expectedSats: expected, match });
-          if (!willRemove) {
-            try {
-              console.log("[BitcoinScreen][mercuryo] refresh awaiting onchain", {
-                mtid: `${String(p.id || "").slice(0, 12)}...`,
-                expectedSats: expected > 0 ? expected : null,
-                reason: match?.txid ? "amount-mismatch" : "no-match",
-                candidates: incomingCandidates,
-              });
-            } catch {}
-          }
-          if (willRemove && match?.txid) {
-            console.log("[BitcoinScreen][mercuryo] onchain tx detected; removing placeholder", {
-              mtid: `${String(p.id || "").slice(0, 12)}...`,
-              amountSats: expected > 0 ? expected : match.amountSats,
-              txid: `${String(match.txid).slice(0, 12)}...`,
-              confirmed: match.confirmed,
-            });
-            await PendingPurchasesStore.remove(p.id);
-            if (generation !== this.sessionGeneration) return;
-            this.bumpPendingPurchasesVersion();
-          }
-        }
-      }
-    } catch (e: unknown) {
-      try {
-        const msg = e instanceof Error ? e.message : String(e);
-        console.log("[BitcoinScreen][pending] tx scan failed", msg);
-      } catch {}
-    } finally {
-      this.pendingTxCheck.inFlight = false;
     }
   }
 }

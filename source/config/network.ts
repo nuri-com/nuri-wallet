@@ -92,16 +92,19 @@ export const ARBITRUM_TBTC = {
 };
 
 // ── Alchemy key ───────────────────────────────────────────────────────
-// The paid plan. Every chain the app reads or signs on goes through it (see
-// lib/rpc/chainRpc) rather than a public endpoint: unkeyed public nodes rate
-// limit, lag, and have no support path, and these calls move user funds.
+// The paid plan. Every chain the app reads or signs on goes through it FIRST
+// (see lib/rpc/chainRpc, lib/rpc/baseRpc): unkeyed public nodes rate limit,
+// lag, and have no support path. The public node is only a fallback once the
+// paid key throws, so a dead or throttled key degrades instead of stopping
+// sends. Exception: the Wirex register gate (lib/wirex/registerVerification)
+// stays Alchemy-only and fails closed.
 export const ALCHEMY_API_KEY = (
   process.env.EXPO_PUBLIC_ALCHEMY_API_KEY || "5hzL6G00_2wbx3JHQ_e4P"
 ).trim();
 
 // ── Base RPC ──────────────────────────────────────────────────────────
-// Must be Alchemy: the wallet tx scanner uses alchemy_getAssetTransfers, an
-// Alchemy-only extension. Default uses the shared Nuri Alchemy key; override
+// Primary must be Alchemy: the wallet tx scanner uses alchemy_getAssetTransfers,
+// an Alchemy-only extension (history has no public fallback). Default uses the shared Nuri Alchemy key; override
 // per network via env to swap the key.
 export const BASE_RPC_URL = pick(
   process.env.EXPO_PUBLIC_BASE_MAINNET_RPC_URL,
@@ -116,10 +119,28 @@ export const WIREX_PROXY_BASE_URL = IS_MAINNET
   ? "https://banking.nuri.com"
   : "https://wirex.nuri.com";
 
-// ── Remit corridor (Lightning → Tanzanian shilling mobile money) ──────
-// The MCP endpoint the send screen quotes and mints its BOLT11 against. A public
-// hostname, pinned here for the same reason as WIREX_PROXY_BASE_URL.
-export const REMIT_MCP_URL = "https://remit.nuri.com/mcp";
+// ── Wirex PCI card SDK, web (partner id) ──────────────────────────────
+// The web reveal iframe is served by Wirex and only renders on origins Wirex
+// allowlisted for this partner id, per environment (#2070). Public by design,
+// not a credential. It is our onchain Wirex partner id written as a UUID,
+// which differs per network: mainnet registers accounts with
+// 0x00000000000000002000000000000027 (AA_PARTNER_ID on banking.nuri.com),
+// testnet with 0x00000000000000000000000000000027. Each is allowlisted for
+// app.nuri.com and app-sandbox.nuri.com on its own Wirex frame host. The
+// native SDK does not use it.
+export const WIREX_PCI_CLIENT_ID = IS_MAINNET
+  ? "00000000-0000-0000-2000-000000000027"
+  : "00000000-0000-0000-0000-000000000027";
+
+// ── Base gas faucet ───────────────────────────────────────────────────
+// The faucet drips Base mainnet gas only and runs on the production host, so
+// every build calls it there, whatever network the build targets.
+export const BASE_FAUCET_BASE_URL = "https://banking.nuri.com";
+
+// ── Remit (Lightning or stablecoin → mobile money, banks, merchants) ──
+// The one MCP endpoint for every payout: Tanzania (`send_tzs`) and ZapRemit
+// abroad. A public hostname, pinned here like WIREX_PROXY_BASE_URL.
+export const ZAPREMIT_MCP_URL = "https://remit.paymentrequired.com/mcp";
 
 // ── Notification server ───────────────────────────────────────────────
 // Owns the device-token registry and does the actual sending (Expo Push for

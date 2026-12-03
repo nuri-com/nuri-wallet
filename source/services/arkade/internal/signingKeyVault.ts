@@ -13,6 +13,7 @@ import { zeroize } from "../../../lib/crypto";
 import { shortTime } from "../../../lib/logShared";
 import { getPrivateKey } from "../../../lib/secureKeyStorage";
 import { getWalletPasskeyAssertion } from "../../auth/PasskeyNativeModuleService";
+import { awaitReviewTapBeforePasskey } from "../../auth/reviewConsent";
 import { arkadeAuthBegin } from "../ArkadeApiService";
 import {
   ARKADE_CLIENT_VERSION,
@@ -234,11 +235,13 @@ export class SigningKeyVault {
             authDataB64u: preObtained.authDataB64u,
             sigB64u: preObtained.sigB64u,
           }
-        : await getWalletPasskeyAssertion({
-            rpId: combinedAssertionAuth.rp_id,
-            challengeB64u: combinedAssertionAuth.challenge,
-            credIdB64u: meta.credIdB64u,
-          });
+        : await awaitReviewTapBeforePasskey().then(() =>
+            getWalletPasskeyAssertion({
+              rpId: combinedAssertionAuth.rp_id,
+              challengeB64u: combinedAssertionAuth.challenge,
+              credIdB64u: meta.credIdB64u,
+            }),
+          );
       logArkadeSignTrace("passkey_prompt_result", {
         src: "services/arkade/internal/signingKeyVault.ts#getSigningKey",
         source: promptSource,

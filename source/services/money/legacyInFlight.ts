@@ -1,12 +1,11 @@
 // The one-time copy of rows an older build kept in its own lists.
 //
-// Before the one list, purchases, stablecoin transfers and bitcoin sends each
+// Before the one list, stablecoin transfers and bitcoin sends each
 // had their own pending store. The screens now read only the one list, so a
 // move that was in flight across the update would vanish from every screen
 // while still running. This copies each still-active old row into the one list,
 // by the same id its done rule checks, and the done watcher retires it like
 // any other. Idempotent: an id already listed is left alone.
-import { PendingPurchasesStore, type PendingPurchase } from "../app/PendingPurchasesStore";
 import { PendingWalletTransfersStore } from "../balance/PendingWalletTransfersStore";
 import {
   type PendingBitcoinSend,
@@ -20,18 +19,6 @@ const iso = (value: unknown): string => {
   const at = typeof value === "number" ? value : Date.parse(String(value ?? ""));
   return Number.isFinite(at) ? new Date(at).toISOString() : new Date().toISOString();
 };
-
-export function purchaseAsInFlight(row: PendingPurchase): MoneyInFlight | null {
-  const sats = Number(row.amountSats);
-  if (!row.id || !(sats > 0)) return null;
-  return {
-    id: row.id,
-    from: null,
-    to: { rail: "onchain", amount: sats, unit: "sats" },
-    kind: "purchase",
-    createdAt: iso(row.createdAt),
-  };
-}
 
 export function bitcoinSendAsInFlight(row: PendingBitcoinSend): MoneyInFlight | null {
   const sats = Number(row.amountSats);
@@ -96,11 +83,6 @@ export async function adoptLegacyInFlight(): Promise<void> {
   if (adopted) return;
   const records: MoneyInFlight[] = [];
   try {
-    await PendingPurchasesStore.hydrate();
-    for (const row of PendingPurchasesStore.list()) {
-      const record = purchaseAsInFlight(row);
-      if (record) records.push(record);
-    }
     for (const row of await PendingBitcoinSendsStore.list()) {
       const record = bitcoinSendAsInFlight(row);
       if (record) records.push(record);

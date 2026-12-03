@@ -12,7 +12,6 @@ import {
   Button,
   ButtonIcon,
   ButtonText,
-  Footer,
   Header,
   IconButton,
   List,
@@ -35,6 +34,7 @@ import type { Accent, IconName, ModalMode } from "@ds";
 
 import DsSheetHost from "./DsSheetHost";
 import { t } from "../lib/i18n";
+import AppFooter from "./AppFooter";
 
 export type ChoiceSheetItem<K extends string> = {
   key: K;
@@ -62,11 +62,8 @@ export type ChoiceSheetProps<K extends string> = {
   onSelect: (key: K) => void;
   footerAction?: { key: K; label: string; icon?: IconName };
   /**
-   * `"full"` for a list that does not fit a bottom sheet. A DS sheet is
-   * content-height and the DS caps it at a fraction of the viewport, where it
-   * CLIPS: on web the rows past that cap are unreachable, because the panel
-   * itself grows past the cap and nothing inside it can scroll. A long list
-   * therefore belongs on a full page, not in a taller sheet.
+   * `"full"` to show the list as a full page. A sheet is content-height up to
+   * the DS cap and scrolls past it.
    */
   mode?: ModalMode;
 };
@@ -83,7 +80,13 @@ export default function ChoiceSheet<K extends string>({
 }: ChoiceSheetProps<K>) {
   return (
     <DsSheetHost visible={visible} onClose={onClose} mode={mode}>
-      <Header paddingTop="lg">
+      {/* A full page starts under the status bar like every other page; a
+          bottom sheet has no inset and keeps its own top step. */}
+      <Header
+        {...(mode === "full"
+          ? { safeAreaTop: true, chrome: "canvas" as const }
+          : { paddingTop: "lg" as const })}
+      >
         <Topbar surface="transparent" layout="fluid">
           {/* The title belongs in the topbar row, next to the ✕ — not one row
               below it. TopbarTitle is the DS slot for it (lg/emphasis/one-line). */}
@@ -140,14 +143,7 @@ export default function ChoiceSheet<K extends string>({
       </Scroll>
 
       {footerAction ? (
-        <Footer
-          safeAreaBottom
-          chrome="canvas"
-          direction="column"
-          align="stretch"
-          paddingBottom="sm"
-          paddingX="lg"
-        >
+        <AppFooter canvas>
           <Button
             size="lg"
             variant="solid"
@@ -157,7 +153,7 @@ export default function ChoiceSheet<K extends string>({
             <ButtonText>{footerAction.label}</ButtonText>
             {footerAction.icon ? <ButtonIcon name={footerAction.icon} /> : null}
           </Button>
-        </Footer>
+        </AppFooter>
       ) : null}
     </DsSheetHost>
   );

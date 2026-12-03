@@ -1,4 +1,4 @@
-import { bech32 } from "bech32";
+import { bech32 } from "@scure/base";
 import { cbc } from "@noble/ciphers/aes";
 import { chacha20 } from "@noble/ciphers/chacha";
 import { hmac } from "@noble/hashes/hmac";
@@ -24,7 +24,7 @@ import {
   hasNostrPrivateKey,
   storeNostrPrivateKey,
 } from "../secureKeyStorage";
-import { deriveNostrPrivateKeyFromBitcoinKey } from "../walletDerivation";
+import { deriveNostrPrivateKeyFromBitcoinKey, isValidNostrPrivateKey } from "../walletDerivation";
 
 export type NostrKeypair = {
   sk: Uint8Array;
@@ -32,15 +32,19 @@ export type NostrKeypair = {
   npub: string;
 };
 
-export type NostrEvent = {
-  id?: string;
-  sig?: string;
-  kind: number;
-  pubkey: string;
-  created_at: number;
-  tags: string[][];
-  content: string;
-};
+/**
+ * False for a keypair whose secret key was wiped (zeroize fills it with 0) or is
+ * otherwise not a valid secp256k1 scalar. The blocked-restore support chat gets an
+ * in-memory keypair that App zeroizes when the chat closes; a component still holding
+ * that object would otherwise sign with 0 and throw "invalid scalar" (#2017).
+ */
+export function isUsableNostrKeypair(pair: NostrKeypair | null | undefined): pair is NostrKeypair {
+  return Boolean(pair && pair.sk instanceof Uint8Array && isValidNostrPrivateKey(pair.sk));
+}
+
+import { getEventHash, type NostrEvent, signEvent, verifyEvent } from "./event";
+
+export { getEventHash, type NostrEvent, signEvent, verifyEvent };
 
 const NIP44_INFO = utf8ToBytes("nip44-v2");
 const NIP44_EMPTY_SALT = new Uint8Array(0);
@@ -87,9 +91,9 @@ export function normalizeNostrPubkey(value: string): string | null {
   if (/^[0-9a-f]{64}$/.test(lower)) return lower;
   if (lower.startsWith("npub")) {
     try {
-      const decoded = bech32.decode(lower);
+      const decoded = bech32.decode(lower as `${string}1${string}`);
       if (decoded.prefix !== "npub") return null;
-      const bytes = new Uint8Array(bech32.fromWords(decoded.words));
+      const bytes = bech32.fromWords(decoded.words);
       if (bytes.length !== 32) return null;
       return bytesToHex(bytes);
     } catch {
@@ -173,32 +177,6 @@ export function nip04Decrypt(sk: Uint8Array, senderPubkeyHex: string, content: s
   const cipher = cbc(key, iv);
   const plaintext = cipher.decrypt(ciphertext);
   return bytesToUtf8(plaintext);
-}
-
-function serializeEvent(event: NostrEvent): string {
-  return JSON.stringify([0, event.pubkey, event.created_at, event.kind, event.tags, event.content]);
-}
-
-export function getEventHash(event: NostrEvent): string {
-  const payload = utf8ToBytes(serializeEvent(event));
-  return bytesToHex(sha256(payload));
-}
-
-export function signEvent(event: NostrEvent, sk: Uint8Array): NostrEvent {
-  const id = getEventHash(event);
-  const sig = bytesToHex(schnorr.sign(hexToBytes(id), sk));
-  return { ...event, id, sig };
-}
-
-export function verifyEvent(event: NostrEvent): boolean {
-  if (!event?.sig || !event?.pubkey) return false;
-  const id = getEventHash(event);
-  if (event.id && event.id !== id) return false;
-  try {
-    return schnorr.verify(hexToBytes(event.sig), hexToBytes(id), hexToBytes(event.pubkey));
-  } catch {
-    return false;
-  }
 }
 
 function randomizedTimestamp(): number {

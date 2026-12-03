@@ -7,11 +7,10 @@ module.exports = (api) => {
       [
         "babel-preset-expo",
         {
-          // The pay page's wallet picker (RainbowKit/WalletConnect) pulls in
-          // zustand/valtio ESM builds that read `import.meta.env`, which a
-          // classic web script cannot parse. Web only: native bundles never
-          // include these packages and stay byte-identical.
-          web: { unstable_transformImportMeta: true },
+          // The pay page's wallet picker (RainbowKit, pay-page/) pulls
+          // in zustand/valtio ESM builds that read `import.meta.env`, which
+          // neither a classic web script nor Hermes can parse.
+          unstable_transformImportMeta: true,
         },
       ],
     ],

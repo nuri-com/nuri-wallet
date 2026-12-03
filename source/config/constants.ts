@@ -14,7 +14,6 @@ export const WALLET_POLL_INTERVAL_MS = 8_000;
 export const WALLET_PENDING_CHECK_INTERVAL_MS = 12_000;
 export const IBAN_PROVISION_ATTEMPT_COOLDOWN_MS = 8_000;
 export const BITCOIN_BALANCE_POLL_INTERVAL_MS = 15_000;
-export const BITCOIN_PENDING_TX_CHECK_COOLDOWN_MS = 30_000;
 export const PENDING_POLL_MS = 30_000;
 
 // ── Timeouts & delays ───────────────────────────────────────────────
@@ -41,9 +40,16 @@ export const ARKADE_BITCOIN_ONCHAIN_MIN_SEND_SATS = 3_200;
 export const BITCOIN_LNURL_MIN_SEND_SATS = 500;
 // What the Arkade Intents Lightning corridor serves today. The solver refuses
 // out-of-range itself; these exist so the user is told at the keypad instead of
-// mid-flow, and they are expected to move as the corridor ramps up.
+// mid-flow, and they are expected to move as the corridor ramps up. The max
+// mirrors the SwapKit server's cap (arkade-intents MAX_SEND_SATS, 100,000 since
+// nuri-mcp-bitcoin-swapkit#381); never above it.
+// These are now the FALLBACK: the live limits follow the solver's card
+// (services/arkade/internal/lightningLimitsStore.ts).
 export const ARKADE_LIGHTNING_MIN_SEND_SATS = 500;
-export const ARKADE_LIGHTNING_MAX_SEND_SATS = 50_000;
+export const ARKADE_LIGHTNING_MAX_SEND_SATS = 100_000;
+// Receive fallback, the 100k card moved inward (see receiveLimits.ts).
+export const ARKADE_RECEIVE_MIN_SATS = 505;
+export const ARKADE_RECEIVE_MAX_SATS = 99_680;
 // The Lightning-legged swap into a Base stable has its own floor: the provider
 // states a fiat-denominated minimum, so the live number rides on the quote
 // (`limits.minSats`) and this is only the fallback for a quote that omits it.
@@ -63,10 +69,6 @@ export const CSV_BLOCKS = 52500;
 // wrong value derives a wrong address.
 export const ARKADE_ONCHAIN_CSV_TIMELOCK = { type: "seconds", value: 6674432 } as const;
 export const BITCOIN_NETWORK = "mainnet";
-export const MERCURYO_BUILD_MARKER = "mtid-client-enabled-2026-02-27-r1";
-// Mercuryo's own floor for a purchase.
-export const MERCURYO_MIN_EUR = 20;
-export const CHROME_PACKAGE = "com.android.chrome";
 
 // ── URLs ────────────────────────────────────────────────────────────
 export const IOS_APP_STORE_URL = "https://apps.apple.com/de/app/nuri-com/id6754772131";

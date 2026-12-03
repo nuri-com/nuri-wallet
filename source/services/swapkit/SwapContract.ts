@@ -1,6 +1,11 @@
 import { SATS_PER_BTC } from "../../lib/bitcoin/convert";
+import type { V2CommitConsent } from "./SwapKitV2CommitFlow";
+import { paymentTimed, paymentTimingStart } from "../../lib/paymentTiming";
 import { getEthereumAddress } from "../../lib/secureKeyStorage";
+import { isValidEvmAddress } from "../../lib/validation";
+import { isLightningAddress, resolveLnurlPayRequest } from "../bitcoin/LnurlService";
 import { type SwapAmountBounds, foldSwapAmountBounds } from "./SwapAmountBounds";
+import { withPayoutTag } from "./SwapKitV2LightningPayout";
 import { type SwapKitV2LimitsResponse, getSwapKitV2Limits } from "./SwapKitV2Service";
 import {
   executeV2StableToBtc,
@@ -26,6 +31,8 @@ import {
   BTC_ONCHAIN_ASSET,
   baseStableToken,
   type BaseStableAssetId,
+  directEvmSettleToken,
+  sendSettleStable,
   type SwapKitStableToken,
 } from "./SwapKitStableAssets";
 
@@ -80,8 +87,25 @@ export type SwapQuoteRequest = {
    * the user's EOA. Travels with the quote so the execution can write it into
    * the durable order — a balance credited optimistically needs the settlement
    * to find its way back to it, including after a restart.
+   *
+   * "external": someone else's address (a send that swaps on the way). The
+   * swap settles to `settleTarget` as given and books nothing to this wallet.
    */
-  destination?: "card";
+  destination?: "card" | "external";
+  /**
+   * A payment request: the recipient must receive exactly this, in the TO
+   * asset's own unit (sats for Bitcoin, whole tokens for the stables). The
+   * swap is priced and committed on the settle side and only options that
+   * settle exactly this are offered; `amount` is then only an estimate.
+   */
+  exactReceive?: number;
+  /**
+   * The same recipient's address on another Bitcoin rail (their Lightning
+   * address beside an onchain one). Priced alongside `to`: each rail that can
+   * take the amount comes back as its own option, and the other one still
+   * stands when this one cannot.
+   */
+  alternative?: { to: SwapAssetId; settleTarget: string };
 };
 
 /**
@@ -137,8 +161,9 @@ export type SwapQuote = {
   expiresAt: number | null;
   /** Engine-private. Hand the quote back to `executeSwap` unchanged. */
   detail: unknown;
-  /** Carried from the request, for the engine that executes this quote. */
-  destination?: "card";
+  /** Carried from the request, for the engine that executes this quote.
+   * "external": it pays someone else, so nothing lands on this wallet. */
+  destination?: "card" | "external";
   /**
    * WHICH bitcoin wallet this quote spends, for a quote that spends one. The
    * two rails are one asset id, so the caller's own bookkeeping — the outgoing
@@ -154,6 +179,9 @@ export type SwapExecuteOptions = {
   onStatus?: (text: string) => void;
   /** Fires as soon as the order id exists — before any funds move. */
   onOrderId?: (orderId: string) => void;
+  /** The review prepares this order ahead of the user's confirmation: nothing
+   *  is sent and nothing shows until `given` resolves (see V2CommitConsent). */
+  consent?: V2CommitConsent;
 };
 
 export type SwapExecution = {
@@ -206,17 +234,25 @@ type DirectEvmDetail = { quote: V2DirectEvmQuote };
 
 const directEvmEngine: SwapEngine = {
   id: "direct-evm",
-  supports: (request) => isBaseStable(request.from) && isBaseStable(request.to),
+  // Base stable to Base stable, or to another network's stable when it pays
+  // someone else's address there (a send, #1783).
+  supports: (request) =>
+    isBaseStable(request.from) &&
+    (isBaseStable(request.to) ||
+      (request.destination === "external" && sendSettleStable(request.to) !== null)),
   limitPairs: (request) => [{ from: request.from, to: request.to }],
   async quote(request) {
+    const external = request.destination === "external";
     const source = baseStableToken(request.from as BaseStableAssetId);
-    const target = baseStableToken(request.to as BaseStableAssetId);
+    const target = directEvmSettleToken(request.to, external);
     if (source.asset === target.asset) throw new Error("A swap needs two different assets.");
+    if (external) externalEvmTarget(request.settleTarget);
     const quotes = await quoteV2DirectEvmSwaps({
       from: request.from as BaseStableAssetId,
-      to: request.to as BaseStableAssetId,
+      to: request.to,
       amount: request.amount,
       ...(request.settleTarget ? { settleTarget: request.settleTarget } : {}),
+      ...(request.exactReceive !== undefined ? { exactReceive: request.exactReceive } : {}),
     });
     // Below dust: there is no swap to offer, which is an empty list rather than
     // an error — the same answer as a pair with no route.
@@ -246,9 +282,10 @@ const directEvmEngine: SwapEngine = {
     const { quote: accepted } = quote.detail as DirectEvmDetail;
     const result = await executeV2DirectEvmSwap({
       quote: accepted,
-      ...(quote.destination === "card" ? { destination: "card" as const } : {}),
+      ...(quote.destination ? { destination: quote.destination } : {}),
       op: { scope: "SwapContract", action: "executeSwap" },
       ...(options.onOrderId ? { onOrderId: options.onOrderId } : {}),
+      ...(options.consent ? { consent: options.consent } : {}),
     });
     return {
       orderId: result.orderId,
@@ -277,13 +314,41 @@ type StableToBtcDetail = {
   quotedSettleAmount: number;
   stablecoinWalletAddress: string;
   settleTarget: string | null;
+  /** A payment request: committed on the settle side for exactly the quote's settlement. */
+  exactSettle?: boolean;
 };
+
+/**
+ * What a Lightning address takes per payment, in sats: its own LNURL-pay
+ * range. Undefined for any other destination, null when it could not be read.
+ */
+async function lightningAddressRange(destination: {
+  to: SwapAssetId;
+  settleTarget: string;
+}): Promise<{ min: number; max: number } | null | undefined> {
+  if (destination.to !== BTC_LIGHTNING_ASSET || !isLightningAddress(destination.settleTarget)) {
+    return undefined;
+  }
+  try {
+    const params = await resolveLnurlPayRequest(destination.settleTarget);
+    return {
+      min: Math.ceil(params.minSendableMsats / 1000),
+      max: Math.floor(params.maxSendableMsats / 1000),
+    };
+  } catch {
+    return null;
+  }
+}
 
 const stableToBtcEngine: SwapEngine = {
   id: "stable-to-btc",
   supports: (request) => isBaseStable(request.from) && isBtc(request.to),
-  // quote() asks for exactly `request.to` (see priceDestination below).
-  limitPairs: (request) => [{ from: request.from, to: request.to }],
+  // quote() asks for exactly `request.to` (see priceDestination below), and
+  // for the recipient's other rail when the request names one.
+  limitPairs: (request) => [
+    { from: request.from, to: request.to },
+    ...(request.alternative ? [{ from: request.from, to: request.alternative.to }] : []),
+  ],
   async quote(request) {
     const eoa = await getEthereumAddress();
     if (!eoa) throw new Error("Ethereum wallet address not available.");
@@ -293,18 +358,42 @@ const stableToBtcEngine: SwapEngine = {
     // of them — which is paying real money to a wallet the user did not choose.
     const settleTarget = request.settleTarget?.trim() || "";
     if (!settleTarget) throw new Error("A Bitcoin destination is required.");
-    const priceDestination = async (destination: {
-      to: SwapAssetId;
-      settleTarget: string;
-    }): Promise<SwapQuote[]> => {
-      const { options } = await quoteV2StableToBtc({
-        fromAsset,
-        to: destination.to,
-        amount: request.amount,
-        side: "deposit",
-        owner: eoa,
-        settleTarget: destination.settleTarget,
-      }).catch(() => ({ options: [] as V2StableToBtcQuote[] }));
+    const priceDestination = async (
+      destination: { to: SwapAssetId; settleTarget: string },
+      // The recipient has another rail: this one is offered only when it is
+      // known to take the amount.
+      hasOtherRail: boolean,
+    ): Promise<SwapQuote[]> => {
+      // A payment request is priced on the settle side, in decimal BTC.
+      const exactBtc =
+        request.exactReceive !== undefined ? request.exactReceive / SATS_PER_BTC : undefined;
+      // This wallet's own Lightning address is asked for under a fresh tag, so
+      // its payout can be told apart the moment it lands
+      // (SwapKitV2LightningPayout). A lookup that does not answer for the tag
+      // keeps the plain address.
+      const tagged =
+        request.destination !== "external" && destination.to === BTC_LIGHTNING_ASSET
+          ? withPayoutTag(destination.settleTarget)
+          : null;
+      const taggedRange = tagged
+        ? await lightningAddressRange({ to: destination.to, settleTarget: tagged })
+        : null;
+      const target = tagged && taggedRange ? tagged : destination.settleTarget;
+      const [{ options }, range] = await Promise.all([
+        quoteV2StableToBtc({
+          fromAsset,
+          to: destination.to,
+          amount: exactBtc ?? request.amount,
+          side: exactBtc === undefined ? "deposit" : "settle",
+          owner: eoa,
+          settleTarget: target,
+        }).catch(() => ({ options: [] as V2StableToBtcQuote[] })),
+        taggedRange ?? lightningAddressRange(destination),
+      ]);
+      // An address that could not be read: the provider still refuses a bad one
+      // before money moves, but with another rail to pay there is no reason to
+      // offer it.
+      if (range === null && hasOtherRail) return [];
       return options.flatMap((option) => {
         // The server's own deposit term, or no option: the requested amount is
         // what was ASKED, not what this option was priced at, and committing it
@@ -318,6 +407,11 @@ const stableToBtcEngine: SwapEngine = {
         const settle = positive(option.settleAmount);
         if (settle === null) return [];
         const receive = isBtc(destination.to) ? satsFromBtc(settle) : settle;
+        // A payment request is met exactly or not at all.
+        if (request.exactReceive !== undefined && receive !== request.exactReceive) return [];
+        // Outside what the Lightning address takes, the provider would refuse
+        // the order at confirm: not an option.
+        if (range && (receive < range.min || receive > range.max)) return [];
         return [
           {
             id: `stable-to-btc:${option.optionId}`,
@@ -340,6 +434,7 @@ const stableToBtcEngine: SwapEngine = {
               { field: "settleTarget", required: true, asset: destination.to },
             ] as const,
             expiresAt: null as number | null,
+            ...(request.destination === "external" ? { destination: "external" as const } : {}),
             detail: {
               fromAsset,
               toAsset: destination.to,
@@ -348,7 +443,8 @@ const stableToBtcEngine: SwapEngine = {
               quotedSpendEurc: send,
               quotedSettleAmount: settle,
               stablecoinWalletAddress: eoa,
-              settleTarget: destination.settleTarget,
+              settleTarget: target,
+              ...(exactBtc !== undefined ? { exactSettle: true } : {}),
             } satisfies StableToBtcDetail,
           },
         ];
@@ -361,7 +457,17 @@ const stableToBtcEngine: SwapEngine = {
     // bitcoinvn, whichever the server quotes as executable) lands the funds
     // where arkade boards them from — one signature, no satora HTLC/claim. The
     // hidden direct-Arkade (satora) corridor is deliberately NOT requested.
-    return priceDestination({ to: request.to, settleTarget });
+    const alternative = request.alternative;
+    const priced = await Promise.all([
+      priceDestination({ to: request.to, settleTarget }, false),
+      alternative?.settleTarget.trim()
+        ? priceDestination(
+            { to: alternative.to, settleTarget: alternative.settleTarget.trim() },
+            true,
+          )
+        : [],
+    ]);
+    return priced.flat();
   },
   async execute(quote, options) {
     const detail = quote.detail as StableToBtcDetail;
@@ -370,16 +476,22 @@ const stableToBtcEngine: SwapEngine = {
     const result = await executeV2StableToBtc({
       fromAsset: detail.fromAsset,
       to: detail.toAsset,
-      amount: detail.quotedSpendEurc,
-      side: "deposit",
+      // The request the quote was made for.
+      amount: detail.exactSettle ? detail.quotedSettleAmount : detail.quotedSpendEurc,
+      side: detail.exactSettle ? "settle" : "deposit",
       optionId: detail.optionId,
       ...(detail.quoteId ? { quoteId: detail.quoteId } : {}),
       quotedDeposit: detail.quotedSpendEurc,
       quotedReceive: detail.quotedSettleAmount,
       owner: detail.stablecoinWalletAddress,
       settleTarget,
+      // A Lightning address on a move (not a send) is this wallet's own.
+      ...(quote.destination !== "external" && isLightningAddress(settleTarget)
+        ? { ownLightningAddress: true }
+        : {}),
       ...(options.onStatus ? { onStatus: options.onStatus } : {}),
       ...(options.onOrderId ? { onOrderId: options.onOrderId } : {}),
+      ...(options.consent ? { consent: options.consent } : {}),
     });
     return {
       orderId: result.orderId,
@@ -424,8 +536,10 @@ type BtcToStableDetail = {
   /** The wallet or the card: which EVM address receives. The rails and their
    * offers are identical for both; only the settle target differs, and it is
    * bound at quote time so execute pays exactly the account the user saw. */
-  destination: "wallet" | "card";
+  destination: "wallet" | "card" | "external";
   settleTarget: string;
+  /** A payment request: the exact stable amount committed on the settle side. */
+  settleExact?: string;
 };
 
 const btcToStableEngine: SwapEngine = {
@@ -446,12 +560,20 @@ const btcToStableEngine: SwapEngine = {
     const stable = baseStableToken(toStable);
     const owner = await getEthereumAddress();
     if (!owner) return [];
-    const destination: "wallet" | "card" = request.destination === "card" ? "card" : "wallet";
+    const destination: "wallet" | "card" | "external" =
+      request.destination === "card" || request.destination === "external"
+        ? request.destination
+        : "wallet";
     // Resolved ONCE, before anything is priced: a card that cannot receive
     // this stable (another token, or no card account yet) throws here, so no
     // route is ever shown for it, and the quote and the commit bind the same
     // account.
-    const settleTarget = await resolveCardSettleTarget(destination, owner, toStable);
+    // Someone else's address is paid exactly as the send stated it; only this
+    // wallet's own accounts are resolved here.
+    const settleTarget =
+      destination === "external"
+        ? externalEvmTarget(request.settleTarget)
+        : await resolveCardSettleTarget(destination, owner, toStable);
     // The sheet names the card account it showed the user; the resolution is
     // the authority. A mismatch means the screen is stale — price nothing
     // rather than pay an address the user did not see.
@@ -480,6 +602,10 @@ const btcToStableEngine: SwapEngine = {
           owner,
           settleTarget,
           refundAddress,
+          // A payment request is priced on the settle side.
+          ...(request.exactReceive !== undefined
+            ? { settleExact: String(request.exactReceive) }
+            : {}),
         })
           .then((result) => ({ rail, options: result.options }))
           .catch(() => ({ rail, options: [] as V2BtcToStableQuote[] }));
@@ -488,6 +614,10 @@ const btcToStableEngine: SwapEngine = {
     const quotes: SwapQuote[] = [];
     for (const { rail, options } of perRail) {
       for (const option of options) {
+        // A payment request is met exactly or not at all.
+        if (request.exactReceive !== undefined && option.settleAmount !== request.exactReceive) {
+          continue;
+        }
         // Present EVERY option the server priced — no client-side provider
         // filter. A pure send_asset offboard or a Lightning route carries no
         // hub-USDC leg; that is not a reason to hide it. The user chooses.
@@ -535,10 +665,13 @@ const btcToStableEngine: SwapEngine = {
             stable,
             destination,
             settleTarget,
+            ...(request.exactReceive !== undefined
+              ? { settleExact: String(request.exactReceive) }
+              : {}),
           } satisfies BtcToStableDetail,
           // Carried so the executed move is booked to the balance that
-          // receives it: the card's, not the wallet's.
-          ...(destination === "card" ? { destination: "card" as const } : {}),
+          // receives it: the card's, not the wallet's, and nothing for a send.
+          ...(destination === "card" || destination === "external" ? { destination } : {}),
         });
       }
     }
@@ -546,7 +679,7 @@ const btcToStableEngine: SwapEngine = {
   },
   async execute(quote, options) {
     const detail = quote.detail as BtcToStableDetail;
-    const owner = await getEthereumAddress();
+    const owner = await paymentTimed("owner address", () => getEthereumAddress());
     if (!owner) throw new Error("Base wallet address not available.");
     const { orderId } = await executeV2BtcToStable({
       rail: detail.rail,
@@ -563,8 +696,10 @@ const btcToStableEngine: SwapEngine = {
       settleTarget: detail.settleTarget,
       destination: detail.destination,
       sendSource: detail.sendSource,
+      ...(detail.settleExact ? { settleExact: detail.settleExact } : {}),
       ...(options.onStatus ? { onStatus: options.onStatus } : {}),
       ...(options.onOrderId ? { onOrderId: options.onOrderId } : {}),
+      ...(options.consent ? { consent: options.consent } : {}),
     });
     return {
       // The order the durable tracker follows. The card books its credit
@@ -576,6 +711,13 @@ const btcToStableEngine: SwapEngine = {
     };
   },
 };
+
+/** A send's recipient on the stable side: a real EVM address, never a default. */
+function externalEvmTarget(settleTarget: string | undefined): string {
+  const target = settleTarget?.trim() ?? "";
+  if (!isValidEvmAddress(target)) throw new Error("A wallet address is required.");
+  return target;
+}
 
 const ENGINES: readonly SwapEngine[] = [directEvmEngine, stableToBtcEngine, btcToStableEngine];
 
@@ -645,7 +787,9 @@ export async function quoteSwap(request: SwapQuoteRequest): Promise<SwapQuote[]>
  * known", which leaves the move exactly as it behaved before.
  */
 export async function swapAmountBounds(
-  request: Pick<SwapQuoteRequest, "from" | "to" | "sendSource">,
+  request: Pick<SwapQuoteRequest, "from" | "to" | "sendSource"> & {
+    alternative?: { to: SwapAssetId };
+  },
 ): Promise<SwapAmountBounds> {
   const engine = ENGINES.find((candidate) => candidate.supports(request as SwapQuoteRequest));
   if (!engine) return { min: null, max: null };
@@ -678,5 +822,6 @@ export async function executeSwap(
   }
   const engine = ENGINES.find((candidate) => candidate.id === quote.engine);
   if (!engine) throw new Error(`Unknown swap engine ${quote.engine}.`);
+  paymentTimingStart("swap", { engine: quote.engine });
   return engine.execute(quote, options);
 }

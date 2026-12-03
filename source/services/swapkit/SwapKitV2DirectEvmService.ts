@@ -10,8 +10,14 @@ import { getEthereumAddress } from "../../lib/secureKeyStorage";
 import { isValidEvmAddress } from "../../lib/validation";
 import { type SwapKitV2QuoteOption, quoteSwapKitV2 } from "./SwapKitV2Service";
 import { commitAndTrackV2Order } from "./SwapKitV2CommitFlow";
+import type { V2CommitConsent } from "./SwapKitV2CommitFlow";
 import { readDirectSwapBalance } from "./SwapKitDirectEvmSwapService";
-import { baseStableToken, type BaseStableAssetId } from "./SwapKitStableAssets";
+import {
+  baseStableToken,
+  type BaseStableAssetId,
+  type DirectEvmSettleAssetId,
+  directEvmSettleToken,
+} from "./SwapKitStableAssets";
 import { settleBindingForOrder } from "./SwapKitV2EvmRouteBinding";
 import { standardEvmLoopOptions, SWAPKIT_V2_EVM_SOURCE_CAPABILITIES } from "./SwapKitV2Executors";
 
@@ -30,7 +36,7 @@ export type V2DirectEvmQuote = {
   /** Server quoteId of this option; the commit sends it back verbatim. */
   quoteId?: string;
   from: BaseStableAssetId;
-  to: BaseStableAssetId;
+  to: DirectEvmSettleAssetId;
   /** Deposit actually priced (clamped to the live balance). */
   sendAmount: number;
   receiveAmount: number;
@@ -38,6 +44,9 @@ export type V2DirectEvmQuote = {
   provider: string | null;
   settleTarget: string;
   owner: string;
+  /** Set when the recipient must receive exactly this (a payment request):
+   * the order is committed on the settle side for that amount. */
+  exactReceive?: number;
   etaSeconds?: number;
   quotedAt: number;
   expiresAt: number;
@@ -50,12 +59,15 @@ export type V2DirectEvmQuote = {
  */
 export async function quoteV2DirectEvmSwaps(params: {
   from: BaseStableAssetId;
-  to: BaseStableAssetId;
+  to: DirectEvmSettleAssetId;
   amount: number;
   settleTarget?: string;
+  /** Receive exactly this many of `to` (settle side); `amount` is then ignored. */
+  exactReceive?: number;
 }): Promise<V2DirectEvmQuote[]> {
   const source = baseStableToken(params.from);
-  const target = baseStableToken(params.to);
+  // Another network's stable needs someone else's address to pay.
+  const target = directEvmSettleToken(params.to, Boolean(params.settleTarget?.trim()));
   if (source.asset === target.asset) throw new Error("A swap needs two different assets.");
   if (!Number.isFinite(params.amount) || params.amount <= 0) {
     throw new Error(`${source.symbol}→${target.symbol} swap requires a positive amount.`);
@@ -64,15 +76,19 @@ export async function quoteV2DirectEvmSwaps(params: {
   if (!eoa || !isValidEvmAddress(eoa)) throw new Error("Ethereum wallet address not available.");
   const settleTarget = params.settleTarget?.trim() || eoa;
 
-  const balance = await readDirectSwapBalance(source, eoa);
-  const requested = Math.min(balance, params.amount);
-  if (requested < 1 / 10 ** source.decimals) return [];
+  const exact = params.exactReceive;
+  let requested = exact ?? 0;
+  if (exact === undefined) {
+    const balance = await readDirectSwapBalance(source, eoa);
+    requested = Math.min(balance, params.amount);
+    if (requested < 1 / 10 ** source.decimals) return [];
+  }
 
   const response = await quoteSwapKitV2({
     from: source.asset,
     to: target.asset,
     amount: String(requested),
-    side: "deposit",
+    side: exact === undefined ? "deposit" : "settle",
     owner: eoa,
     settleTarget,
     refundAddress: eoa,
@@ -91,6 +107,9 @@ export async function quoteV2DirectEvmSwaps(params: {
     // Same for the deposit: the server's term or no option, never the amount
     // that was asked for standing in for one it did not price.
     if (!Number.isFinite(send) || send <= 0) return [];
+    // A payment request is met exactly or not at all: an option settling
+    // more or less than asked is not one.
+    if (exact !== undefined && receive !== exact) return [];
     return [
       {
         optionId: option.optionId,
@@ -103,6 +122,7 @@ export async function quoteV2DirectEvmSwaps(params: {
         provider: option.optionId.split(":")[0] || null,
         settleTarget,
         owner: eoa,
+        ...(exact !== undefined ? { exactReceive: exact } : {}),
         ...(option.expectedSettlement?.p50Seconds
           ? { etaSeconds: Number(option.expectedSettlement.p50Seconds) }
           : {}),
@@ -126,10 +146,13 @@ export type V2DirectEvmResult = {
  */
 export async function executeV2DirectEvmSwap(params: {
   quote: V2DirectEvmQuote;
-  /** "card" when the quote settles to the card account. */
-  destination?: "card";
+  /** "card" when the quote settles to the card account; "external" when it
+   * pays someone else's address (a send). */
+  destination?: "card" | "external";
   op?: { scope: string; action: string };
   onOrderId?: (orderId: string) => void;
+  /** Prepared ahead of the user's confirmation (see V2CommitConsent). */
+  consent?: V2CommitConsent;
 }): Promise<V2DirectEvmResult> {
   const { quote } = params;
   const op = newOp(
@@ -142,7 +165,7 @@ export async function executeV2DirectEvmSwap(params: {
       throw new Error("The quote has expired. Check the price again.");
     }
     const source = baseStableToken(quote.from);
-    const target = baseStableToken(quote.to);
+    const target = directEvmSettleToken(quote.to, params.destination === "external");
     // Base stable↔stable: the LI.FI route can carry an approval-bearing
     // execute_evm_call. Bound the allowance to the accepted deposit (the
     // server approves exactly that) and restrict EVM calls to the source chain, else the
@@ -163,8 +186,10 @@ export async function executeV2DirectEvmSwap(params: {
       owner: quote.owner,
       from: source.asset,
       to: target.asset,
-      amount: String(quote.sendAmount),
-      side: "deposit",
+      // The request the quote was made for: a payment request is committed
+      // on the settle side, for exactly what the recipient must receive.
+      amount: String(quote.exactReceive ?? quote.sendAmount),
+      side: quote.exactReceive === undefined ? "deposit" : "settle",
       settleTarget: quote.settleTarget,
       refundAddress: quote.owner,
       acceptedDepositAmount: String(quote.sendAmount),
@@ -181,6 +206,7 @@ export async function executeV2DirectEvmSwap(params: {
       },
       loopOptions,
       onOrderId: params.onOrderId,
+      ...(params.consent ? { consent: params.consent } : {}),
       // A stable→stable swap moves money on BOTH rails at once, so both must
       // show it in flight: an `out` debit on the source rail and an `in` credit
       // on the destination rail. Same orderId, distinct direction — the store
@@ -190,6 +216,9 @@ export async function executeV2DirectEvmSwap(params: {
         card: params.destination === "card" ? quote.settleTarget : null,
       },
       moveAmounts: { sendAmount: quote.sendAmount, receiveAmount: quote.receiveAmount },
+      // Stored on the order row: at terminal it is what keeps a card-bound
+      // swap's receive leg off the wallet balance.
+      ...(params.destination === "card" ? { destination: "card" as const } : {}),
       ...(params.destination === "card"
         ? { cardPocket: target.asset === "USDC_BASE" ? ("USD" as const) : ("EUR" as const) }
         : {}),
@@ -206,18 +235,23 @@ export async function executeV2DirectEvmSwap(params: {
             createdAt: new Date().toISOString(),
           },
         },
-        {
-          event: "wallet:pendingTransfer",
-          payload: {
-            amountFiat: quote.receiveAmount,
-            fiat: target.asset === "USDC_BASE" ? "USD" : "EUR",
-            direction: "in",
-            txHash: null,
-            orderId: id,
-            source: "swapkit",
-            createdAt: new Date().toISOString(),
-          },
-        },
+        // Nothing arrives on this wallet when it pays someone else.
+        ...(params.destination === "external"
+          ? []
+          : [
+              {
+                event: "wallet:pendingTransfer",
+                payload: {
+                  amountFiat: quote.receiveAmount,
+                  fiat: target.asset === "USDC_BASE" ? "USD" : "EUR",
+                  direction: "in",
+                  txHash: null,
+                  orderId: id,
+                  source: "swapkit",
+                  createdAt: new Date().toISOString(),
+                },
+              },
+            ]),
       ],
     });
 

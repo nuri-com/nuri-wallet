@@ -5,10 +5,9 @@ import * as Clipboard from "expo-clipboard";
 
 import {
   Button,
+  ButtonIcon,
   ButtonText,
-  Footer,
   Header,
-  IconAvatar,
   IconButton,
   Scroll,
   Text,
@@ -21,16 +20,30 @@ import {
 } from "@ds";
 import type { TextFieldHandle } from "@ds";
 
+import AddressBookSuggestions, {
+  useAddressBookContacts,
+} from "../../../components/AddressBookSuggestions";
+import { type Destination, savedContactFor } from "../../../lib/addressBook/contact";
+import SendToTopbar from "../../../components/send/SendToTopbar";
+import SendReviewSheet from "../../../components/send/SendReviewSheet";
+import { formatFiat } from "../../../lib/currency/displayFiat";
+import { type ReviewInput, satsFigure } from "../../../lib/send/reviewRows";
+import { invoiceTimeLeft, sendHeader, shortIdentifier } from "../../../lib/send/sendHeader";
+import SendAmountHero from "../../../components/send/SendAmountHero";
+import { closedSendSuccess, openSendSuccess } from "../../../lib/send/sendSuccessReport";
+import SendFromRow from "../../../components/send/SendFromRow";
 import AmountKeypad from "../../../components/AmountKeypad";
+import { BTC_LOGO, SATS_UNIT, bitcoinSecondaryAmount } from "../../../components/AmountDisplay";
+import { useKeypadFit } from "../../../lib/useKeypadFit";
+import { acceptsBitcoinSend, bitcoinSendCost } from "../../addressBook/addressBookModel";
 import DsSheetHost from "../../../components/DsSheetHost";
 import { btcSpotPriceService } from "../../../services/pricing/BtcSpotPriceService";
 import { log } from "../../../services/logging/LoggerService";
 import {
   ARKADE_BITCOIN_ONCHAIN_MIN_SEND_SATS,
-  ARKADE_LIGHTNING_MAX_SEND_SATS,
-  ARKADE_LIGHTNING_MIN_SEND_SATS,
   BITCOIN_LNURL_MIN_SEND_SATS,
 } from "../../../config/constants";
+import { useArkadeLightningLimits } from "../../../services/arkade/lightningLimits";
 import { EventBus } from "../../../services/events/AppEventBusService";
 import { PendingBitcoinSendsStore } from "../../../services/bitcoin/PendingBitcoinSendsStore";
 import {
@@ -41,6 +54,11 @@ import { isArkAddress, isValidBitcoinAddressMainnet } from "../../../lib/bitcoin
 import { parseBitcoinUri } from "../../../lib/bitcoin/uri";
 import { sendBitcoin, type BitcoinSendTarget } from "../../../services/bitcoin/BitcoinSendService";
 import {
+  assertDirectArkadeSendCanStart,
+  isDirectArkadeSendReconciliationRequiredError,
+  sendDirectArkadeWithReconciliation,
+} from "../../../services/bitcoin/DirectArkadeSendReconciliationService";
+import {
   estimateOnchainSendFeeSats,
   sendBitcoinOnchainFromMusig2,
 } from "../../../services/bitcoin/OnchainSendService";
@@ -49,57 +67,131 @@ import type {
   ArkadeLightningSendAuthenticatedPayload,
   ArkadeLightningSendSubmittedPayload,
 } from "../../../services/arkade/ArkadeLightningSendService";
-import { isArkadeLightningLockupMismatchError } from "../../../services/arkade/ArkadeLightningSendService";
+import {
+  isArkadeLightningLockupMismatchError,
+  prefetchArkadeLightningQuote,
+} from "../../../services/arkade/ArkadeLightningSendService";
+import {
+  clearPrefetchedArkadeIntentsLightningQuote,
+  isArkadeLightningPaymentInProgressError,
+  isLightningPaymentAlreadyStartedError,
+} from "../../../services/swapkit/SwapKitArkadeLightningSendService";
 import { reportErrorToSupport } from "../../../lib/support/reportErrorToSupport";
 import { isUserCancelledAuth } from "../../../lib/support/isUserCancelledAuth";
 import { isArkadeMaxSendAmountError } from "../../../services/arkade/internal/maxSendAmount";
 import { isArkadeVtxoTooFreshError } from "../../../services/arkade/internal/settlementExpiryGap";
 import { getArkadeWalletSummary } from "../../../services/arkade/ArkadeWalletService";
-import { getArkadeOnchainSendMinimumSats } from "../../../services/arkade/ArkadeSendService";
+import {
+  getArkadeArkSendMinimumSats,
+  readSendChangeCoins,
+  getArkadeOnchainSendMinimumSats,
+} from "../../../services/arkade/ArkadeSendService";
+import { planSendChangeSplit } from "../../../services/arkade/internal/sendChangeSplit";
+import {
+  arkadeSendableSats as sendableFromArkadeBalance,
+  isBelowVtxoMinimum,
+} from "../../../services/arkade/internal/sendMinimums";
 import { t } from "../../../lib/i18n";
+import { maxAmountForSpend } from "../../../lib/bitcoin/maxAmountForSpend";
+import { type SendSpendRoute, maxSendableSats, sendSpendSats } from "../../../lib/send/sendSpend";
+import { useArkadeExitCost } from "../../../services/arkade/arkadeExitCost";
+import {
+  exitMaxSats,
+  exitSpendSats,
+  isArkadeExitRepricedError,
+} from "../../../services/arkade/internal/exitCost";
 import { useCurrencyToggle, useKeypadEntry } from "../../../lib/useCurrencyToggle";
 import { useLiveBtcPrice } from "../../../lib/bitcoin/useLiveBtcPrice";
-import { satsFromAmountEntry, satsToFiat } from "../../../lib/bitcoin/convert";
+import { satsFromAmountEntry } from "../../../lib/bitcoin/convert";
 import { sanitizeDigits, sanitizeFiatDigits } from "../../../lib/sanitizeDigits";
 import { useHomeCurrency } from "../../../lib/currency/useHomeCurrency";
 import { decodeBolt11Facts, isBolt11Invoice } from "../../../lib/bitcoin/lightning";
-import {
-  LIGHTNING_TO_BITCOIN_MIN_SATS,
-  LIGHTNING_TO_BITCOIN_SPREAD_MULTIPLIER,
-} from "../../../services/swapkit/LightningToBitcoinLimits";
+import { useLightningToBitcoinMinSats } from "../../home/hooks/useLightningToBitcoinMinSats";
 import {
   checkRemitInvoice,
   type RemitInvoiceRefusal,
   remitPressOutcome,
 } from "../../../lib/remit/remitInvoiceGuard";
+import { normalizeTanzanianMobileNumber } from "../../../lib/remit/tanzaniaPhone";
+import { kenyaMpesaDestination, normalizeKenyanMobileNumber } from "../../../lib/remit/kenyaPhone";
+import PayoutAbroadSheet from "../../../components/PayoutAbroadSheet";
 import {
-  formatTanzanianMobileNumber,
-  normalizeTanzanianMobileNumber,
-} from "../../../lib/remit/tanzaniaPhone";
-import {
-  checkRemitPayment,
-  createRemitLightningInvoice,
-  quoteRemitSats,
+  createTzOrder,
+  createZapRemitLightningInvoice,
+  getZapRemitTerms,
+  localToSats,
+  quoteTzPayout,
+  remitPayByPassed,
+  remitPayWindowTooShort,
+  tzPayBy,
+  tzPaymentLapsed,
+  type ZapRemitTerms,
 } from "../../../services/remit/RemitService";
+import { ownRemitRefundTargets } from "../../../services/remit/remitRefundTargets";
+import {
+  btcRailRefundAddress,
+  executeV2BtcToStable,
+  quoteV2BtcToStable,
+} from "../../../services/swapkit/SwapKitV2BtcToStableService";
+import {
+  paysBySwap,
+  TZ_METHODS,
+  TZ_MOBILE,
+  tzMobileDestination,
+  type ZapRemitDestination,
+} from "../../../lib/remit/zapremitForm";
 import { resolveLightningBounds } from "../../../lib/bitcoin/lightningLimits";
 import { maxFundAmountSats } from "../../../services/swapkit/SwapKitArkadeIntentsCreate";
-import { sendArkadeToBitcoinViaLightning } from "../../../services/swapkit/SwapKitV2ArkadeToBtcService";
+import { paymentTimingStart } from "../../../lib/paymentTiming";
+import {
+  ArkadeToBtcExactOutputError,
+  clearPrefetchedArkadeToBitcoinQuote,
+  prefetchArkadeToBitcoinQuote,
+  sendArkadeToBitcoinViaLightning,
+} from "../../../services/swapkit/SwapKitV2ArkadeToBtcService";
+import { SwapKitV2Error } from "../../../services/swapkit/SwapKitV2Service";
+import { whenV2MovePaid } from "../../../services/swapkit/SwapKitV2MoveStatus";
+import { type ReviewConsent, isReviewConsentExpired } from "../../../services/auth/reviewConsent";
+import { usePreparedReview } from "../../../components/send/usePreparedReview";
+
+/** The longest a review over the scanner waits for the invoice's price before it shows without it. */
+const PRICE_WAIT_CAP_MS = 4000;
+/** The longest a review waits on the wallet's payment before it lets go. */
+const PAID_WAIT_CAP_MS = 180_000;
+/** The order's wallet part is out and reported, or the cap passed (its pill carries it). */
+const whenPaidOrCap = (orderId: string) =>
+  Promise.race([
+    whenV2MovePaid(orderId),
+    new Promise<void>((resolve) => setTimeout(resolve, PAID_WAIT_CAP_MS)),
+  ]);
 import { type MovePill, startMovePill } from "../../../services/wallet/CardTransferPill";
 import { getEthereumAddress } from "../../../lib/secureKeyStorage";
 import {
+  isLnurlNotPaymentLinkError,
   isLnurlPaymentInput,
   normalizeLightningInput,
+  requestLnurlInvoice,
   resolveLnurlPayRequest,
 } from "../../../services/bitcoin/LnurlService";
+import { isNuriLightningAddress, toNuriUsername } from "../../../lib/pay/nuriUsername";
+import { resolvePayRecipient } from "../../../lib/pay/resolvePayRecipient";
+import { nuriUsernameDestination } from "../../../lib/pay/nuriUsernameDestination";
+import { bitcoinDestination } from "../../../lib/addressBook/nuriContacts";
+import { rememberNuriPayment } from "../../../services/addressBook/nuriContactSync";
+import { createRecipientLookupGate } from "../../../lib/pay/recipientLookupGate";
 import type { BitcoinSendProps } from "../../../types/bitcoin";
 import { groupCount } from "../../../lib/formatting";
+import AppFooter from "../../../components/AppFooter";
 
 type Props = BitcoinSendProps;
 
-const BTC_LOGO = require("../../../assets/rails/btc.png");
-const EUR_FLAG = require("../../../assets/flags/eur.png");
-const USD_FLAG = require("../../../assets/flags/usa.png");
-const TZS_FLAG = require("../../../assets/flags/tza.png");
+// A saved Bitcoin destination the recipient field would accept: the contacts
+// list never offers one that leaves Next disabled.
+function acceptsPayableBitcoin(destination: Destination): boolean {
+  if (!acceptsBitcoinSend(destination)) return false;
+  const raw = destination.raw.trim();
+  return isValidBitcoinAddressMainnet(raw) || isArkAddress(raw) || isLnurlPaymentInput(raw);
+}
 
 // `availableAtMs` is 0 when the wait could not be derived from the wallet's
 // VTXO expiries — then the copy stays vague rather than naming a wrong time.
@@ -120,31 +212,80 @@ function formatOnchainTooFreshMessage(availableAtMs: number): string {
 export default function BitcoinSendScreen({
   visible,
   presetAddress,
+  presetPayout,
   presetAmountSats,
   allowAmountEdit = true,
   sendSource = "arkade",
   onClose,
+  onBack,
   onSendSuccess,
+  person,
+  balanceOptions,
+  onPickBalance,
+  saveContact,
+  reviewOverScanner = false,
+  onReviewDismiss,
+  onLeaveScanner,
 }: Props) {
+  // The solver's live limits (lightningLimits.ts); a re-render follows a change.
+  const lightningSendLimits = useArkadeLightningLimits(visible).send;
+  // Above that ceiling an Arkade payment to a Bitcoin address leaves by a
+  // collaborative exit; what it costs, from the operator's live fees.
+  // Bumped when an exit is refused as repriced, so the review shows the new cost.
+  const [exitCostKey, setExitCostKey] = useState(0);
+  const exitCost = useArkadeExitCost(visible, exitCostKey);
+  // The corridor's floor, read live: it follows the BTC price.
+  const corridorMinSats = useLightningToBitcoinMinSats(visible);
   type InputMode = "sats" | "fiat";
   const [toAddress, setToAddress] = useState(presetAddress ?? "");
+  // A short screen compacts the keypad before it scrolls.
+  const keypadFit = useKeypadFit();
   const [busy, setBusy] = useState(false);
+  // The review sheet over the amount step.
+  const [reviewOpen, setReviewOpen] = useState(false);
+  // A Lightning address is priced when Review is tapped: its invoice for the
+  // typed amount is fetched, so the review states what leaves and what they
+  // get, and Send pays that same invoice.
+  const [addressQuote, setAddressQuote] = useState<{
+    recipient: string;
+    sats: number;
+    invoice: string;
+    paySats: number;
+    receiveSats: number;
+  } | null>(null);
+  const addressQuoteRef = useRef(addressQuote);
+  addressQuoteRef.current = addressQuote;
+  const [pricing, setPricing] = useState(false);
+  const pricingRunRef = useRef(0);
+  // Opened over the scanner for an invoice that states its amount
+  // (operation.html 9): only the review shows. What the review cannot say (not
+  // enough balance, an invoice that cannot be paid, a failed send) brings the
+  // amount screen up instead, and it stays.
+  const [pageUp, setPageUp] = useState(false);
+  useEffect(() => {
+    if (visible) return;
+    setReviewOpen(false);
+    setPageUp(false);
+    setPricing(false);
+    setAddressQuote(null);
+    pricingRunRef.current += 1;
+  }, [visible]);
   // Confirming hands the send to the status pill, exactly like a move from the
   // Move sheet: the sheet steps away at once, the pill says "Preparing" (keep
   // the app open) until the wallet has signed, and the passkey prompt appears
   // when it is needed. The form is kept, not reset: a send refused before any
   // money moved brings the sheet back with its figures and the reason.
-  const [handedOff, setHandedOff] = useState(false);
   const movePillRef = useRef<MovePill | null>(null);
+  // The review stays up with its pending button until the wallet has signed
+  // (each path closes the screen then), so the pill starts in processing and
+  // never asks to keep the app open.
   const handOffToPill = useCallback(() => {
     movePillRef.current?.drop();
-    movePillRef.current = startMovePill();
-    setHandedOff(true);
+    movePillRef.current = startMovePill("processing");
   }, []);
   const takeBackFromPill = useCallback(() => {
     movePillRef.current?.drop();
     movePillRef.current = null;
-    setHandedOff(false);
   }, []);
   // Preview UI removed; build and approve happen in one step now
   const [fiatPerBtc, setFiatPerBtc] = useState<number | null>(null);
@@ -162,10 +303,30 @@ export default function BitcoinSendScreen({
   // without a release, and a hardcoded figure here refuses sends the server
   // would accept.
   const [onchainMinSats, setOnchainMinSats] = useState(ARKADE_BITCOIN_ONCHAIN_MIN_SEND_SATS);
+  // The node's floor for an ark-to-ark send (a new VTXO), read live. Null until
+  // the node answers; the send re-reads it and refuses on its own.
+  const [arkMinSats, setArkMinSats] = useState<number | null>(null);
+  // The Arkade coins a send would spend, read like the send reads them, so the
+  // sheet can tell an amount whose change the server refuses from one it takes.
+  const [arkadeSendCoins, setArkadeSendCoins] = useState<Awaited<
+    ReturnType<typeof readSendChangeCoins>
+  > | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [localAmountLocked, setLocalAmountLocked] = useState(false);
   const [submittedAmountLocked, setSubmittedAmountLocked] = useState(false);
+  // A send that failed holds the sheet still: keypad gone, Confirm replaced by
+  // Try again, which only returns to the form. Nothing resubmits until the user
+  // confirms again (#1546).
+  const [sendFailed, setSendFailed] = useState(false);
+  const failSend = useCallback((message: string) => {
+    setErrorMessage(message);
+    setSendFailed(true);
+  }, []);
+  const clearSendFailure = useCallback(() => {
+    setSendFailed(false);
+    setErrorMessage(null);
+  }, []);
   const [overBalanceUnlock, setOverBalanceUnlock] = useState(false);
   const recipientFieldRef = useRef<TextFieldHandle>(null);
   // Manual entry is staged: recipient first (keyboard), then — after Next —
@@ -173,6 +334,21 @@ export default function BitcoinSendScreen({
   // the system keyboard and the DS keypad never show together.
   const [recipientConfirmed, setRecipientConfirmed] = useState(false);
   const [recipientFocused, setRecipientFocused] = useState(false);
+  // A Nuri username typed as the recipient is being looked up (on Next).
+  const [resolvingUsername, setResolvingUsername] = useState(false);
+  const usernameLookupGate = useRef(createRecipientLookupGate());
+  // What the field holds right now, for a lookup that lands long after it began.
+  const toAddressRef = useRef(toAddress);
+  toAddressRef.current = toAddress;
+  // The Nuri user a username lookup turned into the address in the field: a
+  // send that goes there saves them in the address book (#1770).
+  const nuriRecipientRef = useRef<{ username: string; address: string } | null>(null);
+  // Any change to the recipient (typing, paste, preset) and any open/close
+  // abandons a username lookup still in flight for the old one.
+  useEffect(() => {
+    usernameLookupGate.current.invalidate();
+    setResolvingUsername(false);
+  }, [toAddress, visible]);
   const [lnurlMinSats, setLnurlMinSats] = useState<number | null>(null);
   // What is on screen RIGHT NOW, for the LNURL resolution to read when it
   // lands: it may answer long after it was started, and the state it captured
@@ -185,45 +361,81 @@ export default function BitcoinSendScreen({
   // declared invalid — refusing it here beats a generic failure after the
   // pay-request round trip.
   const [lnurlMaxSats, setLnurlMaxSats] = useState<number | null>(null);
+  // A bank or mobile money account abroad, picked in the abroad sheet. It
+  // stands in for the typed recipient: the field is empty while it is set.
+  const [abroadDestination, setAbroadDestination] = useState<ZapRemitDestination | null>(null);
+  const [abroadOpen, setAbroadOpen] = useState(false);
   // Which wallet actually pays. A Lightning target has no on-chain rail, so it
   // moves the whole screen — balance, minimum, hold — onto arkade even when the
   // user opened this from the on-chain row.
   const recipientIsLightning = useMemo(() => {
+    // A payout abroad is paid with a BOLT11 minted at confirm time.
+    if (abroadDestination) return true;
     const normalized = normalizeLightningInput(toAddress.trim());
-    if (isBolt11Invoice(normalized) || isLnurlPaymentInput(normalized)) return true;
+    if (isBolt11Invoice(normalized)) return true;
+    if (isLnurlPaymentInput(normalized) && !isNuriLightningAddress(normalized)) return true;
     // A phone number is paid by minting a BOLT11 for it at confirm time, so it
     // is a Lightning recipient for every purpose this flag governs — which
     // balance the screen reads, holds and spends from.
-    return normalizeTanzanianMobileNumber(toAddress) !== null;
-  }, [toAddress]);
+    return (
+      normalizeTanzanianMobileNumber(toAddress) !== null ||
+      normalizeKenyanMobileNumber(toAddress) !== null
+    );
+  }, [toAddress, abroadDestination]);
   const effectiveSendSource: "arkade" | "onchain" = recipientIsLightning ? "arkade" : sendSource;
   // A bolt11 with no amount, or one this screen cannot decode: recognised as an
   // invoice, but not payable on a corridor that quotes against its figure.
   const [invoiceUnpayable, setInvoiceUnpayable] = useState(false);
+  // A link that answered as no Lightning payment link (a bank or shop payment
+  // QR is a web link too): nothing there to pay.
+  const [linkUnpayable, setLinkUnpayable] = useState(false);
   // The shilling figure the user types when the recipient is a phone number.
   // It is entry only: what the screen prices, checks and finally spends is the
   // sats the corridor quotes back for it, written into the sats field below so
   // every existing balance and corridor guard applies unchanged.
-  const [tzsDigits, setTzsDigits] = useState("");
+  const [remitDigits, setRemitDigits] = useState("");
   const [remitQuoting, setRemitQuoting] = useState(false);
   // An invoice already minted and shown to the user at ITS price, waiting for
-  // the second press. The corridor adds its fee on top of what `quote_tzs`
-  // prices, so the invoice is routinely dearer than the figure the amount was
-  // typed against — that is a price to state and have accepted, not one to pay
+  // the second press. The invoice can be dearer than the figure the amount was
+  // typed against: that is a price to state and have accepted, not one to pay
   // quietly and not a reason to refuse the send.
   const [remitPendingInvoice, setRemitPendingInvoice] = useState<{
     invoice: string;
     sats: number;
-    sessionId: string | null;
-    receiverName: string | null;
-    feeTZS: number | null;
+    /**
+     * The last moment a press may still pay this invoice in time for the
+     * corridor to honour its price, epoch ms, or null when it did not say.
+     * Well before the BOLT11's own expiry.
+     */
+    payBy?: number | null;
+    /**
+     * A destination that takes USDC only (a Tanzanian bank): no invoice, but
+     * an accepted swap of this many sats into the exact USDC the order asks,
+     * settled straight to the order's address.
+     */
+    swap?: {
+      optionId: string;
+      quoteId?: string;
+      settleExact: string;
+      payTo: string;
+      expectedUsdc: number | null;
+      /** The earlier of the order's lapse and the swap option's validity. */
+      expiresAt: number | null;
+    };
   } | null>(null);
   const [remitQuoteFailed, setRemitQuoteFailed] = useState(false);
+  // Kenyan numbers: ZapRemit pays a named recipient, so the screen asks for
+  // the name. Every ZapRemit payout is priced from its rate and method band.
+  const [remitName, setRemitName] = useState("");
+  const [remitNameFocused, setRemitNameFocused] = useState(false);
+  const [zapTerms, setZapTerms] = useState<ZapRemitTerms | null>(null);
   // Whether the current amount lock came from an invoice, so replacing the
   // recipient releases only the lock this screen put on.
   const invoiceLockedAmountRef = useRef(false);
   const amountEditable =
-    !submittedAmountLocked && ((allowAmountEdit && !localAmountLocked) || overBalanceUnlock);
+    !submittedAmountLocked &&
+    !sendFailed &&
+    ((allowAmountEdit && !localAmountLocked) || overBalanceUnlock);
   // Decide focus-on-open from the preset recipient (stable for the whole modal
   // session), not the live value. Empty preset → focus the recipient field
   // (manual recipient entry); preset → keypad entry, nothing to focus.
@@ -248,15 +460,14 @@ export default function BitcoinSendScreen({
     },
   });
   const arkadeLightningSendActiveRef = useRef(false);
+  // Which payment the running Lightning attempt pays (invoice or LNURL+amount),
+  // so a repeat tap on it can be told apart from a different payment (#2004).
+  const arkadeLightningSendKeyRef = useRef<string | null>(null);
   const arkadePendingIdRef = useRef<string | null>(null);
   const arkadeLocalPendingIdRef = useRef<string | null>(null);
   const arkadeSubmittedTxidRef = useRef<string | null>(null);
   const arkadeSubmittedClosedRef = useRef(false);
   const arkadeSendAttemptIdRef = useRef(0);
-  // Idempotency for the corridor, stable across retries of the SAME intent: a
-  // confirm that failed after the invoice was minted must return that invoice,
-  // not open a second payout to the same phone.
-  const remitSessionSeedRef = useRef<string>("");
   const lockSubmittedAmount = useCallback(
     (submittedSats: number) => {
       const safeSats = Math.max(0, Math.trunc(Number(submittedSats) || 0));
@@ -337,15 +548,16 @@ export default function BitcoinSendScreen({
         } catch (error: unknown) {
           log("Arkade authenticated pending record failed", error);
         }
+        // The passkey is done but the payment is not out yet: the review keeps
+        // its pending button until the send is submitted and reported.
         try {
           log(
-            `🔐 STEP Arkade_v4=1 step=wallet_send_authenticated_modal_close status=ok kind=${payload?.kind || "lightning"} sats=${amountSats} pending_id=${localId} expected_next=balance_pending_spinner src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleArkadeSendAuthenticated`,
+            `🔐 STEP Arkade_v4=1 step=wallet_send_authenticated status=ok kind=${payload?.kind || "lightning"} sats=${amountSats} pending_id=${localId} expected_next=send_submitted src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleArkadeSendAuthenticated`,
           );
         } catch {}
-        await closeAndNotifyRefresh();
       })();
     },
-    [closeAndNotifyRefresh, removeArkadePending, toAddress],
+    [removeArkadePending, toAddress],
   );
 
   const handleArkadeSendSubmitted = useCallback(
@@ -407,36 +619,71 @@ export default function BitcoinSendScreen({
     };
   }, [handleArkadeSendAuthenticated, handleArkadeSendSubmitted]);
 
-  const triggerSendSuccess = useCallback(() => {
-    const delay = Platform.OS === "ios" ? 400 : 0;
-    setTimeout(() => {
-      try {
-        EventBus.emit("ui:showGenericSuccess");
-      } catch {}
-    }, delay);
-  }, []);
-
   const scheduleSendSuccess = useCallback(
-    (txId: string) => {
+    (txId: string, saveToken?: number) => {
+      // Handed over as a Nuri user (the recipient step looked them up).
+      const nuri =
+        nuriRecipientRef.current ??
+        (person?.nuriUsername
+          ? { username: person.nuriUsername, address: toAddressRef.current.trim() }
+          : null);
+      if (nuri && nuri.address === toAddressRef.current.trim()) {
+        void rememberNuriPayment(nuri.username, [
+          bitcoinDestination(nuri.address, isArkAddress(nuri.address)),
+        ]).catch(() => {});
+      }
       if (!onSendSuccess) return;
       const delay = Platform.OS === "ios" ? 350 : 200;
       setTimeout(() => {
         try {
-          onSendSuccess({ txId });
+          onSendSuccess(openSendSuccess(txId, saveToken));
         } catch {}
       }, delay);
     },
-    [onSendSuccess],
+    [onSendSuccess, person?.nuriUsername],
   );
 
   // If the caller provides a preset address when opening, reflect it in the
   // field. An explicit empty string is authoritative (clears the field for the
   // manual recipient-entry path); `undefined` means "no preset".
+  //
+  // A scanned or handed-over `name@nuri.com` is a Nuri user whose Lightning
+  // address cannot receive yet: it is swapped for the address the directory
+  // lists for this sheet's rail, as a typed username is on Next.
   useEffect(() => {
     if (visible && typeof presetAddress === "string") {
       setToAddress(presetAddress.trim());
     }
   }, [visible, presetAddress]);
+  // Declared after the effect that invalidates the lookup gate on every
+  // recipient change, so this lookup's ticket is taken after that reset.
+  useEffect(() => {
+    if (!visible || typeof presetAddress !== "string") return;
+    const preset = presetAddress.trim();
+    if (toAddress.trim() !== preset) return;
+    const username = isNuriLightningAddress(preset) ? toNuriUsername(preset) : null;
+    if (!username) return;
+    const ticket = usernameLookupGate.current.begin(preset);
+    const stillCurrent = () => usernameLookupGate.current.isCurrent(ticket, toAddressRef.current);
+    setResolvingUsername(true);
+    setErrorMessage(null);
+    void resolvePayRecipient(username)
+      .then((recipient) => {
+        if (!stillCurrent()) return;
+        const destination = nuriUsernameDestination(recipient, sendSource);
+        if (destination) {
+          nuriRecipientRef.current = { username, address: destination };
+          setToAddress(destination);
+        } else setErrorMessage(t("screen.BitcoinSendScreen.errorUsernameNotFound"));
+      })
+      .catch(() => {
+        if (stillCurrent())
+          setErrorMessage(t("screen.BitcoinSendScreen.errorUsernameLookupFailed"));
+      })
+      .finally(() => {
+        if (stillCurrent()) setResolvingUsername(false);
+      });
+  }, [visible, presetAddress, toAddress, sendSource]);
   useEffect(() => {
     if (!visible) {
       return;
@@ -504,6 +751,17 @@ export default function BitcoinSendScreen({
         if (mounted && Number.isFinite(min) && min > 0) setOnchainMinSats(Math.trunc(min));
       })
       .catch(() => {});
+    void getArkadeArkSendMinimumSats()
+      .then((min: number | null) => {
+        if (mounted && min !== null) setArkMinSats(min);
+      })
+      .catch(() => {});
+    setArkadeSendCoins(null);
+    if (effectiveSendSource !== "onchain") {
+      void readSendChangeCoins().then((coins) => {
+        if (mounted) setArkadeSendCoins(coins);
+      });
+    }
     return () => {
       mounted = false;
     };
@@ -535,6 +793,14 @@ export default function BitcoinSendScreen({
     };
   }, [visible, fiatCode]);
 
+  // A payout destination named by a scanned code (a TanQR merchant) is the
+  // recipient: the sheet opens on the amount.
+  useEffect(() => {
+    if (!visible || !presetPayout) return;
+    setAbroadDestination(presetPayout);
+    setRecipientConfirmed(true);
+  }, [visible, presetPayout]);
+
   // If a preset amount (in sats) is provided, populate the sats field
   useEffect(() => {
     if (!visible) return;
@@ -551,18 +817,111 @@ export default function BitcoinSendScreen({
   const trimmedToAddress = toAddress.trim();
   const normalizedRecipient = normalizeLightningInput(trimmedToAddress);
   const isRecipientBolt11 = isBolt11Invoice(normalizedRecipient);
-  const isRecipientLnurl = isLnurlPaymentInput(normalizedRecipient);
+  // `name@nuri.com` is a Nuri user, paid at their Arkade address: their
+  // Lightning address cannot receive yet, so it never selects the LN rail.
+  const isRecipientLnurl =
+    isLnurlPaymentInput(normalizedRecipient) && !isNuriLightningAddress(normalizedRecipient);
   const isRecipientBitcoinAddress = isValidBitcoinAddressMainnet(trimmedToAddress);
   const isRecipientArk = isArkAddress(trimmedToAddress);
-  // The recipient as the corridor is asked for it: E.164, or null when this is
-  // not a Tanzanian mobile number. Null is what every branch below reads, so a
-  // half-typed number never selects the rail.
-  const remitPhone = normalizeTanzanianMobileNumber(trimmedToAddress);
-  const isRecipientTzPhone = remitPhone !== null;
-  const tzsAmount = useMemo(() => {
-    const parsed = Number(sanitizeDigits(tzsDigits));
+  // Arkade to a Bitcoin address runs over the Lightning corridor up to its
+  // ceiling and by a collaborative exit above it, so the corridor's floor is
+  // the real minimum.
+  const isArkadeToBitcoinAddress =
+    isRecipientBitcoinAddress &&
+    !isRecipientBolt11 &&
+    !isRecipientLnurl &&
+    effectiveSendSource !== "onchain";
+  const bitcoinAddressMinSats = isArkadeToBitcoinAddress
+    ? Math.max(onchainMinSats, corridorMinSats)
+    : onchainMinSats;
+  // The recipient as the corridor is asked for it, or null when this is not a
+  // Tanzanian or Kenyan mobile number. Null is what every branch below reads,
+  // so a half-typed number never selects the rail. A destination picked in the
+  // abroad sheet takes the place of a typed one.
+  const tzPhone = abroadDestination ? null : normalizeTanzanianMobileNumber(trimmedToAddress);
+  const kePhone =
+    abroadDestination || tzPhone ? null : normalizeKenyanMobileNumber(trimmedToAddress);
+  // Every payout, typed number or abroad sheet, as one destination.
+  const zapDestination = useMemo(
+    () =>
+      abroadDestination ??
+      (tzPhone
+        ? tzMobileDestination(tzPhone)
+        : kePhone
+          ? kenyaMpesaDestination(kePhone, remitName)
+          : null),
+    [abroadDestination, tzPhone, kePhone, remitName],
+  );
+  const remitCountry: string | null = zapDestination?.country ?? null;
+  // Which corridor, method and typed number prices the amount: a change starts
+  // the figure over, so an invoice minted for one number never pays the next.
+  const remitRailKey = zapDestination
+    ? `${zapDestination.country}:${zapDestination.methodCode}:${zapDestination.currency}:${tzPhone ?? kePhone ?? ""}`
+    : null;
+  const isRecipientRemitPhone = remitCountry !== null;
+  // A Tanzanian bank: paid by a swap into USDC, outside the Lightning band.
+  const isSwapPayout = paysBySwap(zapDestination);
+  const remitCurrency = zapDestination?.currency ?? "TZS";
+  const zapCountry = zapDestination?.country ?? null;
+  const zapMethod = zapDestination?.methodCode ?? null;
+  const zapProvider = zapDestination?.provider ?? null;
+  const remitAmount = useMemo(() => {
+    const parsed = Number(sanitizeDigits(remitDigits));
     return Number.isFinite(parsed) ? Math.floor(parsed) : 0;
-  }, [tzsDigits]);
+  }, [remitDigits]);
+  // The service's own band for the method. Out of it, the quote would be refused.
+  const zapBandLabel =
+    zapDestination && zapTerms !== null && remitAmount > 0
+      ? remitAmount < zapTerms.min
+        ? t("screen.BitcoinSendScreen.remitMinimum", {
+            amount: groupCount(zapTerms.min),
+            currency: remitCurrency,
+          })
+        : remitAmount > zapTerms.max
+          ? t("screen.BitcoinSendScreen.remitMaximum", {
+              amount: groupCount(zapTerms.max),
+              currency: remitCurrency,
+            })
+          : null
+      : null;
+
+  // A scanned or pasted invoice already fixes the amount and the payee, so the
+  // corridor quote can be fetched while the user reviews it instead of after
+  // they confirm. Read-only (no order, no signature, no prompt), used at most
+  // once and only for this exact invoice; dropped when the sheet closes.
+  // Its price is also what the review states: what leaves, what the invoice pays.
+  const [lightningCost, setLightningCost] = useState<{
+    invoice: string;
+    paySats: number;
+    receiveSats: number;
+  } | null>(null);
+  // The invoice whose price has answered, with or without a figure: a review
+  // that is the whole screen (over the scanner) waits for it, so its rows do
+  // not change under the user.
+  const [pricedInvoice, setPricedInvoice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!visible || !isRecipientBolt11) return;
+    let live = true;
+    const handle = setTimeout(() => {
+      void prefetchArkadeLightningQuote(normalizedRecipient).then((cost) => {
+        if (!live) return;
+        if (cost) setLightningCost({ invoice: normalizedRecipient, ...cost });
+        setPricedInvoice(normalizedRecipient);
+      });
+    }, 300);
+    // A price that does not answer must not hold that review back for long.
+    const cap = setTimeout(() => {
+      if (live) setPricedInvoice(normalizedRecipient);
+    }, PRICE_WAIT_CAP_MS);
+    return () => {
+      live = false;
+      clearTimeout(handle);
+      clearTimeout(cap);
+    };
+  }, [visible, isRecipientBolt11, normalizedRecipient]);
+  useEffect(() => {
+    if (!visible) clearPrefetchedArkadeIntentsLightningQuote();
+  }, [visible]);
 
   // The recipient decides which figure caps the send. A Bitcoin address used to
   // be bound by what may be SETTLED, because the only way out was the offboard
@@ -583,14 +942,16 @@ export default function BitcoinSendScreen({
     if (balanceSats === null && settleableSats === null) return null;
     const viaOffboard = settleableSats ?? 0;
     // The corridor can only take the balance if the floor is reachable at all.
-    const viaCorridor =
-      (balanceSats ?? 0) >= LIGHTNING_TO_BITCOIN_MIN_SATS ? (balanceSats ?? 0) : 0;
+    const viaCorridor = (balanceSats ?? 0) >= corridorMinSats ? (balanceSats ?? 0) : 0;
     return Math.max(0, Math.max(viaOffboard, viaCorridor) - estimatedFeeSats);
-  }, [balanceSats, settleableSats, isRecipientBitcoinAddress, estimatedFeeSats]);
-  const availableSatsDisplay = useMemo(() => {
-    if (maxSpendableSats === null) return null;
-    return Math.max(0, Math.floor(maxSpendableSats));
-  }, [maxSpendableSats]);
+  }, [balanceSats, settleableSats, isRecipientBitcoinAddress, estimatedFeeSats, corridorMinSats]);
+  // The Ark server refuses any output under its `vtxoMinAmount`, the change
+  // included. The figure SHOWN for an Arkade balance is therefore the balance
+  // less that floor: every amount up to it can go out (the send adds a coin
+  // when the change would be too small). It is a promise, not a ceiling: what
+  // a given amount can actually do is decided from the coins below.
+  const arkadeChangeReserveSats =
+    effectiveSendSource !== "onchain" && arkMinSats !== null ? arkMinSats : 0;
   // Current sats — derived from active input mode
   const currentSats = useMemo(() => {
     return satsFromAmountEntry(isSatsMode, satsDigits, fiatDigits, fiatPerBtc);
@@ -602,9 +963,62 @@ export default function BitcoinSendScreen({
   // vtxos, which is the too-fresh failure a balance-keyed flag would wave
   // through after the screen had already accepted the amount.
   const sendsOverCorridor = useMemo(
-    () => currentSats >= LIGHTNING_TO_BITCOIN_MIN_SATS,
-    [currentSats],
+    () => currentSats >= corridorMinSats,
+    [currentSats, corridorMinSats],
   );
+  // Its price is what the review states: the sats leaving, what the address gets.
+  const [corridorCost, setCorridorCost] = useState<{
+    address: string;
+    sats: number;
+    sendSats: number;
+    receiveSats: number;
+  } | null>(null);
+  // What the review currently shows leaving the wallet for an Arkade send to a
+  // Bitcoin address. The send binds it: a replacement quote may not debit more
+  // than the user confirmed (#2063).
+  const reviewedDebitRef = useRef<number | null>(null);
+  // An Arkade send to a Bitcoin address: the address and amount are known
+  // before the user confirms, so the corridor quote runs while they review it
+  // (as a scanned invoice's does) instead of after the tap. Read-only, used at
+  // most once and only for exactly this address, amount and wallet.
+  useEffect(() => {
+    if (!visible || !isArkadeToBitcoinAddress || abroadDestination) return;
+    if (currentSats < bitcoinAddressMinSats) return;
+    // Above the corridor's ceiling the payment leaves by exit: no corridor price.
+    if (currentSats > lightningSendLimits.maxSats) return;
+    let live = true;
+    const handle = setTimeout(() => {
+      void (async () => {
+        const owner = await getEthereumAddress().catch((): null => null);
+        if (!owner) return;
+        const cost = await prefetchArkadeToBitcoinQuote({
+          toAddress: trimmedToAddress,
+          sats: currentSats,
+          owner,
+          // A send to someone's address: the entered amount is what they get.
+          amountSide: "recipient",
+        });
+        if (live && cost) {
+          setCorridorCost({ address: trimmedToAddress, sats: currentSats, ...cost });
+        }
+      })();
+    }, 600);
+    return () => {
+      live = false;
+      clearTimeout(handle);
+    };
+  }, [
+    visible,
+    isArkadeToBitcoinAddress,
+    abroadDestination,
+    trimmedToAddress,
+    currentSats,
+    bitcoinAddressMinSats,
+    lightningSendLimits.maxSats,
+  ]);
+  useEffect(() => {
+    if (!visible) clearPrefetchedArkadeToBitcoinQuote();
+  }, [visible]);
   // What the wallet actually has to cover. A Lightning target funds a lockup
   // carrying the invoice's sats PLUS the corridor's spread, so comparing the
   // invoice amount alone left an amount near the full balance enabled — it
@@ -614,29 +1028,96 @@ export default function BitcoinSendScreen({
   // gets is the entered figure, the provider's spread rides on top, and the
   // Intents lockup adds its fee again. Without this, Max passed the check and
   // then failed after confirmation.
-  const spendSats = useMemo(() => {
-    if (isRecipientBolt11 || isRecipientLnurl || isRecipientTzPhone) {
-      return maxFundAmountSats(currentSats);
-    }
-    if (isRecipientBitcoinAddress && sendsOverCorridor) {
-      // The provider's spread is not known until it quotes, so reserve the
-      // observed ~2.2% band. Over-reserving refuses a send the corridor might
-      // have taken; under-reserving accepts one it cannot.
-      return maxFundAmountSats(Math.ceil(currentSats * LIGHTNING_TO_BITCOIN_SPREAD_MULTIPLIER));
-    }
-    return currentSats;
-  }, [
-    currentSats,
-    isRecipientBolt11,
-    isRecipientLnurl,
-    isRecipientTzPhone,
-    isRecipientBitcoinAddress,
-    sendsOverCorridor,
-  ]);
+  // What leaves the wallet for an entered amount on this recipient's route.
+  // Above the corridor's ceiling (the live Lightning send maximum) the same
+  // payment leaves by a collaborative exit, which costs the operator's exit
+  // fees instead of the spread.
+  const spendRoute = useMemo<SendSpendRoute>(
+    () => ({
+      swapPayout: isSwapPayout,
+      lightning: isRecipientBolt11 || isRecipientLnurl || isRecipientRemitPhone,
+      arkadeToBitcoinAddress: isArkadeToBitcoinAddress,
+      corridorMinSats,
+      corridorMaxSats: lightningSendLimits.maxSats,
+      exitSpend:
+        isArkadeToBitcoinAddress && exitCost
+          ? (sats: number) => exitSpendSats(sats, trimmedToAddress, exitCost)
+          : null,
+      exitMaxSats:
+        isArkadeToBitcoinAddress && exitCost ? exitMaxSats(trimmedToAddress, exitCost) : null,
+    }),
+    [
+      isSwapPayout,
+      isRecipientBolt11,
+      isRecipientLnurl,
+      isRecipientRemitPhone,
+      isArkadeToBitcoinAddress,
+      corridorMinSats,
+      lightningSendLimits.maxSats,
+      exitCost,
+      trimmedToAddress,
+    ],
+  );
+  const spendForAmount = useCallback(
+    (sats: number): number => sendSpendSats(sats, spendRoute),
+    [spendRoute],
+  );
+  const spendSats = useMemo(() => spendForAmount(currentSats), [spendForAmount, currentSats]);
+  // The figure the screen states as available is the largest amount that can
+  // be ENTERED: what leaves the wallet for it (spread and lockup fee on top)
+  // has to fit. Stating the balance itself let the user type the shown figure
+  // and be refused for it (#1709).
+  const availableSatsDisplay = useMemo(() => {
+    if (maxSpendableSats === null) return null;
+    const budget =
+      arkadeChangeReserveSats > 0
+        ? sendableFromArkadeBalance(maxSpendableSats, arkadeChangeReserveSats)
+        : maxSpendableSats;
+    return budget === null ? null : maxSendableSats(budget, spendRoute);
+  }, [maxSpendableSats, arkadeChangeReserveSats, spendRoute]);
+  // The most an exact-amount send to a Bitcoin address may debit from Arkade:
+  // the recipient gets the entered figure, so the corridor's costs must fit
+  // in what is left (#2060). Null while the balance is unknown.
+  const arkadeDebitBudgetSats = useMemo(() => {
+    if (maxSpendableSats === null) return null;
+    return arkadeChangeReserveSats > 0
+      ? sendableFromArkadeBalance(maxSpendableSats, arkadeChangeReserveSats)
+      : maxSpendableSats;
+  }, [maxSpendableSats, arkadeChangeReserveSats]);
+  // The largest amount this wallet's own coins can send when `sats` would leave
+  // change under the node's floor, or null when `sats` can go out. Planned
+  // from the same coins and in the same order as the send itself, so an exact
+  // spend (1,000 out of a 1,000 and a 200 coin) is never refused, and the
+  // single-coin case (3,970 out of 4,139) is refused here instead of after
+  // the passkey. Unknown coins or floor decide nothing: the send re-checks.
+  const changeRefusalMaxFor = useCallback(
+    (sats: number): number | null => {
+      if (effectiveSendSource === "onchain" || isRecipientBitcoinAddress) return null;
+      if (arkMinSats === null || arkadeSendCoins === null || !(sats > 0)) return null;
+      const plan = planSendChangeSplit(arkadeSendCoins, sats, arkMinSats);
+      return plan.kind === "refuse" ? plan.maxSendableSats : null;
+    },
+    [effectiveSendSource, isRecipientBitcoinAddress, arkMinSats, arkadeSendCoins],
+  );
+  const changeRefusalMaxSats = useMemo(
+    () => changeRefusalMaxFor(spendSats),
+    [changeRefusalMaxFor, spendSats],
+  );
   const exceedsBalance = useMemo(() => {
+    if (changeRefusalMaxSats !== null) return true;
     if (maxSpendableSats == null) return false;
     return spendSats > maxSpendableSats;
-  }, [spendSats, maxSpendableSats]);
+  }, [spendSats, maxSpendableSats, changeRefusalMaxSats]);
+  // The amount an over-balance entry is told it may send: the stated figure,
+  // or the one the coins allow when the change would fall under the floor. A
+  // change refusal names what may LEAVE the wallet; the spread and lockup fee
+  // on top are taken off, or the named figure is refused in its turn.
+  const exceedsBalanceMaxSats = useMemo(() => {
+    if (changeRefusalMaxSats !== null) {
+      return maxAmountForSpend(changeRefusalMaxSats, spendForAmount);
+    }
+    return availableSatsDisplay;
+  }, [changeRefusalMaxSats, spendForAmount, availableSatsDisplay]);
   // A Bitcoin send BELOW the corridor floor runs on the offboard, which can
   // only spend settled vtxos. The cap above is the larger of the two rails, so
   // this case has to be named separately or the screen accepts an amount the
@@ -649,22 +1130,21 @@ export default function BitcoinSendScreen({
   // The two amount rows flip together: number and the same currency image used
   // on the home cards. Text codes beside the number are redundant here.
   const secondaryAmount = useMemo(() => {
-    if (isRecipientTzPhone) {
+    if (isRecipientRemitPhone) {
       // Nothing quoted yet is not "0 sats" — a zero here reads as a free send.
       return currentSats > 0 ? groupCount(currentSats) : "\u2014";
     }
-    if (!isSatsMode) {
-      // fiat mode: secondary shows derived sats
-      return groupCount(currentSats);
-    }
-    if (!fiatPerBtc) return "\u2014";
-    const fiat = satsToFiat(currentSats, fiatPerBtc);
-    return fiat === null ? "\u2014" : fiat.toFixed(2);
-  }, [isSatsMode, currentSats, fiatPerBtc, isRecipientTzPhone]);
+    return bitcoinSecondaryAmount(isSatsMode, currentSats, fiatPerBtc);
+  }, [isSatsMode, currentSats, fiatPerBtc, isRecipientRemitPhone]);
 
   useLiveBtcPrice(visible, fiatCode, satsDigits, fiatDigits, setFiatPerBtc);
 
   const handlePasteRecipient = useCallback(async () => {
+    // Invalidate before awaiting the clipboard: a username lookup landing
+    // during that wait must not advance the sheet for the recipient being
+    // replaced.
+    usernameLookupGate.current.invalidate();
+    setResolvingUsername(false);
     try {
       const text = await Clipboard.getStringAsync();
       const raw = (text || "").trim();
@@ -715,8 +1195,8 @@ export default function BitcoinSendScreen({
     } catch {}
   }, [setInputMode, setSatsDigits]);
 
-  const handleTzsChange = useCallback((raw: string) => {
-    setTzsDigits(sanitizeDigits(raw));
+  const handleRemitDigitsChange = useCallback((raw: string) => {
+    setRemitDigits(sanitizeDigits(raw));
     setErrorMessage(null);
   }, []);
   const handleSatsChange = useCallback(
@@ -745,33 +1225,65 @@ export default function BitcoinSendScreen({
   const { handleDigit, handleDecimal, handleDelete } = useKeypadEntry({
     // On the phone rail the keypad types shillings, never sats: the sats field
     // is written by the quote and is not the user's to edit.
-    isModeA: isRecipientTzPhone ? true : isSatsMode,
-    digitsA: isRecipientTzPhone ? tzsDigits : satsDigits,
+    isModeA: isRecipientRemitPhone ? true : isSatsMode,
+    digitsA: isRecipientRemitPhone ? remitDigits : satsDigits,
     digitsB: fiatDigits,
-    onChangeA: isRecipientTzPhone ? handleTzsChange : handleSatsChange,
+    onChangeA: isRecipientRemitPhone ? handleRemitDigitsChange : handleSatsChange,
     onChangeB: handleFiatChange,
   });
 
-  const describeRemitRefusal = useCallback((refusal: RemitInvoiceRefusal): string => {
-    switch (refusal) {
-      case "amount_missing":
-        return t("screen.BitcoinSendScreen.errorInvoiceAmountMissing");
-      case "exceeds_balance":
-        return t("screen.BitcoinSendScreen.errorExceedsBalance");
-      case "below_corridor_minimum":
-        return t("screen.BitcoinSendScreen.minimumSatsLabel", {
-          amount: String(ARKADE_LIGHTNING_MIN_SEND_SATS),
-        });
-      case "above_corridor_maximum":
-        return t("screen.BitcoinSendScreen.maximumSatsLabel", {
-          amount: groupCount(ARKADE_LIGHTNING_MAX_SEND_SATS),
-        });
-      default:
-        return t("screen.BitcoinSendScreen.errorSendFailed");
-    }
-  }, []);
+  const describeRemitRefusal = useCallback(
+    (refusal: RemitInvoiceRefusal): string => {
+      switch (refusal) {
+        case "amount_missing":
+          return t("screen.BitcoinSendScreen.errorInvoiceAmountMissing");
+        case "exceeds_balance":
+          return t("screen.BitcoinSendScreen.errorExceedsBalance");
+        case "below_corridor_minimum":
+          return t("screen.BitcoinSendScreen.minimumSatsLabel", {
+            amount: String(lightningSendLimits.minSats),
+          });
+        case "above_corridor_maximum":
+          return t("screen.BitcoinSendScreen.maximumSatsLabel", {
+            amount: groupCount(lightningSendLimits.maxSats),
+          });
+        default:
+          return t("screen.BitcoinSendScreen.errorSendFailed");
+      }
+    },
+    [lightningSendLimits.minSats, lightningSendLimits.maxSats],
+  );
 
+  // `prepared`: the review runs this while it is read (see usePreparedReview).
+  // The send goes up to its passkey, or with none up to its broadcast, and
+  // waits there for the review's tap. Until that tap nothing shows: no pill,
+  // no held balance, no pending button.
+  const preparedConsentRef = useRef<ReviewConsent | null>(null);
   const handleConfirm = useCallback(() => {
+    // Handed over by the review right before it calls this.
+    const prepared = preparedConsentRef.current ?? undefined;
+    preparedConsentRef.current = null;
+    paymentTimingStart("send");
+    // The "Save as contact" attempt this send is confirmed with: reported back
+    // with its success, whatever the screen shows by then.
+    const saveToken = saveContact?.token;
+    let live = !prepared;
+    const atConfirm: Array<() => void> = [];
+    const whenLive = (show: () => void) => {
+      if (live) show();
+      else atConfirm.push(show);
+    };
+    prepared?.whenConfirmed().then(
+      () => {
+        live = true;
+        setBusy(true);
+        for (const show of atConfirm.splice(0)) show();
+      },
+      () => {},
+    );
+    // Closing the review, or a preparation gone stale, is no failure.
+    const quietStop = (error: unknown) =>
+      isUserCancelledAuth(error) || isReviewConsentExpired(error);
     const run = async () => {
       console.log("[BitcoinSendScreen] handleConfirm", {
         sats: currentSats,
@@ -786,15 +1298,64 @@ export default function BitcoinSendScreen({
         return;
       }
       const isBolt11 = !isArk && isBolt11Invoice(lightningRequest);
-      const isLnurl = !isArk && isLnurlPaymentInput(lightningRequest);
+      const isLnurl =
+        !isArk &&
+        isLnurlPaymentInput(lightningRequest) &&
+        !isNuriLightningAddress(lightningRequest);
       // Read again here rather than from render state: this runs after an await
       // chain, and the rail that gets paid must be the one this string names.
-      const remitRecipient = isArk ? null : normalizeTanzanianMobileNumber(addr);
-      const isRemit = remitRecipient !== null;
+      // A destination from the abroad sheet has no string; it is the state.
+      const tzRecipient = isArk || abroadDestination ? null : normalizeTanzanianMobileNumber(addr);
+      const keRecipient =
+        isArk || tzRecipient || abroadDestination ? null : normalizeKenyanMobileNumber(addr);
+      const zapRecipient =
+        abroadDestination ??
+        (tzRecipient
+          ? tzMobileDestination(tzRecipient)
+          : keRecipient
+            ? kenyaMpesaDestination(keRecipient, remitName)
+            : null);
+      const isRemit = zapRecipient !== null;
+      // An earlier tap on this sheet is still paying over Lightning (#2004) and
+      // owns the shared pill and send refs. No other target may start before it
+      // ends: every branch below hands off to the pill or resets those refs.
+      // A repeat of the same payment closes quietly, anything else says why.
+      if (arkadeLightningSendActiveRef.current) {
+        const requestedKey =
+          isBolt11 && !isRemit
+            ? `bolt11:${lightningRequest}`
+            : isLnurl && !isRemit
+              ? `lnurl:${lightningRequest}:${currentSats}`
+              : null;
+        if (requestedKey !== null && arkadeLightningSendKeyRef.current === requestedKey) {
+          log(
+            `🔐 STEP Arkade_v4=1 step=wallet_send_already_in_progress status=deferred why=earlier_attempt_running src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleConfirm`,
+          );
+          await closeAndNotifyRefresh();
+          return;
+        }
+        log(
+          `🔐 STEP Arkade_v4=1 step=wallet_send_other_payment_running status=refused why=earlier_attempt_running src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleConfirm`,
+        );
+        failSend(t("screen.BitcoinSendScreen.errorLightningSendStillRunning"));
+        return;
+      }
+      // The check above runs once, before several awaits. A Lightning attempt
+      // started on another tap during one of them owns the pill and refs by
+      // the time this run resumes, so every branch that awaited rechecks here
+      // right before it hands off to the pill.
+      const lightningAttemptStartedMeanwhile = (): boolean => {
+        if (!arkadeLightningSendActiveRef.current) return false;
+        log(
+          `🔐 STEP Arkade_v4=1 step=wallet_send_other_payment_running status=refused why=earlier_attempt_running phase=after_prepare src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleConfirm`,
+        );
+        failSend(t("screen.BitcoinSendScreen.errorLightningSendStillRunning"));
+        return true;
+      };
       log(
         `🔐 STEP Arkade_v4=1 step=wallet_send_confirm_pressed status=start sats=${currentSats} target=${isArk ? "ark_send" : isBolt11 ? "bolt11" : isLnurl ? "lnurl" : addr ? "bitcoin_onchain" : "missing"} amount_source=${isBolt11 ? "bolt11_invoice" : "ui_amount"} expected_next=validate_send_target src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleConfirm`,
       );
-      if (!addr) {
+      if (!addr && !abroadDestination) {
         log(
           `🔐 STEP Arkade_v4=1 step=wallet_send_confirm_blocked status=blocked why=missing_target expected_next=user_enters_recipient src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleConfirm`,
         );
@@ -810,17 +1371,45 @@ export default function BitcoinSendScreen({
         setErrorMessage(t("screen.BitcoinSendScreen.errorAmountGreaterThanZero"));
         return;
       }
+      // An ark recipient gets a new VTXO, which the node refuses below its floor.
+      // Say the floor here instead of after the passkey prompt.
+      if (isArk && isBelowVtxoMinimum(currentSats, arkMinSats)) {
+        log(
+          `🔐 STEP Arkade_v4=1 step=wallet_send_confirm_blocked status=blocked why=below_vtxo_minimum sats=${currentSats} min_sats=${arkMinSats} target=ark_send expected_next=user_enters_minimum_amount src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleConfirm`,
+        );
+        setErrorMessage(
+          t("screen.BitcoinSendScreen.minimumSatsLabel", { amount: String(arkMinSats) }),
+        );
+        return;
+      }
       // A send above the spendable figure fails at settlement, after a passkey
       // prompt — stop it here.
       // The recipient's own ceiling, enforced where the send is actually
       // dispatched and not only on the button. A provider that advertises less
       // than the corridor has already declared a larger amount invalid.
-      if (isBolt11 || isLnurl || isRemit) {
+      // A Tanzanian bank is paid by a swap, not over Lightning: its quote is its limit.
+      // An Arkade-funded send to a Bitcoin address pays a Lightning invoice of
+      // exactly this figure, so the same ceiling holds. Without it the order
+      // was committed and the funding refused after the sheet had closed.
+      const arkadeToBitcoinAddress =
+        !isArk &&
+        !isBolt11 &&
+        !isLnurl &&
+        !isRemit &&
+        effectiveSendSource !== "onchain" &&
+        isValidBitcoinAddressMainnet(addr);
+      // Above the Lightning ceiling an Arkade payment to a Bitcoin address
+      // leaves by a collaborative exit, which that ceiling does not bind.
+      const arkadeExitOverCap = arkadeToBitcoinAddress && currentSats > lightningSendLimits.maxSats;
+      if (
+        isBolt11 ||
+        isLnurl ||
+        (arkadeToBitcoinAddress && !arkadeExitOverCap) ||
+        (isRemit && !paysBySwap(zapRecipient))
+      ) {
         const ceiling = Math.min(
-          isLnurl
-            ? (lnurlMaxSats ?? ARKADE_LIGHTNING_MAX_SEND_SATS)
-            : ARKADE_LIGHTNING_MAX_SEND_SATS,
-          ARKADE_LIGHTNING_MAX_SEND_SATS,
+          isLnurl ? (lnurlMaxSats ?? lightningSendLimits.maxSats) : lightningSendLimits.maxSats,
+          lightningSendLimits.maxSats,
         );
         if (currentSats > ceiling) {
           setErrorMessage(
@@ -841,12 +1430,9 @@ export default function BitcoinSendScreen({
       }
       if (exceedsBalance) {
         setErrorMessage(
-          isRecipientBitcoinAddress &&
-            balanceSats !== null &&
-            maxSpendableSats !== null &&
-            balanceSats > maxSpendableSats
+          exceedsBalanceMaxSats !== null && exceedsBalanceMaxSats > 0
             ? t("screen.BitcoinSendScreen.maxAvailableLabel", {
-                amount: groupCount(maxSpendableSats),
+                amount: groupCount(exceedsBalanceMaxSats),
               })
             : t("screen.BitcoinSendScreen.errorExceedsBalance"),
         );
@@ -870,14 +1456,14 @@ export default function BitcoinSendScreen({
         // The same live figure the label states. Comparing against the constant
         // here refused a send the screen had just called valid, and quoted the
         // server's number back while enforcing the old one.
-        currentSats < onchainMinSats
+        currentSats < bitcoinAddressMinSats
       ) {
         log(
-          `🔐 STEP Arkade_v4=1 step=wallet_send_confirm_blocked status=blocked why=below_onchain_minimum sats=${currentSats} min_sats=${onchainMinSats} target=bitcoin_onchain expected_next=user_enters_minimum_amount src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleConfirm`,
+          `🔐 STEP Arkade_v4=1 step=wallet_send_confirm_blocked status=blocked why=below_onchain_minimum sats=${currentSats} min_sats=${bitcoinAddressMinSats} target=bitcoin_onchain expected_next=user_enters_minimum_amount src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleConfirm`,
         );
         setErrorMessage(
           t("screen.BitcoinSendScreen.minimumSatsLabel", {
-            amount: String(onchainMinSats),
+            amount: String(bitcoinAddressMinSats),
           }),
         );
         return;
@@ -894,11 +1480,11 @@ export default function BitcoinSendScreen({
       // and holds to match.
       if (effectiveSendSource === "onchain") {
         try {
-          setBusy(true);
+          if (!prepared) setBusy(true);
           setErrorMessage(null);
           setInfoMessage(null);
           lockSubmittedAmount(currentSats);
-          handOffToPill();
+          whenLive(handOffToPill);
           const result = await sendBitcoinOnchainFromMusig2({
             toAddress: addr,
             amountSats: currentSats,
@@ -918,15 +1504,14 @@ export default function BitcoinSendScreen({
               source: "onchain",
             }).catch(() => {});
           }
-          triggerSendSuccess();
           await closeAndNotifyRefresh();
-          scheduleSendSuccess(result.txid);
+          scheduleSendSuccess(result.txid, saveToken);
         } catch (e: unknown) {
           // Nothing left the wallet: the sheet comes back with the reason.
           takeBackFromPill();
           setSubmittedAmountLocked(false);
-          if (!isUserCancelledAuth(e)) {
-            setErrorMessage(errMsgText(e, t("screen.BitcoinSendScreen.errorSendFailed")));
+          if (!quietStop(e)) {
+            failSend(errMsgText(e, t("screen.BitcoinSendScreen.errorSendFailed")));
           }
         } finally {
           setBusy(false);
@@ -935,19 +1520,26 @@ export default function BitcoinSendScreen({
       }
       // ARKADE CORRIDOR → EXTERNAL ON-CHAIN BITCOIN ADDRESS.
       // The recipient is a plain on-chain Bitcoin address and the source is the
-      // arkade balance. The direct Arkade→Bitcoin corridor is disabled
-      // server-side and instant offboard is unsafe (some vtxos cannot offboard
-      // instantly), so always route Lightning→Bitcoin: commit a BTC_LN→BTC
+      // arkade balance. Up to the Lightning ceiling route Lightning→Bitcoin
+      // (above it the exit below pays the address): commit a BTC_LN→BTC
       // SwapKit order (settleTarget = the recipient address) and fund it by
       // paying the bound Lightning invoice out of arkade. It runs as a tracked
       // order — this sheet closes on accept and the pill + BTC-leg pending row
       // report progress, exactly like a stable→BTC swap.
-      if (!isArk && !isBolt11 && !isLnurl && !isRemit && isValidBitcoinAddressMainnet(addr)) {
+      if (
+        !isArk &&
+        !isBolt11 &&
+        !isLnurl &&
+        !isRemit &&
+        !arkadeExitOverCap &&
+        isValidBitcoinAddressMainnet(addr)
+      ) {
         const owner = await getEthereumAddress();
         if (!owner) {
-          setErrorMessage(t("screen.BitcoinSendScreen.errorSendFailed"));
+          failSend(t("screen.BitcoinSendScreen.errorSendFailed"));
           return;
         }
+        if (lightningAttemptStartedMeanwhile()) return;
         // Success is claimed only once an ORDER EXISTS. Firing it before the
         // quote+commit round-trip showed the user a sent payment that a
         // rejection then swallowed — no order, no pill, nothing to reconcile.
@@ -955,21 +1547,67 @@ export default function BitcoinSendScreen({
         // background after it), so awaiting it costs a moment and buys an
         // honest outcome.
         try {
-          setBusy(true);
+          if (!prepared) setBusy(true);
           setErrorMessage(null);
           setInfoMessage(null);
           lockSubmittedAmount(currentSats);
-          handOffToPill();
-          await sendArkadeToBitcoinViaLightning({ toAddress: addr, sats: currentSats, owner });
-          // The committed order's own pill carries it from here.
+          whenLive(handOffToPill);
+          const { orderId } = await sendArkadeToBitcoinViaLightning({
+            toAddress: addr,
+            sats: currentSats,
+            owner,
+            // The address receives exactly the entered amount; fees come on
+            // top and must fit the balance, or nothing is committed (#2060).
+            amountSide: "recipient",
+            maxDepositSats: arkadeDebitBudgetSats,
+            reviewedDebitSats: reviewedDebitRef.current,
+            // Prepared: the order exists but shows and holds nothing, and its
+            // funding waits for the review's tap.
+            ...(prepared ? { consent: { given: prepared.given } } : {}),
+          });
+          if (prepared) await prepared.whenConfirmed();
+          // The order exists; the wallet funds it next (the passkey). The review
+          // keeps its pending button until that is out, then the order's own
+          // pill carries it and the app may be closed.
+          await whenPaidOrCap(orderId);
           movePillRef.current?.handedOff();
           movePillRef.current = null;
         } catch (error: unknown) {
           takeBackFromPill();
           setSubmittedAmountLocked(false);
+          if (error instanceof ArkadeToBtcExactOutputError) {
+            // Refused before any order: say why instead of sending less, or
+            // more than the review showed.
+            if (error.reason === "repriced" && error.newCost) {
+              // The review now shows the new price; nothing goes out until the
+              // user confirms that figure.
+              setCorridorCost({ address: addr, sats: currentSats, ...error.newCost });
+              failSend(t("screen.BitcoinSendScreen.errorPriceChanged"));
+              return;
+            }
+            failSend(
+              t(
+                error.reason === "exceeds_budget"
+                  ? "screen.BitcoinSendScreen.errorExceedsBalance"
+                  : "screen.BitcoinSendScreen.errorExactAmountUnavailable",
+              ),
+            );
+            return;
+          }
           // A cancelled passkey is the user's own decision, not a failure.
-          if (!isUserCancelledAuth(error)) {
-            setErrorMessage(errMsgText(error, t("screen.BitcoinSendScreen.errorSendFailed")));
+          if (!quietStop(error)) {
+            const isRefused =
+              (error instanceof SwapKitV2Error && error.code === "provider_refused") ||
+              /solver refused|exposure_cap|provider_at_capacity|insufficient_float/i.test(
+                error instanceof Error ? error.message : String(error),
+              );
+            if (isRefused) {
+              // The partner is full: nothing was funded. Say so; the user
+              // decides whether to try again or send another way.
+              failSend(t("screen.BitcoinSendScreen.errorSendPartnerFull"));
+              return;
+            }
+            failSend(errMsgText(error, t("screen.BitcoinSendScreen.errorSendFailed")));
           }
           return;
         } finally {
@@ -977,12 +1615,16 @@ export default function BitcoinSendScreen({
         }
         // Committed: the tracked order owns it from here and raises the pill +
         // Bitcoin-rail pending row.
-        triggerSendSuccess();
         await closeAndNotifyRefresh();
         return;
       }
+      // Set only once this run claims the shared pill and event refs (right at
+      // its handOffToPill). A run that returns earlier, e.g. a remit price
+      // fetch that resolves after the sheet started another payment, never
+      // owned them and must not reset the newer attempt's refs (#2004).
+      let ownsSendAttempt = false;
       try {
-        setBusy(true);
+        if (!prepared) setBusy(true);
         setErrorMessage(null);
         setInfoMessage(null);
         lockSubmittedAmount(currentSats);
@@ -991,37 +1633,122 @@ export default function BitcoinSendScreen({
         // out itself once that invoice settles. Minting moves no money, so a
         // user who stops here has sent nothing.
         let remitInvoice: string | null = null;
-        // Held by the send operation itself, not in form state: the Lightning
-        // path closes this sheet from its `authenticated` event, long before
-        // `sendBitcoin` resolves, and anything the close-reset clears would be
-        // gone by the time the nudge below runs.
-        let remitSessionId: string | null = null;
-        if (isRemit) {
+        // The corridor's own pay-by moment, rechecked where the sats move.
+        let remitPayBy: number | null = null;
+        if (zapRecipient) {
           // A press on this rail either fetches a price or pays one that has
           // already been shown — never both. The button for the first press
           // says price, so it must not be able to move money, whatever the
           // invoice turns out to cost. Deciding that by comparing the invoice
           // against the quote let an equal or cheaper invoice pay straight from
           // the quote button.
-          const pending = remitPendingInvoice;
+          // A bank swap whose order or quote has lapsed is never executed:
+          // this press fetches a fresh order and quote and shows them again.
+          // So is an invoice whose price hold is too close to its end for the
+          // payment to land in time: ZapRemit fails a payout funded after its
+          // quote lock, though the invoice itself still settles.
+          const pending =
+            (remitPendingInvoice?.swap && tzPaymentLapsed(remitPendingInvoice.swap.expiresAt)) ||
+            remitPayByPassed(remitPendingInvoice?.payBy)
+              ? null
+              : remitPendingInvoice;
           if (remitPressOutcome(pending !== null) === "show_price") {
-            if (!remitSessionSeedRef.current) {
-              remitSessionSeedRef.current = `${Date.now().toString(36)}${Math.random()
-                .toString(36)
-                .slice(2, 8)}`;
+            let created: {
+              invoice: string;
+              receiverName: string;
+              /** Absent where the invoice's own expiry is the deadline. */
+              payBy?: number | null;
+            };
+            if (keRecipient && !remitName.trim()) {
+              throw new Error(t("screen.BitcoinSendScreen.remitNameLabel"));
             }
-            const created = await createRemitLightningInvoice({
-              amountTZS: tzsAmount,
-              phoneNumber: remitRecipient,
-              // The recipient is part of the identity of this request. Without
-              // it a failed press, an edited phone number and the same shilling
-              // amount reuse one key, and the corridor may answer the second
-              // recipient with the first one's invoice.
-              clientReference: `nuri-${remitSessionSeedRef.current}-${remitRecipient.replace(
-                /\D/g,
-                "",
-              )}-${tzsAmount}`,
-            });
+            if (zapBandLabel) throw new Error(zapBandLabel);
+            let invoice: string;
+            let payBy: number | null = null;
+            let receiverName = zapRecipient.summary;
+            if (zapRecipient.provider === "tz") {
+              // A failed payout refunds to the user's own Lightning address
+              // (Lightning-paid) or Base address (the swap's sender is the
+              // solver, so the service cannot refund to it).
+              const order = await createTzOrder(
+                remitAmount,
+                zapRecipient.recipient,
+                await ownRemitRefundTargets(),
+              );
+              receiverName = order.receiverName ?? zapRecipient.summary;
+              if (order.invoice) {
+                invoice = order.invoice;
+                payBy = tzPayBy(order.expiresAt);
+              } else if (order.usdc && paysBySwap(zapRecipient)) {
+                // USDC only (a bank): swap the sats into the order's exact
+                // USDC, settled straight to its address. The server prices
+                // the deposit for that exact amount; nothing moves yet.
+                const owner = await getEthereumAddress();
+                const refundAddress = await btcRailRefundAddress("BTC_ARKADE", "arkade");
+                if (!owner || !refundAddress) {
+                  throw new Error(t("screen.BitcoinSendScreen.errorSendFailed"));
+                }
+                const { options } = await quoteV2BtcToStable({
+                  rail: "BTC_ARKADE",
+                  toStable: "USDC_BASE",
+                  sats: 0,
+                  owner,
+                  settleTarget: order.usdc.payTo,
+                  refundAddress,
+                  settleExact: order.usdc.amount,
+                });
+                const option = options[0];
+                if (!option || !(option.sats > 0)) {
+                  throw new Error(t("screen.BitcoinSendScreen.errorRemitRateUnavailable"));
+                }
+                if (maxSpendableSats !== null && option.sats > maxSpendableSats) {
+                  throw new Error(t("screen.BitcoinSendScreen.errorExceedsBalance"));
+                }
+                setRemitPendingInvoice({
+                  invoice: "",
+                  sats: option.sats,
+                  swap: {
+                    optionId: option.optionId,
+                    ...(option.quoteId ? { quoteId: option.quoteId } : {}),
+                    settleExact: order.usdc.amount,
+                    payTo: order.usdc.payTo,
+                    expectedUsdc: option.expectedUsdc,
+                    expiresAt:
+                      [order.expiresAt, option.validUntilMs]
+                        .filter((v): v is number => v !== null)
+                        .sort((a, b) => a - b)[0] ?? null,
+                  },
+                });
+                setSubmittedAmountLocked(false);
+                setInputMode("sats");
+                setSatsDigits(String(option.sats));
+                setInfoMessage(
+                  t("screen.BitcoinSendScreen.remitConfirmTo", { name: receiverName }),
+                );
+                return;
+              } else {
+                throw new Error(t("screen.BitcoinSendScreen.errorRemitRateUnavailable"));
+              }
+            } else {
+              const zap = await createZapRemitLightningInvoice({
+                country: zapRecipient.country,
+                methodCode: zapRecipient.methodCode,
+                currency: zapRecipient.currency,
+                amount: remitAmount,
+                recipient: zapRecipient.recipient,
+                // Set: the Nuri Remit relay pays ZapRemit after settlement
+                // and refunds here if the payout fails (#2058).
+                refundLightningAddress: (await ownRemitRefundTargets()).lightningAddress,
+              });
+              invoice = zap.invoice;
+              payBy = zap.payBy;
+            }
+            // The service's price is the invoice itself; it states no separate fee.
+            created = {
+              invoice,
+              receiverName,
+              payBy,
+            };
             // The invoice's own figure, never the corridor's `amountSats`: what
             // leaves the wallet is what is written inside the invoice.
             const mintedSats = decodeBolt11Facts(created.invoice).amountSats;
@@ -1029,59 +1756,162 @@ export default function BitcoinSendScreen({
               invoiceSats: mintedSats,
               acceptedSats: mintedSats,
               maxSpendableSats,
-              minSats: ARKADE_LIGHTNING_MIN_SEND_SATS,
-              maxSats: ARKADE_LIGHTNING_MAX_SEND_SATS,
+              minSats: lightningSendLimits.minSats,
+              maxSats: lightningSendLimits.maxSats,
               fundingSatsFor: maxFundAmountSats,
             });
             if (mintRefusal) throw new Error(describeRemitRefusal(mintRefusal));
+            // Refused before the price is shown, not after the passkey: the
+            // lockup this invoice needs would leave change the server refuses.
+            const mintChangeMax = changeRefusalMaxFor(maxFundAmountSats(mintedSats));
+            if (mintChangeMax !== null) {
+              throw new Error(
+                t("screen.BitcoinSendScreen.maxAvailableLabel", {
+                  amount: groupCount(mintChangeMax),
+                }),
+              );
+            }
+            // A price hold shorter than the payment takes cannot be paid in
+            // time: say so instead of showing a price every press replaces.
+            if (remitPayWindowTooShort(created.payBy ?? null)) {
+              throw new Error(t("screen.BitcoinSendScreen.errorRemitRateUnavailable"));
+            }
             setRemitPendingInvoice({
               invoice: created.invoice,
               sats: mintedSats,
-              sessionId: created.sessionId,
-              receiverName: created.receiverName,
-              feeTZS: created.feeTZS,
+              payBy: created.payBy,
             });
             setSubmittedAmountLocked(false);
             setInputMode("sats");
             setSatsDigits(String(mintedSats));
             setInfoMessage(
-              created.receiverName
-                ? t("screen.BitcoinSendScreen.remitConfirmWithName", {
-                    name: created.receiverName,
-                    fee: created.feeTZS === null ? "\u2014" : groupCount(created.feeTZS),
-                  })
-                : t("screen.BitcoinSendScreen.remitConfirmFee", {
-                    fee: created.feeTZS === null ? "\u2014" : groupCount(created.feeTZS),
-                  }),
+              t("screen.BitcoinSendScreen.remitConfirmTo", { name: created.receiverName }),
             );
             return;
           }
           // Second press: pay the invoice already shown, at the price it was
           // shown at. Re-minting would fetch a new one at a new price.
+          if (pending.swap) {
+            // The accepted swap into the order's exact USDC. A tracked order:
+            // its own pill and rows carry it from here, like any swap.
+            if (maxSpendableSats !== null && pending.sats > maxSpendableSats) {
+              throw new Error(t("screen.BitcoinSendScreen.errorExceedsBalance"));
+            }
+            const owner = await getEthereumAddress();
+            if (!owner) throw new Error(t("screen.BitcoinSendScreen.errorSendFailed"));
+            if (arkadeLightningSendActiveRef.current) {
+              // Not this run's attempt: leave its refs and busy state alone.
+              ownsSendAttempt = false;
+              lightningAttemptStartedMeanwhile();
+              setBusy(false);
+              return;
+            }
+            whenLive(handOffToPill);
+            ownsSendAttempt = true;
+            // A refused commit (an expired option, a moved price) drops the
+            // shown quote, so Try again quotes afresh instead of resubmitting it.
+            const { orderId } = await executeV2BtcToStable({
+              rail: "BTC_ARKADE",
+              toStable: "USDC_BASE",
+              sats: pending.sats,
+              optionId: pending.swap.optionId,
+              ...(pending.swap.quoteId ? { quoteId: pending.swap.quoteId } : {}),
+              quotedReceiveStable: Number(pending.swap.settleExact),
+              expectedUsdc: pending.swap.expectedUsdc,
+              owner,
+              settleTarget: pending.swap.payTo,
+              destination: "external",
+              settleExact: pending.swap.settleExact,
+            }).catch((err) => {
+              setRemitPendingInvoice(null);
+              throw err;
+            });
+            await whenPaidOrCap(orderId);
+            movePillRef.current?.handedOff();
+            movePillRef.current = null;
+            setBusy(false);
+            await closeAndNotifyRefresh();
+            return;
+          }
           const payRefusal = checkRemitInvoice({
             invoiceSats: pending.sats,
             acceptedSats: pending.sats,
             maxSpendableSats,
-            minSats: ARKADE_LIGHTNING_MIN_SEND_SATS,
-            maxSats: ARKADE_LIGHTNING_MAX_SEND_SATS,
+            minSats: lightningSendLimits.minSats,
+            maxSats: lightningSendLimits.maxSats,
             fundingSatsFor: maxFundAmountSats,
           });
           if (payRefusal) throw new Error(describeRemitRefusal(payRefusal));
           remitInvoice = pending.invoice;
-          remitSessionId = pending.sessionId;
+          remitPayBy = pending.payBy ?? null;
         }
+        // The invoice the review was priced on, while it is still that
+        // recipient and amount and has a minute left; else a fresh one.
+        const quoted = addressQuoteRef.current;
+        const reviewedInvoice =
+          quoted &&
+          quoted.recipient === lightningRequest &&
+          quoted.sats === currentSats &&
+          decodeBolt11Facts(quoted.invoice).expiresAt - Date.now() / 1000 > 60
+            ? quoted.invoice
+            : null;
         const target: BitcoinSendTarget = isArk
           ? { kind: "ark_send", address: addr, amountSats: currentSats }
           : remitInvoice
-            ? { kind: "bolt11", invoice: remitInvoice }
+            ? { kind: "bolt11", invoice: remitInvoice, payBy: remitPayBy }
             : isBolt11
               ? { kind: "bolt11", invoice: lightningRequest }
               : isLnurl
-                ? { kind: "lnurl", lnurl: lightningRequest, amountSats: currentSats }
-                : { kind: "bitcoin_onchain", address: addr, amountSats: currentSats };
+                ? {
+                    kind: "lnurl",
+                    lnurl: lightningRequest,
+                    amountSats: currentSats,
+                    ...(reviewedInvoice ? { invoice: reviewedInvoice } : {}),
+                  }
+                : {
+                    kind: "bitcoin_onchain",
+                    address: addr,
+                    amountSats: currentSats,
+                    // The exit may take no more than the review showed.
+                    maxDebitSats: spendRoute.exitSpend ? spendForAmount(currentSats) : null,
+                  };
+        // An unresolved direct send is a wallet-wide uncertainty. Check before
+        // starting a new pill or balance hold; the boundary callback re-checks
+        // immediately before wallet.send for race safety.
+        if (target.kind === "ark_send") await assertDirectArkadeSendCanStart();
+        // An earlier tap on this sheet is still paying over Lightning (#2004).
+        // Its pill, pending row and event refs are shared with this run, so
+        // this tap must leave before it replaces or resets any of them: the
+        // running attempt keeps its approval, pill and pending status.
+        const lightningSendKey =
+          target.kind === "bolt11"
+            ? `bolt11:${target.invoice}`
+            : target.kind === "lnurl"
+              ? `lnurl:${target.lnurl}:${target.amountSats}`
+              : null;
+        if (arkadeLightningSendActiveRef.current) {
+          ownsSendAttempt = false;
+          if (lightningSendKey && arkadeLightningSendKeyRef.current === lightningSendKey) {
+            log(
+              `🔐 STEP Arkade_v4=1 step=wallet_send_already_in_progress status=deferred why=earlier_attempt_running src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleConfirm`,
+            );
+            await closeAndNotifyRefresh();
+            return;
+          }
+          // A different payment while the earlier one still runs: nothing is
+          // dispatched, and the sheet says why instead of closing silently.
+          log(
+            `🔐 STEP Arkade_v4=1 step=wallet_send_other_payment_running status=refused why=earlier_attempt_running src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleConfirm`,
+          );
+          failSend(t("screen.BitcoinSendScreen.errorLightningSendStillRunning"));
+          setBusy(false);
+          return;
+        }
         // Money is about to move: the pill takes over from the sheet.
-        handOffToPill();
-        arkadeLightningSendActiveRef.current = target.kind === "bolt11" || target.kind === "lnurl";
+        whenLive(handOffToPill);
+        ownsSendAttempt = true;
+        arkadeLightningSendActiveRef.current = lightningSendKey !== null;
+        arkadeLightningSendKeyRef.current = lightningSendKey;
         arkadeSendAttemptIdRef.current += 1;
         arkadePendingIdRef.current = null;
         arkadeLocalPendingIdRef.current = null;
@@ -1093,23 +1923,29 @@ export default function BitcoinSendScreen({
         if (!arkadeLightningSendActiveRef.current) {
           // Deduct what is leaving before dispatch. A lightning send only knows
           // its final amount once authenticated, so that path arms its own hold.
-          bitcoinBalanceStore.holdArkadeOutgoingBalance(
-            "send_dispatch",
-            currentSats + estimatedFeeSats,
-            // The bitcoin_onchain target below is a collaborative exit: its
-            // change only settles a round later, so it keeps the long anchor.
-            // Every other target on this branch settles with the send itself.
-            target.kind === "bitcoin_onchain" ? undefined : OUTGOING_ARKADE_SEND_HOLD_TTL_MS,
+          // An exit debits its fees with the amount (spendForAmount states them).
+          const holdSats =
+            target.kind === "bitcoin_onchain"
+              ? spendForAmount(currentSats)
+              : currentSats + estimatedFeeSats;
+          whenLive(() =>
+            bitcoinBalanceStore.holdArkadeOutgoingBalance(
+              "send_dispatch",
+              holdSats,
+              // The bitcoin_onchain target below is a collaborative exit: its
+              // change only settles a round later, so it keeps the long anchor.
+              // Every other target on this branch settles with the send itself.
+              target.kind === "bitcoin_onchain" ? undefined : OUTGOING_ARKADE_SEND_HOLD_TTL_MS,
+            ),
           );
         }
-        const result = await sendBitcoin(target);
-        // The corridor pays the phone once it sees its invoice settled. Telling
-        // it now is what makes that prompt rather than leaving the shillings on
-        // the server's own polling interval. Fire-and-forget on purpose: the
-        // sats have left, and a failed nudge must not read as a failed send.
-        if (remitSessionId) {
-          void checkRemitPayment(remitSessionId).catch(() => {});
-        }
+        const result =
+          target.kind === "ark_send"
+            ? await sendDirectArkadeWithReconciliation({
+                address: target.address,
+                amountSats: target.amountSats,
+              })
+            : await sendBitcoin(target);
         if (arkadeSubmittedClosedRef.current) {
           const pendingId = arkadePendingIdRef.current;
           const localPendingId = arkadeLocalPendingIdRef.current;
@@ -1123,14 +1959,24 @@ export default function BitcoinSendScreen({
             EventBus.emit("bitcoin:refresh");
             EventBus.emit("bitcoin:syncWallet");
           } catch {}
+          // The screen closed at the passkey approval; the payment has now
+          // succeeded. Its "Save as contact" attempt is reported here, once,
+          // marked so the host saves without touching whatever is open now.
+          const lateReport = closedSendSuccess(result, saveToken);
+          if (lateReport) {
+            try {
+              onSendSuccess?.(lateReport);
+            } catch {}
+          }
         } else {
           bitcoinBalanceStore.clearArkadeOutgoingBalanceHold("send_success");
           // The board's spinner row: sats are on their way and neither balance
           // nor history shows them yet. Only the lightning path recorded one, so
           // an ark send and a collaborative exit left the user with no sign that
           // anything had happened. Cleared by the reconciler once the send shows
-          // up in the transaction list (or confirms on-chain).
-          if (result.txid) {
+          // up in the transaction list (or confirms on-chain). Direct Arkade
+          // success already atomically replaced its boundary placeholder.
+          if (result.txid && result.kind !== "ark_send") {
             void PendingBitcoinSendsStore.add({
               txid: result.txid,
               amountSats: currentSats,
@@ -1146,26 +1992,51 @@ export default function BitcoinSendScreen({
           // because each listener is idempotent.
           movePillRef.current?.settleByRows(result.txid || null);
           movePillRef.current = null;
-          triggerSendSuccess();
           await closeAndNotifyRefresh();
-          scheduleSendSuccess(result.txid || result.paymentHash || result.kind);
+          scheduleSendSuccess(result.txid || result.paymentHash || result.kind, saveToken);
         }
       } catch (e: any) {
-        const pendingId = arkadePendingIdRef.current;
-        const localPendingId = arkadeLocalPendingIdRef.current;
-        const submittedTxid = arkadeSubmittedTxidRef.current;
-        const closedAfterSubmitted = arkadeSubmittedClosedRef.current;
+        // Refs, pill and balance hold belong to whichever run claimed them: a
+        // run that failed before its own claim leaves another attempt's alone.
+        const pendingId = ownsSendAttempt ? arkadePendingIdRef.current : null;
+        const localPendingId = ownsSendAttempt ? arkadeLocalPendingIdRef.current : null;
+        const submittedTxid = ownsSendAttempt ? arkadeSubmittedTxidRef.current : null;
+        const closedAfterSubmitted = ownsSendAttempt && arkadeSubmittedClosedRef.current;
+        const directArkadeReconciliationRequired = isDirectArkadeSendReconciliationRequiredError(e);
+        // The same invoice is already being paid by an earlier tap or the
+        // tracker (#2004): that attempt owns the order, its approval, its pill,
+        // its balance hold and any pending row its events created here. This
+        // one sent nothing, so it is not a failure: no Try again, no support
+        // report, nothing reverted. Drop this attempt's pill and close the
+        // sheet so the running payment's own status is what the user sees.
+        if (isArkadeLightningPaymentInProgressError(e)) {
+          log(
+            `🔐 STEP Arkade_v4=1 step=wallet_send_already_in_progress status=deferred src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleConfirm`,
+          );
+          takeBackFromPill();
+          setSubmittedAmountLocked(false);
+          await closeAndNotifyRefresh();
+          return;
+        }
         // Signed and gone: the pill states the failure. Refused before that:
         // the sheet comes back with its figures and says why.
-        if (closedAfterSubmitted && !isUserCancelledAuth(e)) {
-          movePillRef.current?.fail();
+        if ((closedAfterSubmitted || directArkadeReconciliationRequired) && !quietStop(e)) {
+          movePillRef.current?.fail(e);
           movePillRef.current = null;
-        } else {
+        } else if (ownsSendAttempt) {
           takeBackFromPill();
         }
-        bitcoinBalanceStore.revertArkadeOutgoingBalance("send_error");
-        if (localPendingId || pendingId || submittedTxid) {
-          await removeArkadePending(localPendingId, pendingId, submittedTxid);
+        // Once direct wallet.send may have started, the durable local row and
+        // outgoing hold are the only safe truth. Never turn an ambiguous spend
+        // back into available balance or a retryable form.
+        if (!directArkadeReconciliationRequired && ownsSendAttempt) {
+          // A prepared send that was never confirmed held nothing.
+          if (live) bitcoinBalanceStore.revertArkadeOutgoingBalance("send_error");
+          if (localPendingId || pendingId || submittedTxid) {
+            await removeArkadePending(localPendingId, pendingId, submittedTxid);
+          }
+        }
+        if (directArkadeReconciliationRequired || localPendingId || pendingId || submittedTxid) {
           try {
             EventBus.emit("bitcoin:refresh");
             EventBus.emit("bitcoin:syncWallet");
@@ -1188,7 +2059,32 @@ export default function BitcoinSendScreen({
         // a just-received balance cannot exit onchain yet. Name the wait instead
         // of surfacing the server's raw rejection.
         if (isArkadeVtxoTooFreshError(e)) {
-          setErrorMessage(formatOnchainTooFreshMessage(Number(e.availableAtMs || 0)));
+          failSend(formatOnchainTooFreshMessage(Number(e.availableAtMs || 0)));
+          return;
+        }
+        // The exit's fees or the coins changed since the review: nothing left
+        // the wallet. Read the cost again so the review shows the new total.
+        if (isArkadeExitRepricedError(e)) {
+          setExitCostKey((key) => key + 1);
+          failSend(t("screen.BitcoinSendScreen.errorPriceChanged"));
+          return;
+        }
+        // A second tap on an invoice an earlier tap already funded: that
+        // payment runs on, so this one is not a fault and opens no support chat.
+        if (isLightningPaymentAlreadyStartedError(e)) {
+          failSend(
+            t(
+              e.completed
+                ? "screen.BitcoinSendScreen.lightningAlreadyPaid"
+                : "screen.BitcoinSendScreen.lightningAlreadyPaying",
+            ),
+          );
+          return;
+        }
+        // A link that is no Lightning payment link is the user's input, not a
+        // fault: say so, and open no support chat about it.
+        if (isLnurlNotPaymentLinkError(e)) {
+          failSend(t("screen.BitcoinSendScreen.errorNotLightningLink"));
           return;
         }
         // Diagnostic: dump the raw error in every shape we can extract so
@@ -1227,7 +2123,7 @@ export default function BitcoinSendScreen({
         // A dismissed passkey prompt is the user's own decision, not a fault:
         // nothing was sent, nothing is broken, and opening a support chat about
         // it is noise. Reset quietly and let them try again when they mean to.
-        if (isUserCancelledAuth(e)) {
+        if (quietStop(e)) {
           if (!closedAfterSubmitted) setErrorMessage("");
           return;
         }
@@ -1236,7 +2132,7 @@ export default function BitcoinSendScreen({
         // chat with the diagnostic dump attached.
         void reportErrorToSupport({
           error: e,
-          userMessage: "Bitcoin send failed",
+          userMessage: "I tried to send bitcoin and it did not work.",
         }).catch(() => {});
         // Closed after submit: the modal is gone, so only the support chat remains.
         if (!closedAfterSubmitted) {
@@ -1244,35 +2140,56 @@ export default function BitcoinSendScreen({
           // sends, so the sats are still here — and no retry closes the gap that
           // caused it. Both are things "please try again" gets wrong, so that
           // one class says what actually happened.
-          setErrorMessage(
+          failSend(
             isArkadeLightningLockupMismatchError(e)
               ? t("screen.BitcoinSendScreen.errorLightningLockupUnavailable")
               : t("screen.BitcoinSendScreen.errorSendFailed"),
           );
         }
       } finally {
-        arkadeLightningSendActiveRef.current = false;
-        arkadePendingIdRef.current = null;
-        arkadeLocalPendingIdRef.current = null;
-        arkadeSubmittedTxidRef.current = null;
-        arkadeSubmittedClosedRef.current = false;
-        setBusy(false);
+        // A tap that deferred to an earlier running attempt leaves that
+        // attempt's refs and busy state alone.
+        if (ownsSendAttempt) {
+          arkadeLightningSendActiveRef.current = false;
+          arkadeLightningSendKeyRef.current = null;
+          arkadePendingIdRef.current = null;
+          arkadeLocalPendingIdRef.current = null;
+          arkadeSubmittedTxidRef.current = null;
+          arkadeSubmittedClosedRef.current = false;
+          setBusy(false);
+        } else if (!arkadeLightningSendActiveRef.current) {
+          // Never claimed and nothing else running: just release the sheet.
+          setBusy(false);
+        }
       }
       return;
     };
-    void run();
+    return run();
   }, [
+    saveContact?.token,
+    onSendSuccess,
     currentSats,
     estimatedFeeSats,
     exceedsBalance,
+    exceedsBalanceMaxSats,
+    changeRefusalMaxFor,
     maxSpendableSats,
+    arkadeDebitBudgetSats,
     balanceSats,
     isRecipientBitcoinAddress,
     onchainMinSats,
+    bitcoinAddressMinSats,
+    arkMinSats,
     lnurlMaxSats,
+    lightningSendLimits.maxSats,
+    spendForAmount,
+    spendRoute.exitSpend,
     // The shilling figure the invoice is minted for. Without it here, confirm
     // would close over the amount as it stood when the recipient was entered.
-    tzsAmount,
+    remitAmount,
+    remitName,
+    zapBandLabel,
+    abroadDestination,
     remitPendingInvoice,
     setInfoMessage,
     describeRemitRefusal,
@@ -1285,15 +2202,14 @@ export default function BitcoinSendScreen({
     closeAndNotifyRefresh,
     removeArkadePending,
     scheduleSendSuccess,
-    triggerSendSuccess,
     handOffToPill,
     takeBackFromPill,
+    failSend,
   ]);
 
   // When the send modal is closed, reset the form state so each open starts fresh.
   useEffect(() => {
     if (!visible) {
-      setHandedOff(false);
       console.log("[BitcoinSendScreen] modal closed, resetting form state");
       setToAddress("");
       setSatsDigits("");
@@ -1302,27 +2218,38 @@ export default function BitcoinSendScreen({
       setInfoMessage(null);
       setLocalAmountLocked(false);
       setSubmittedAmountLocked(false);
+      setSendFailed(false);
       setOverBalanceUnlock(false);
       setRecipientConfirmed(false);
       setRecipientFocused(false);
-      setTzsDigits("");
+      setRemitDigits("");
       setRemitQuoting(false);
       setRemitQuoteFailed(false);
       setRemitPendingInvoice(null);
-      remitSessionSeedRef.current = "";
+      setRemitName("");
+      setRemitNameFocused(false);
+      setZapTerms(null);
+      setAbroadDestination(null);
+      setAbroadOpen(false);
     }
   }, [visible, setSatsDigits, setFiatDigits]);
 
   // The shilling amount belongs to the phone number it was typed against.
   // Leaving it in place when the recipient changes carried one recipient's
-  // figure onto the next, and the sats it had already priced with it.
+  // figure onto the next, and the sats it had already priced with it. The
+  // same holds across countries and methods: a TZS figure is not a KES one.
   useEffect(() => {
-    if (isRecipientTzPhone) return;
-    setTzsDigits("");
+    setRemitDigits("");
     setRemitPendingInvoice(null);
     setRemitQuoting(false);
     setRemitQuoteFailed(false);
-  }, [isRecipientTzPhone]);
+    setZapTerms(null);
+  }, [remitRailKey]);
+
+  // The name belongs to the Kenyan number it was typed for.
+  useEffect(() => {
+    setRemitName("");
+  }, [kePhone]);
 
   // A shilling figure is not a sats figure, and only the corridor knows the rate
   // it will actually mint at. The quote is debounced against the typing and its
@@ -1333,13 +2260,13 @@ export default function BitcoinSendScreen({
   // This figure is what the screen SHOWS. What gets paid is the amount inside
   // the invoice minted at confirm, which is re-checked against the balance there.
   useEffect(() => {
-    if (!visible || !isRecipientTzPhone) return;
+    if (!visible || !isRecipientRemitPhone) return;
     // A new shilling figure invalidates an invoice minted for the previous one —
     // and the line naming its payee and fee with it. Left up, that text reads as
     // though it priced the amount now on screen.
     setRemitPendingInvoice(null);
     setInfoMessage(null);
-    if (tzsAmount <= 0) {
+    if (remitAmount <= 0) {
       setSatsDigits("");
       setRemitQuoting(false);
       setRemitQuoteFailed(false);
@@ -1354,7 +2281,23 @@ export default function BitcoinSendScreen({
     setRemitQuoteFailed(false);
     const handle = setTimeout(async () => {
       try {
-        const sats = await quoteRemitSats(tzsAmount);
+        let sats: number;
+        if (zapProvider === "tz") {
+          // Tanzanian orders: the service's own price for the amount; the
+          // order's invoice (or the swap quote, for a bank) states the real one.
+          const method = [TZ_MOBILE, ...TZ_METHODS].find((m) => m.code === zapMethod);
+          if (method) setZapTerms({ btcRate: 0, min: method.min, max: method.max });
+          sats = (await quoteTzPayout(remitAmount)).sats;
+          if (cancelled) return;
+        } else {
+          if (!zapCountry || !zapMethod) return;
+          // ZapRemit has no quote without a recipient, so the shown figure
+          // comes from its reference rate; the invoice states the real price.
+          const terms = await getZapRemitTerms(zapCountry, zapMethod, remitCurrency);
+          if (cancelled) return;
+          setZapTerms(terms);
+          sats = localToSats(remitAmount, terms.btcRate);
+        }
         if (cancelled) return;
         setSatsDigits(String(Math.max(0, Math.floor(sats))));
         setRemitQuoteFailed(false);
@@ -1372,7 +2315,17 @@ export default function BitcoinSendScreen({
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [visible, isRecipientTzPhone, tzsAmount, setSatsDigits, setInputMode]);
+  }, [
+    visible,
+    isRecipientRemitPhone,
+    zapProvider,
+    zapCountry,
+    zapMethod,
+    remitCurrency,
+    remitAmount,
+    setSatsDigits,
+    setInputMode,
+  ]);
 
   // Preview approval removed; approval starts immediately after building
   // The recipient field is free text, so a typed or pasted invoice reaches here
@@ -1383,15 +2336,20 @@ export default function BitcoinSendScreen({
     ? t("screen.BitcoinSendScreen.lightningInvoiceRecipientLabel")
     : isRecipientLnurl
       ? t("screen.BitcoinSendScreen.lnurlRecipientLabel")
-      : isRecipientTzPhone
-        ? t("screen.BitcoinSendScreen.phoneRecipientLabel")
+      : isRecipientRemitPhone
+        ? t(
+            remitCountry === "KE"
+              ? "screen.BitcoinSendScreen.phoneRecipientLabelKenya"
+              : "screen.BitcoinSendScreen.phoneRecipientLabel",
+          )
         : t("screen.BitcoinSendScreen.recipientLabel");
   const isBelowArkadeOnchainMinimum =
     isRecipientBitcoinAddress &&
     !isRecipientBolt11 &&
     !isRecipientLnurl &&
     currentSats > 0 &&
-    currentSats < onchainMinSats;
+    currentSats < bitcoinAddressMinSats;
+  const isBelowArkSendMinimum = isRecipientArk && isBelowVtxoMinimum(currentSats, arkMinSats);
 
   // Pull the LNURL pay request when the recipient is a lightning address /
   // LNURL, then enforce max(LNURL min, our floor) and pre-fill the amount to
@@ -1404,6 +2362,7 @@ export default function BitcoinSendScreen({
     // already declared too large.
     setLnurlMinSats(null);
     setLnurlMaxSats(null);
+    setLinkUnpayable(false);
     if (!visible || !isRecipientLnurl) {
       return;
     }
@@ -1437,6 +2396,7 @@ export default function BitcoinSendScreen({
       } catch (err) {
         log("[BitcoinSendScreen] LNURL pay request resolution failed", err);
         if (!cancelled) {
+          setLinkUnpayable(isLnurlNotPaymentLinkError(err));
           setLnurlMinSats(BITCOIN_LNURL_MIN_SEND_SATS);
           // The resolution failed, so this recipient has stated no ceiling of
           // its own. Carrying the previous one over would hold a new recipient
@@ -1501,9 +2461,9 @@ export default function BitcoinSendScreen({
   // three places for them to disagree about what is payable.
   const lightningBounds = resolveLightningBounds({
     corridorMinSats: isRecipientLnurl
-      ? Math.max(BITCOIN_LNURL_MIN_SEND_SATS, ARKADE_LIGHTNING_MIN_SEND_SATS)
-      : ARKADE_LIGHTNING_MIN_SEND_SATS,
-    corridorMaxSats: ARKADE_LIGHTNING_MAX_SEND_SATS,
+      ? Math.max(BITCOIN_LNURL_MIN_SEND_SATS, lightningSendLimits.minSats)
+      : lightningSendLimits.minSats,
+    corridorMaxSats: lightningSendLimits.maxSats,
     // A BOLT11 states an amount rather than a band, so only an LNURL recipient
     // contributes one.
     providerMinSats: isRecipientLnurl ? lnurlMinSats : null,
@@ -1514,14 +2474,22 @@ export default function BitcoinSendScreen({
   // below-minimum amount reached minting and came back as a downstream refusal
   // instead of naming the minimum, and an over-maximum one was caught only at
   // confirm.
-  const lnurlMinFloorSats =
-    isRecipientLnurl || isRecipientBolt11 || isRecipientTzPhone ? lightningBounds.minSats : null;
+  // An Arkade-funded send to a Bitcoin address pays a Lightning invoice of the
+  // entered figure, so the Lightning ceiling governs it too; its floor is the
+  // corridor's (bitcoinAddressMinSats).
+  const onLightningBand =
+    isRecipientLnurl ||
+    isRecipientBolt11 ||
+    (isRecipientRemitPhone && !isSwapPayout) ||
+    isArkadeToBitcoinAddress;
+  const lnurlMinFloorSats = onLightningBand ? lightningBounds.minSats : null;
   const isBelowLnurlMinimum =
     lnurlMinFloorSats != null && currentSats > 0 && currentSats < lnurlMinFloorSats;
   const lightningMaxCeilingSats = lightningBounds.maxSats;
+  // A Bitcoin address above the ceiling is paid by a collaborative exit, which
+  // the ceiling does not bind.
   const isAboveLightningMaximum =
-    (isRecipientBolt11 || isRecipientLnurl || isRecipientTzPhone) &&
-    currentSats > lightningMaxCeilingSats;
+    onLightningBand && !isArkadeToBitcoinAddress && currentSats > lightningMaxCeilingSats;
 
   // A locked scanned amount that exceeds spendable funds would strand the
   // user on a disabled confirm with a non-editable field. Release the lock
@@ -1547,19 +2515,19 @@ export default function BitcoinSendScreen({
         amount: groupCount(Math.max(0, settleableSats - estimatedFeeSats)),
       });
     }
-    if (!exceedsBalance || maxSpendableSats === null) return null;
-    if (isRecipientBitcoinAddress && balanceSats !== null && balanceSats > maxSpendableSats) {
+    if (!exceedsBalance) return null;
+    // Name the figure that can go out, not an insufficient balance: the sats
+    // are there, but the fee on top or change under the Ark floor leaves less.
+    if (exceedsBalanceMaxSats !== null && exceedsBalanceMaxSats > 0) {
       return t("screen.BitcoinSendScreen.maxAvailableLabel", {
-        amount: groupCount(maxSpendableSats),
+        amount: groupCount(exceedsBalanceMaxSats),
       });
     }
-    return t("screen.BitcoinSendScreen.errorExceedsBalance");
+    return t("screen.SepaAmountConfirmationModal.insufficientHint");
   }, [
     exceedsBalance,
     exceedsSettleableForOffboard,
-    maxSpendableSats,
-    isRecipientBitcoinAddress,
-    balanceSats,
+    exceedsBalanceMaxSats,
     settleableSats,
     estimatedFeeSats,
   ]);
@@ -1572,229 +2540,578 @@ export default function BitcoinSendScreen({
         ? t("screen.BitcoinSendScreen.errorRemitRateUnavailable")
         : // An invoice this rail cannot pay says so on the button. A disabled CTA
           // with no words is the user staring at a screen that will not move.
-          invoiceUnpayable
-          ? t("screen.BitcoinSendScreen.errorInvoiceAmountMissing")
-          : isBelowArkadeOnchainMinimum
-            ? t("screen.BitcoinSendScreen.minimumSatsLabel", {
-                amount: String(onchainMinSats),
-              })
-            : isBelowLnurlMinimum && lnurlMinFloorSats != null
-              ? t("screen.BitcoinSendScreen.minimumSatsLabel", {
-                  amount: String(lnurlMinFloorSats),
-                })
-              : isAboveLightningMaximum
-                ? t("screen.BitcoinSendScreen.maximumSatsLabel", {
-                    amount: groupCount(lightningMaxCeilingSats),
+          invoiceUnpayable || linkUnpayable
+          ? t(
+              invoiceUnpayable
+                ? "screen.BitcoinSendScreen.errorInvoiceAmountMissing"
+                : "screen.BitcoinSendScreen.errorNotLightningLink",
+            )
+          : // More than this send can use: the button says so, like a limit.
+            overBalanceMessage
+            ? overBalanceMessage
+            : zapBandLabel
+              ? zapBandLabel
+              : isBelowArkadeOnchainMinimum
+                ? t("screen.BitcoinSendScreen.minimumSatsLabel", {
+                    amount: String(bitcoinAddressMinSats),
                   })
-                : // On the phone rail the first press only fetches the corridor's
-                  // real price: the quote under it excludes the corridor fee, so
-                  // nothing payable has been named yet. The button says that
-                  // rather than offering a "Confirm" for a figure about to change.
-                  isRecipientTzPhone && !remitPendingInvoice && currentSats > 0
-                  ? t("screen.BitcoinSendScreen.ctaGetQuote")
-                  : currentSats > 0
-                    ? t("screen.BitcoinSendScreen.ctaConfirmWithFee", {
-                        total: groupCount(currentSats + estimatedFeeSats),
+                : isBelowArkSendMinimum && arkMinSats !== null
+                  ? t("screen.BitcoinSendScreen.minimumSatsLabel", {
+                      amount: String(arkMinSats),
+                    })
+                  : isBelowLnurlMinimum && lnurlMinFloorSats != null
+                    ? t("screen.BitcoinSendScreen.minimumSatsLabel", {
+                        amount: String(lnurlMinFloorSats),
                       })
-                    : t("screen.BitcoinSendScreen.ctaConfirm");
+                    : isAboveLightningMaximum
+                      ? t("screen.BitcoinSendScreen.maximumSatsLabel", {
+                          amount: groupCount(lightningMaxCeilingSats),
+                        })
+                      : // On the phone rail the first press only fetches the corridor's
+                        // real price: the quote under it excludes the corridor fee, so
+                        // nothing payable has been named yet. The button says that
+                        // rather than offering a "Confirm" for a figure about to change.
+                        isRecipientRemitPhone && !remitPendingInvoice && currentSats > 0
+                        ? t("screen.BitcoinSendScreen.ctaGetQuote")
+                        : currentSats > 0
+                          ? t("screen.BitcoinSendScreen.ctaConfirmWithFee", {
+                              total: groupCount(currentSats + estimatedFeeSats),
+                            })
+                          : t("screen.BitcoinSendScreen.ctaConfirm");
 
   // The phone rail reads the other way round from every other one: the figure
   // the user chose is the shilling amount, and the sats underneath are what the
   // corridor quoted for it.
-  const primaryAmount = isRecipientTzPhone
-    ? groupCount(tzsAmount)
+  const primaryAmount = isRecipientRemitPhone
+    ? groupCount(remitAmount)
     : isSatsMode
       ? groupCount(currentSats)
       : fiatDigits || "0";
-  const fiatImage = fiatCode === "USD" ? USD_FLAG : EUR_FLAG;
-  const primaryImage = isRecipientTzPhone ? TZS_FLAG : isSatsMode ? BTC_LOGO : fiatImage;
-  const secondaryImage = isRecipientTzPhone ? BTC_LOGO : isSatsMode ? fiatImage : BTC_LOGO;
+  const fiatGlyph = fiatCode === "USD" ? "$" : "\u20ac";
+  // The glyph before each figure: what was an image beside the number.
+  const primaryGlyph = isRecipientRemitPhone ? remitCurrency : isSatsMode ? "\u20bf" : fiatGlyph;
+  const secondaryGlyph = isRecipientRemitPhone ? "\u20bf" : isSatsMode ? fiatGlyph : "\u20bf";
+  // What a screen reader says after each figure.
+  const primaryUnit = isRecipientRemitPhone ? remitCurrency : isSatsMode ? SATS_UNIT : fiatCode;
+  const secondaryUnit = isRecipientRemitPhone ? SATS_UNIT : isSatsMode ? fiatCode : SATS_UNIT;
 
   const recipientLooksValid =
     isRecipientBolt11 ||
-    isRecipientLnurl ||
+    (isRecipientLnurl && !linkUnpayable) ||
     isRecipientBitcoinAddress ||
     isRecipientArk ||
-    isRecipientTzPhone;
-  const manualEntryActive = presetRecipientEmpty && (!recipientConfirmed || recipientFocused);
+    isRecipientRemitPhone;
+  // `lennard` or `lennard.nuri.eth`: a Nuri user, paid at the address the Nuri
+  // directory lists for the rail this sheet pays from (on-chain or Arkade).
+  // Their `@nuri.com` Lightning address cannot receive yet, so it is never the
+  // destination picked here.
+  const recipientNuriUsername = recipientLooksValid ? null : toNuriUsername(trimmedToAddress);
+  // Kenya pays a named recipient: the recipient stage stays up until a name is in.
+  const needsRemitName = kePhone !== null;
+  const remitNameMissing = needsRemitName && !remitName.trim();
+  // A destination from the abroad sheet is a finished recipient.
+  const manualEntryActive =
+    !abroadDestination &&
+    (presetRecipientEmpty || needsRemitName) &&
+    (!recipientConfirmed || recipientFocused || remitNameFocused || remitNameMissing);
+  // One suggestion per contact: the destination this wallet pays cheapest.
+  const suggestionCost = useMemo(() => bitcoinSendCost(effectiveSendSource), [effectiveSendSource]);
+  // A recipient that is a saved contact shows by name (picked, scanned or pasted).
+  const savedContacts = useAddressBookContacts(visible);
+  const savedRecipient = useMemo(
+    () => savedContactFor(savedContacts, trimmedToAddress, acceptsBitcoinSend),
+    [savedContacts, trimmedToAddress],
+  );
+  const recipientPerson =
+    person ??
+    (savedRecipient && !zapDestination && !isRecipientRemitPhone
+      ? { name: savedRecipient.label, nuriUsername: savedRecipient.nuriUsername }
+      : recipientNuriUsername && !zapDestination
+        ? { name: recipientNuriUsername, nuriUsername: recipientNuriUsername }
+        : null);
+  // The amount step's top bar: "Send to" over who is paid.
+  // An invoice names itself and how long it has left ("Expires in 58 min").
+  const invoiceExpires = (() => {
+    if (!isRecipientBolt11) return null;
+    try {
+      const left = invoiceTimeLeft(decodeBolt11Facts(trimmedToAddress).expiresAt, Date.now());
+      return left ? t("component.SendToTopbar.expiresIn", { time: left }) : null;
+    } catch {
+      return null;
+    }
+  })();
+  const sendToHeader = isRecipientBolt11
+    ? { title: "invoice" as const, name: null, detail: invoiceExpires }
+    : sendHeader({
+        person: zapDestination || isRecipientRemitPhone ? null : recipientPerson,
+        identifier: zapDestination ? zapDestination.summary : trimmedToAddress || null,
+      });
+  const ctaDisabled =
+    busy ||
+    exceedsBalance ||
+    exceedsSettleableForOffboard ||
+    isBelowArkadeOnchainMinimum ||
+    isBelowArkSendMinimum ||
+    isBelowLnurlMinimum ||
+    isAboveLightningMaximum ||
+    invoiceUnpayable ||
+    linkUnpayable ||
+    zapBandLabel !== null ||
+    remitQuoting ||
+    remitQuoteFailed ||
+    (currentSats <= 0 && !isRecipientBolt11);
+  // A send to a person, address or invoice is reviewed on a sheet before it
+  // goes. A payout abroad keeps its own quote step (the corridor's price).
+  const reviewable = !manualEntryActive && !sendFailed && !isRecipientRemitPhone && !zapDestination;
+  // What leaves and what arrives: the onchain fee on top, a corridor's price
+  // (a Lightning invoice, Lightning to a Bitcoin address) as quoted while the
+  // user reviews, nothing on the way Ark to Ark ("No fee"); a fee not known
+  // here (a Lightning address) gets no row at all.
+  const fiatTail = (sats: number) =>
+    fiatPerBtc && fiatPerBtc > 0
+      ? formatFiat((sats / 1e8) * fiatPerBtc, fiatCode, { style: "glyph" })
+      : undefined;
+  const invoiceCost =
+    isRecipientBolt11 && lightningCost?.invoice === normalizedRecipient
+      ? lightningCost
+      : isRecipientLnurl &&
+          addressQuote?.recipient === normalizedRecipient &&
+          addressQuote.sats === currentSats
+        ? addressQuote
+        : null;
+  // Review on a Lightning address: fetch its invoice for this amount and the
+  // price of paying it, with the button pending meanwhile. A fetch that fails
+  // still opens the review, without the two figures; Send then asks again.
+  const openReview = () => {
+    if (!isRecipientLnurl || effectiveSendSource === "onchain") {
+      setReviewOpen(true);
+      return;
+    }
+    const recipient = normalizedRecipient;
+    const sats = currentSats;
+    const run = ++pricingRunRef.current;
+    setPricing(true);
+    void (async () => {
+      let quote: typeof addressQuote = null;
+      try {
+        const params = await resolveLnurlPayRequest(recipient);
+        const invoice = await requestLnurlInvoice(params.callback, sats);
+        const cost =
+          decodeBolt11Facts(invoice).amountSats === sats
+            ? await prefetchArkadeLightningQuote(invoice)
+            : null;
+        if (cost) quote = { recipient, sats, invoice, ...cost };
+      } catch {}
+      // Closed, or the amount or recipient edited meanwhile: not this review.
+      if (pricingRunRef.current !== run) return;
+      setPricing(false);
+      if (currentSatsRef.current !== sats || toAddressRef.current.trim() !== trimmedToAddress)
+        return;
+      setAddressQuote(quote);
+      setReviewOpen(true);
+    })();
+  };
+  const overScanner = reviewOverScanner && !pageUp;
+  const needsPage =
+    reviewOverScanner &&
+    !pageUp &&
+    !busy &&
+    (sendFailed || !!errorMessage || invoiceUnpayable || (currentSats > 0 && ctaDisabled));
+  useEffect(() => {
+    if (!visible || !needsPage) return;
+    setPageUp(true);
+    setReviewOpen(false);
+    onLeaveScanner?.();
+  }, [visible, needsPage, onLeaveScanner]);
+  const reviewShown =
+    visible &&
+    reviewable &&
+    (overScanner
+      ? currentSats > 0 && !needsPage && pricedInvoice === normalizedRecipient
+      : reviewOpen);
+  const handleConfirmRef = useRef(handleConfirm);
+  handleConfirmRef.current = handleConfirm;
+  const prepared = usePreparedReview({
+    active: reviewShown && !ctaDisabled && !sendFailed,
+    subject: `${normalizedRecipient}|${currentSats}|${effectiveSendSource}`,
+    start: (consent) => {
+      preparedConsentRef.current = consent;
+      return handleConfirmRef.current();
+    },
+    // Over the scanner there is no amount screen under the review to step back to.
+    onGiveUp: () => (overScanner ? (onReviewDismiss ?? onClose)() : setReviewOpen(false)),
+  });
+  const addressCost =
+    isArkadeToBitcoinAddress &&
+    corridorCost?.address === trimmedToAddress &&
+    corridorCost.sats === currentSats
+      ? corridorCost
+      : null;
+  // Above the Lightning ceiling the address is paid by exit: what leaves is the
+  // amount plus the operator's exit fees, and the address gets the amount.
+  const exitDebit =
+    isArkadeToBitcoinAddress && currentSats > lightningSendLimits.maxSats && spendRoute.exitSpend
+      ? spendRoute.exitSpend(currentSats)
+      : null;
+  const sentSats = invoiceCost
+    ? invoiceCost.paySats
+    : addressCost
+      ? addressCost.sendSats
+      : (exitDebit ?? currentSats + estimatedFeeSats);
+  reviewedDebitRef.current = isArkadeToBitcoinAddress ? sentSats : null;
+  const gotSats = invoiceCost
+    ? invoiceCost.receiveSats
+    : addressCost
+      ? addressCost.receiveSats
+      : exitDebit !== null || estimatedFeeSats > 0
+        ? currentSats
+        : null;
+  const review: ReviewInput = {
+    to: isRecipientBolt11
+      ? {
+          kind: "invoice",
+          invoice: shortIdentifier(trimmedToAddress),
+          ...(invoiceExpires ? { expires: invoiceExpires } : {}),
+        }
+      : {
+          kind: "person",
+          name: sendToHeader.name,
+          detail: sendToHeader.detail,
+          // The address itself, unless a handle or a payout summary names it.
+          address:
+            zapDestination || isRecipientRemitPhone || sendToHeader.detail?.startsWith("@")
+              ? null
+              : trimmedToAddress || null,
+        },
+    send: { text: satsFigure(sentSats), suffix: fiatTail(sentSats) },
+    receive:
+      gotSats !== null && gotSats !== sentSats
+        ? { text: satsFigure(gotSats), suffix: fiatTail(gotSats) }
+        : gotSats !== null || (effectiveSendSource === "arkade" && isRecipientArk)
+          ? "same"
+          : null,
+  };
+  const closeButton = (
+    <IconButton
+      icon="cross"
+      variant="soft"
+      accessibilityLabel={t("common.close")}
+      onPress={() => void closeAndNotifyRefresh()}
+    />
+  );
+  const backButton = onBack ? (
+    <IconButton
+      icon="chevron-left"
+      variant="soft"
+      accessibilityLabel={t("common.back")}
+      onPress={onBack}
+    />
+  ) : null;
   const headerTitle =
     availableSatsDisplay == null
       ? t("screen.BitcoinSendScreen.headline")
       : t("screen.BitcoinSendScreen.headlineWithBalance", {
           amount: groupCount(availableSatsDisplay),
         });
-  const handleRecipientNext = () => {
+  const handleRecipientNext = async () => {
     try {
       recipientFieldRef.current?.blur();
     } catch {}
     try {
       Keyboard.dismiss();
     } catch {}
+    if (recipientNuriUsername) {
+      const submitted = trimmedToAddress;
+      const ticket = usernameLookupGate.current.begin(submitted);
+      const stillCurrent = () => usernameLookupGate.current.isCurrent(ticket, toAddressRef.current);
+      setResolvingUsername(true);
+      setErrorMessage(null);
+      try {
+        const destination = nuriUsernameDestination(
+          await resolvePayRecipient(recipientNuriUsername),
+          sendSource,
+        );
+        // The user replaced the name (or closed the sheet) while this ran:
+        // this answer is for a recipient that is no longer on screen.
+        if (!stillCurrent()) return;
+        if (!destination) {
+          setErrorMessage(t("screen.BitcoinSendScreen.errorUsernameNotFound"));
+          return;
+        }
+        nuriRecipientRef.current = { username: recipientNuriUsername, address: destination };
+        setToAddress(destination);
+      } catch {
+        // An outage is not an unknown user: say we could not check.
+        if (stillCurrent()) {
+          setErrorMessage(t("screen.BitcoinSendScreen.errorUsernameLookupFailed"));
+        }
+        return;
+      } finally {
+        if (stillCurrent()) setResolvingUsername(false);
+      }
+    }
     setRecipientConfirmed(true);
   };
 
   return (
-    <DsSheetHost
-      visible={visible && !handedOff}
-      onClose={() => void closeAndNotifyRefresh()}
-      mode="full"
-      onOpenComplete={() => {
-        if (presetRecipientEmpty) recipientFieldRef.current?.focus();
-      }}
-    >
-      <Header safeAreaTop chrome="canvas">
-        <Topbar surface="transparent" layout="fluid">
-          <TopbarTitle>{headerTitle}</TopbarTitle>
-          <TopbarTrailing>
-            <IconButton
-              icon="cross"
-              variant="soft"
-              accessibilityLabel={t("common.close")}
-              onPress={() => void closeAndNotifyRefresh()}
-            />
-          </TopbarTrailing>
-        </Topbar>
-      </Header>
+    <>
+      <DsSheetHost
+        visible={visible && !overScanner}
+        onClose={() => void closeAndNotifyRefresh()}
+        mode="full"
+        onOpenComplete={() => {
+          if (presetRecipientEmpty) recipientFieldRef.current?.focus();
+        }}
+      >
+        {manualEntryActive && presetRecipientEmpty ? (
+          <Header safeAreaTop chrome="canvas">
+            <Topbar surface="transparent" layout="fluid">
+              <TopbarTitle>{headerTitle}</TopbarTitle>
+              <TopbarTrailing>{closeButton}</TopbarTrailing>
+            </Topbar>
+          </Header>
+        ) : (
+          <SendToTopbar
+            header={sendToHeader}
+            leading={backButton}
+            trailing={backButton ? null : closeButton}
+          />
+        )}
 
-      <Scroll>
-        <View
-          direction="column"
-          align="stretch"
-          justify="between"
-          gap="sm"
-          paddingX="lg"
-          paddingTop="lg"
-          paddingBottom="lg"
-          fill="grow"
-        >
-          <View direction="column" align="stretch" justify="start" gap="sm">
-            {manualEntryActive ? (
-              <TextField
-                ref={recipientFieldRef}
-                value={toAddress}
-                onChangeText={setToAddress}
-                autoCapitalize="none"
-                disabled={busy}
-                onFocus={() => setRecipientFocused(true)}
-                onBlur={() => setRecipientFocused(false)}
-                accessibilityLabel={recipientFieldLabel}
-              >
-                <TextFieldButton
-                  accessibilityLabel={t("common.paste")}
-                  onPress={() => void handlePasteRecipient()}
+        <Scroll ref={keypadFit.scrollRef} onLayout={keypadFit.onViewportLayout}>
+          <View
+            onLayout={keypadFit.onContentLayout}
+            direction="column"
+            align="stretch"
+            justify="between"
+            gap={manualEntryActive ? "sm" : "lg"}
+            paddingX="lg"
+            {...(manualEntryActive ? { paddingTop: "lg" as const } : {})}
+            paddingBottom={keypadFit.compact ? "sm" : "lg"}
+            fill="grow"
+          >
+            <View direction="column" align="stretch" justify="start" gap="sm">
+              {/* A recipient given on the way in (a Kenyan number that still needs
+                  its name) is named in the top bar, not in a field. */}
+              {manualEntryActive && presetRecipientEmpty ? (
+                <TextField
+                  ref={recipientFieldRef}
+                  value={toAddress}
+                  onChangeText={setToAddress}
+                  autoCapitalize="none"
+                  disabled={busy}
+                  onFocus={() => setRecipientFocused(true)}
+                  onBlur={() => setRecipientFocused(false)}
+                  accessibilityLabel={recipientFieldLabel}
                 >
-                  {t("common.paste")}
-                </TextFieldButton>
-              </TextField>
-            ) : (
-              <View variant="soft" radius="md" paddingX="lg" paddingY="md" align="stretch">
-                <Text size="sm" mono muted flow="truncate" lines={1}>
-                  {isRecipientTzPhone
-                    ? formatTanzanianMobileNumber(trimmedToAddress)
-                    : trimmedToAddress}
-                </Text>
-              </View>
-            )}
-          </View>
-
-          {manualEntryActive ? (
-            <View direction="column" align="stretch" justify="start" gap="sm" fill="grow">
-              {errorMessage ? (
-                <Text size="md" emphasis align="center">
-                  {errorMessage}
-                </Text>
+                  <TextFieldButton
+                    accessibilityLabel={t("common.paste")}
+                    onPress={() => void handlePasteRecipient()}
+                  >
+                    {t("common.paste")}
+                  </TextFieldButton>
+                </TextField>
+              ) : null}
+              {manualEntryActive && needsRemitName ? (
+                <TextField
+                  value={remitName}
+                  onChangeText={(name) => {
+                    setRemitName(name);
+                    // An invoice minted for one name is not one for the next.
+                    setRemitPendingInvoice(null);
+                    setInfoMessage(null);
+                  }}
+                  placeholder={t("screen.BitcoinSendScreen.remitNameLabel")}
+                  autoCapitalize="words"
+                  disabled={busy}
+                  onFocus={() => setRemitNameFocused(true)}
+                  onBlur={() => setRemitNameFocused(false)}
+                  accessibilityLabel={t("screen.BitcoinSendScreen.remitNameLabel")}
+                />
+              ) : null}
+              {/* Every payable contact while the field is empty, then the ones matching what is typed. */}
+              <AddressBookSuggestions
+                active={visible && manualEntryActive && presetRecipientEmpty}
+                query={toAddress}
+                accepts={acceptsPayableBitcoin}
+                cost={suggestionCost}
+                payUsername
+                onPick={({ destination, username }) => {
+                  // A Nuri contact: their username, looked up on Next.
+                  setToAddress(username ? `@${username}` : destination.raw);
+                  setErrorMessage(null);
+                }}
+              />
+              {manualEntryActive && !trimmedToAddress ? (
+                <Button
+                  size="lg"
+                  variant="soft"
+                  disabled={busy}
+                  onPress={() => {
+                    try {
+                      recipientFieldRef.current?.blur();
+                      Keyboard.dismiss();
+                    } catch {}
+                    setAbroadOpen(true);
+                  }}
+                >
+                  <ButtonText>{t("screen.BitcoinSendScreen.ctaPayAbroad")}</ButtonText>
+                </Button>
               ) : null}
             </View>
-          ) : (
-            <>
-              <View direction="column" align="stretch" justify="center" gap="sm" fill="grow">
-                <View direction="row" align="center" justify="between">
-                  <IconButton
-                    icon="transfer-vertical"
-                    variant="soft"
-                    accessibilityLabel={t("common.swapCurrency")}
-                    // A BOLT11's amount is protocol-fixed and lives in the sats
-                    // field alone. Switching to fiat left the screen and the CTA
-                    // reading zero while the service still paid the invoice's
-                    // real amount — two numbers on one screen, the true one
-                    // invisible. Nothing to switch between, so nothing to press.
-                    disabled={invoiceLockedAmountRef.current || isRecipientTzPhone}
-                    onPress={toggleInputMode}
-                  />
-                  <View direction="row" align="center" justify="end" gap="sm">
-                    <IconAvatar size="sm" source={primaryImage} />
-                    <Text size="3xl" align="end">
-                      {primaryAmount}
-                    </Text>
-                  </View>
-                </View>
-                <View direction="row" align="center" justify="end" gap="xs">
-                  <IconAvatar size="sm" source={secondaryImage} />
-                  <Text size="md" align="end">
-                    {secondaryAmount}
-                  </Text>
-                </View>
-                {errorMessage ? (
+
+            {manualEntryActive ? (
+              <View direction="column" align="stretch" justify="start" gap="sm" fill="grow">
+                {errorMessage || linkUnpayable ? (
                   <Text size="md" emphasis align="center">
-                    {errorMessage}
-                  </Text>
-                ) : exceedsBalance ? (
-                  <Text size="md" emphasis align="center">
-                    {overBalanceMessage}
-                  </Text>
-                ) : infoMessage ? (
-                  <Text size="md" muted align="center">
-                    {infoMessage}
+                    {errorMessage || t("screen.BitcoinSendScreen.errorNotLightningLink")}
                   </Text>
                 ) : null}
               </View>
-
-              {amountEditable ? (
-                <AmountKeypad
-                  onDigit={handleDigit}
-                  onDecimal={isSatsMode ? undefined : handleDecimal}
-                  onDelete={handleDelete}
+            ) : (
+              <>
+                {/* The figure, the other unit and which balance pays (operation.html 4). */}
+                <SendAmountHero
+                  onSpare={keypadFit.onSpare}
+                  figure={`${primaryGlyph} ${primaryAmount}`}
+                  figureA11y={`${primaryAmount} ${primaryUnit}`}
+                  toggle={{
+                    label: `${secondaryGlyph} ${secondaryAmount}`,
+                    a11y: `${secondaryAmount} ${secondaryUnit}, ${t("common.swapCurrency")}`,
+                    onPress: toggleInputMode,
+                    // A BOLT11's amount is protocol-fixed and lives in the sats
+                    // field alone. Switching to fiat left the screen and the CTA
+                    // reading zero while the service still paid the invoice's
+                    // real amount: two numbers on one screen, the true one
+                    // invisible. Nothing to switch between, so nothing to press.
+                    // A failed send holds its amount and reason until Try again.
+                    disabled: invoiceLockedAmountRef.current || isRecipientRemitPhone || sendFailed,
+                  }}
+                  from={
+                    <SendFromRow
+                      options={balanceOptions}
+                      current={effectiveSendSource}
+                      fallback={{
+                        label: t(
+                          effectiveSendSource === "onchain"
+                            ? "screen.HomeScreen.railBitcoin"
+                            : "screen.HomeScreen.railBitcoinLightning",
+                        ),
+                        image: BTC_LOGO,
+                      }}
+                      disabled={busy || sendFailed}
+                      onPick={onPickBalance}
+                    />
+                  }
+                  message={
+                    errorMessage
+                      ? { text: errorMessage, tone: "alert" }
+                      : infoMessage
+                        ? { text: infoMessage, tone: "info" }
+                        : null
+                  }
                 />
-              ) : null}
-            </>
-          )}
-        </View>
-      </Scroll>
 
-      <Footer safeAreaBottom direction="column" align="stretch" paddingBottom="sm" paddingX="lg">
-        {manualEntryActive ? (
-          <Button
-            size="lg"
-            variant="solid"
-            accent="lilac"
-            onPress={handleRecipientNext}
-            disabled={busy || !recipientLooksValid}
-          >
-            <ButtonText>{t("screen.BitcoinSendScreen.ctaNext")}</ButtonText>
-          </Button>
-        ) : (
-          <Button
-            size="lg"
-            variant="solid"
-            accent="lilac"
-            onPress={handleConfirm}
-            disabled={
-              busy ||
-              exceedsBalance ||
-              exceedsSettleableForOffboard ||
-              isBelowArkadeOnchainMinimum ||
-              isBelowLnurlMinimum ||
-              isAboveLightningMaximum ||
-              invoiceUnpayable ||
-              remitQuoting ||
-              remitQuoteFailed ||
-              (currentSats <= 0 && !isRecipientBolt11)
-            }
-          >
-            <ButtonText>{ctaLabel}</ButtonText>
-          </Button>
-        )}
-      </Footer>
-    </DsSheetHost>
+                {amountEditable ? (
+                  <AmountKeypad
+                    compact={keypadFit.compact}
+                    onLayout={keypadFit.onKeypadLayout}
+                    onDigit={handleDigit}
+                    onDecimal={isSatsMode ? undefined : handleDecimal}
+                    onDelete={handleDelete}
+                  />
+                ) : null}
+              </>
+            )}
+          </View>
+        </Scroll>
+
+        <AppFooter>
+          {manualEntryActive ? (
+            <Button
+              size="lg"
+              variant="solid"
+              accent="lilac"
+              onPress={() => void handleRecipientNext()}
+              disabled={
+                busy ||
+                resolvingUsername ||
+                remitNameMissing ||
+                (!recipientLooksValid && !recipientNuriUsername)
+              }
+            >
+              <ButtonText>{t("screen.BitcoinSendScreen.ctaNext")}</ButtonText>
+            </Button>
+          ) : sendFailed ? (
+            // A failed send offers only the two ways forward: leave, or go back
+            // to the form and try again. Nothing on the screen stays editable.
+            <View direction="row" distribute="even" gap="sm">
+              <Button
+                size="lg"
+                variant="soft"
+                onPress={() => void closeAndNotifyRefresh()}
+                accessibilityLabel={t("common.close")}
+              >
+                <ButtonText>{t("common.close")}</ButtonText>
+              </Button>
+              <Button
+                size="lg"
+                variant="solid"
+                accent="lilac"
+                disabled={busy}
+                onPress={clearSendFailure}
+                accessibilityLabel={t("common.tryAgain")}
+              >
+                <ButtonText>{t("common.tryAgain")}</ButtonText>
+              </Button>
+            </View>
+          ) : (
+            <Button
+              size="lg"
+              variant="solid"
+              accent="lilac"
+              onPress={reviewable ? openReview : handleConfirm}
+              disabled={ctaDisabled || pricing}
+            >
+              {pricing ? <ButtonIcon name="spinner" /> : null}
+              <ButtonText>
+                {pricing
+                  ? t("screen.MoveSheet.findingRoute")
+                  : reviewable && !ctaDisabled
+                    ? t("component.SendReviewSheet.review")
+                    : ctaLabel}
+              </ButtonText>
+            </Button>
+          )}
+        </AppFooter>
+      </DsSheetHost>
+      <SendReviewSheet
+        visible={reviewShown}
+        // Over the scanner the review is the whole screen: closing it goes back to the camera.
+        onClose={overScanner ? () => (onReviewDismiss ?? onClose)() : () => setReviewOpen(false)}
+        review={review}
+        busy={ctaDisabled && !busy}
+        pending={busy || prepared.confirmed}
+        preparing={prepared.preparing}
+        consent={prepared.consent}
+        consentState={prepared.state}
+        // The payment is prepared and waits for exactly this tap.
+        onConfirm={() => prepared.consent?.confirm()}
+      />
+      <PayoutAbroadSheet
+        visible={visible && abroadOpen}
+        payWith="bitcoin"
+        onClose={() => setAbroadOpen(false)}
+        onDone={(destination) => {
+          setAbroadDestination(destination);
+          setAbroadOpen(false);
+          setToAddress("");
+          setRemitName("");
+          setRecipientConfirmed(true);
+          setErrorMessage(null);
+          setInfoMessage(null);
+        }}
+      />
+    </>
   );
 }

@@ -1,4 +1,3 @@
-import axios from "axios";
 import {
   NETWORK_STATS_LOG_INTERVAL_MS,
   NETWORK_STATS_TOP_N,
@@ -10,11 +9,16 @@ import { logWithId, newOp, LOG_EMOJI, type LogContext } from "../../lib/Operatio
 import { logger } from "../../lib/log";
 import { reportNetworkFailure, reportNetworkSuccess } from "../app/NetworkStatusService";
 import { EventBus } from "../events/AppEventBusService";
+import {
+  formatFetchFailure,
+  normalizeRequestPath,
+  parseRequestUrl,
+  requestEndpoint,
+} from "./networkFailure";
 
 const NETWORK_STATS_GLOBAL_KEY = "__nuriNetworkLoggingInitialized";
 const NETWORK_STATS_FETCH_WRAPPED_KEY = "__nuriNetworkFetchWrapped";
 const NETWORK_STATS_FETCH_ORIGINAL_KEY = "__nuriNetworkFetchOriginal";
-const NETWORK_STATS_AXIOS_WRAPPED_KEY = "__nuriNetworkAxiosWrapped";
 const NETWORK_SILENT_PATHS = [/\/symbolicate$/i];
 const NETWORK_STACK_INTERNAL_MARKERS = [
   "services/NetworkLogger",
@@ -62,34 +66,47 @@ function truncate(text: string, max = 64): string {
   return `${text.slice(0, Math.max(1, max - 1))}…`;
 }
 
-function parseUrl(raw: string): { host: string; path: string } {
-  if (!raw) return { host: "unknown", path: "/" };
-  try {
-    const u = new URL(raw);
-    return { host: u.host || "unknown", path: u.pathname || "/" };
-  } catch {
-    const m = raw.match(/^(https?:)?\/\/([^/]+)(\/[^?#]*)?/i);
-    if (m) {
-      return { host: m[2] || "unknown", path: m[3] || "/" };
-    }
-    const m2 = raw.match(/^([^/]+)(\/.*)?$/);
-    if (m2) {
-      return { host: m2[1] || "unknown", path: m2[2] || "/" };
-    }
-    return { host: "unknown", path: raw || "/" };
+const parseUrl = parseRequestUrl;
+const normalizePath = normalizeRequestPath;
+
+// Unexpected failures repeat every poll tick while an upstream is down. Print
+// the first at once, count the repeats, and print again once a minute with the
+// attempt count, so a lasting outage stays visible without flooding the dump.
+const FAILURE_REPEAT_MS = 60_000;
+const FAILURE_STREAK_MAX = 200;
+type FailureStreak = { firstAt: number; lastPrintedAt: number; attempts: number };
+const failureStreaks = new Map<string, FailureStreak>();
+
+export function logUnexpectedFetchFailure(
+  f: Parameters<typeof formatFetchFailure>[0],
+  now = Date.now(),
+): string | null {
+  const outcome = typeof f.status === "number" ? `HTTP_${f.status}` : "ERR";
+  const key = `${requestEndpoint(f.method, f.url)} ${outcome}`;
+  const streak = failureStreaks.get(key);
+  if (streak && now - streak.lastPrintedAt < FAILURE_REPEAT_MS) {
+    streak.attempts += 1;
+    return null;
   }
+  // A failure within two windows of the last printed one continues the streak.
+  const continuing = Boolean(streak && now - streak.lastPrintedAt < FAILURE_REPEAT_MS * 2);
+  const firstAt = continuing && streak ? streak.firstAt : now;
+  const attempts = continuing && streak ? streak.attempts + 1 : 1;
+  failureStreaks.delete(key);
+  failureStreaks.set(key, { firstAt, lastPrintedAt: now, attempts });
+  if (failureStreaks.size > FAILURE_STREAK_MAX) {
+    const oldest = failureStreaks.keys().next().value;
+    if (oldest !== undefined) failureStreaks.delete(oldest);
+  }
+  const sec = Math.max(1, Math.round((now - firstAt) / 1000));
+  const suffix = attempts > 1 ? ` — attempt ${attempts}, failing for ${sec}s` : "";
+  const line = `${formatFetchFailure(f)}${suffix}`;
+  netLog.error(line);
+  return line;
 }
 
-function normalizePath(path: string): string {
-  if (!path) return "/";
-  let p = path.replace(/\/+$/, "") || "/";
-  p = p.replace(/\/address\/[^/]+/g, "/address/:address");
-  p = p.replace(/\/txs\/chain\/[^/]+/g, "/txs/chain/:txid");
-  p = p.replace(/\/tx\/[0-9a-fA-F]{64}/g, "/tx/:txid");
-  p = p.replace(/\/tx\/:txid\/(status|hex)/g, "/tx/:txid/$1");
-  p = p.replace(/\/api\/v1\/prices/g, "/api/v1/prices");
-  p = p.replace(/\/api\/v1\/historical-price/g, "/api/v1/historical-price");
-  return p;
+export function resetFetchFailureStreaksForTests() {
+  failureStreaks.clear();
 }
 
 function isSilentPath(path: string): boolean {
@@ -198,8 +215,7 @@ export function bumpNetworkSource(source: string) {
 let initialized = false;
 
 function compactEndpoint(method: string, url: string): string {
-  const { host, path } = parseUrl(url);
-  return `${String(method || "GET").toUpperCase()} ${host}${normalizePath(path)}`;
+  return requestEndpoint(method, url);
 }
 
 function trimMap(map: Map<string, number>) {
@@ -241,10 +257,35 @@ function parseStackSourceLine(line: string): string | null {
   return null;
 }
 
-function inferRequestSourceFromStack(fallback?: string): string | undefined {
-  const err = new Error();
-  const stack = typeof err.stack === "string" ? err.stack : "";
-  const lines = stack.split("\n").slice(1);
+// Release builds keep function names but not file paths: every frame points at
+// the JS bundle (`index.android.bundle`, `main.jsbundle`, Hermes `.hbc`). A
+// file-path marker therefore never matched the logger's own frames there, and
+// the source became this helper's own frame, which the op logger renders as
+// "Network infer request source from stack failed." (#1362). Skip the logger's
+// own functions by name, and never take a frame that only says "somewhere in
+// the bundle".
+const NETWORK_STACK_INTERNAL_FUNCS = new Set([
+  "inferRequestSourceFromStack",
+  "pickRequestSourceFromStack",
+  "parseStackSourceLine",
+  "resolveSource",
+  "wrappedFetch",
+]);
+
+const BUNDLE_FILE_RX =
+  /(?:^|[\s/])(?:index(?:\.[a-z]+)?\.bundle|[\w.-]*\.jsbundle|[\w.-]*\.hbc)(?::\d+)?#/i;
+
+function isUninformativeStackSource(source: string): boolean {
+  const func = source.slice(source.lastIndexOf("#") + 1);
+  if (NETWORK_STACK_INTERNAL_FUNCS.has(func)) return true;
+  // A bundle frame without a function name says nothing about the caller.
+  return BUNDLE_FILE_RX.test(source) && (func === "anonymous" || func === "");
+}
+
+export function pickRequestSourceFromStack(stack: string, fallback?: string): string | undefined {
+  const lines = String(stack || "")
+    .split("\n")
+    .slice(1);
 
   for (const line of lines) {
     const parsed = parseStackSourceLine(line);
@@ -252,9 +293,15 @@ function inferRequestSourceFromStack(fallback?: string): string | undefined {
     if (parsed.includes("node_modules")) continue;
     const isInternal = NETWORK_STACK_INTERNAL_MARKERS.some((marker) => parsed.includes(marker));
     if (isInternal) continue;
+    if (isUninformativeStackSource(parsed)) continue;
     return parsed;
   }
   return fallback;
+}
+
+function inferRequestSourceFromStack(fallback?: string): string | undefined {
+  const err = new Error();
+  return pickRequestSourceFromStack(typeof err.stack === "string" ? err.stack : "", fallback);
 }
 
 function inferRequestSourceFromUrl(url: string): string {
@@ -265,13 +312,14 @@ function inferRequestSourceFromUrl(url: string): string {
   return `${host}${normalizedPath}`;
 }
 
-function resolveSource(rawSource: string | undefined, url: string): string {
+export function resolveSource(rawSource: string | undefined, url: string): string {
   const source = String(rawSource || "").trim();
   if (
     !source ||
     /^unknown(#|$)/i.test(source) ||
     /^index\.bundle(?::\d+)?(?:#|$)/i.test(source) ||
-    /#getCallerSource$/i.test(source)
+    /#getCallerSource$/i.test(source) ||
+    isUninformativeStackSource(source)
   ) {
     return inferRequestSourceFromUrl(url);
   }
@@ -352,6 +400,9 @@ async function expectedFetchStatusReason(
   if (isConfirmResultPendingStatus(url, status)) {
     return "confirm_result_pending";
   }
+  if (status === 404 && /\/esim\/complete$/i.test(path)) {
+    return "esim_checkout_not_found";
+  }
   // No swap-provider classifiers: the retired provider's endpoints are gone, so
   // there is nothing left to explain away.
   return null;
@@ -405,6 +456,7 @@ export function initializeNetworkLogging() {
       const shouldLog = !isSilentPath(path);
       const op = shouldLog ? newOp("Network", "fetch", LOG_EMOJI.network, source, context) : null;
       recordRequest(method, url, source);
+      const startedAt = Date.now();
       try {
         const resp = await originalFetch(input as any, init);
         const expectedStatusReason = await expectedFetchStatusReason(
@@ -451,8 +503,16 @@ export function initializeNetworkLogging() {
           );
           op.end(`HTTP_${resp.status}_EXPECTED`);
         } else if (op && !resp.ok) {
-          op.error(`${compactEndpoint(method, url)} ←${resp.status}`);
-          op.end(`HTTP_${resp.status}`);
+          // One self-contained sentence (route, status, latency, source) instead
+          // of the op story, which lost all of it in support dumps (#1362).
+          logUnexpectedFetchFailure({
+            method,
+            url,
+            status: resp.status,
+            durMs: Date.now() - startedAt,
+            source,
+            context,
+          });
         } else if (op && shouldEmitSuccessLog(method, url, resp.status, source)) {
           op.end(`${compactEndpoint(method, url)} ←${resp.status}`);
         }
@@ -489,8 +549,14 @@ export function initializeNetworkLogging() {
             op.log(`${compactEndpoint(method, url)} ×ERR expected=${expectedErrorReason}`);
             op.end("EXPECTED");
           } else {
-            op.error(`${compactEndpoint(method, url)} ×ERR`, message);
-            op.end("ERR");
+            logUnexpectedFetchFailure({
+              method,
+              url,
+              error: err,
+              durMs: Date.now() - startedAt,
+              source,
+              context,
+            });
           }
         }
         throw err;
@@ -500,75 +566,4 @@ export function initializeNetworkLogging() {
     (wrappedFetch as any)[NETWORK_STATS_FETCH_ORIGINAL_KEY] = originalFetch;
     g.fetch = wrappedFetch;
   }
-
-  // Axios interceptors
-  if ((axios as any)[NETWORK_STATS_AXIOS_WRAPPED_KEY]) {
-    return;
-  }
-  (axios as any)[NETWORK_STATS_AXIOS_WRAPPED_KEY] = true;
-  axios.interceptors.request.use((config) => {
-    const method = (config.method || "GET").toUpperCase();
-    const rawUrl = config.url || "";
-    const { path } = parseUrl(rawUrl);
-    const shouldLog = !isSilentPath(path);
-    const source = resolveSource(
-      (config as any).__nuriSource || inferRequestSourceFromStack((config as any).__nuriSource),
-      rawUrl,
-    );
-    const context = inferContextFromSource(source);
-    (config as any).__nuriSource = source;
-    (config as any).__nuriContext = context;
-    const op = shouldLog ? newOp("Network", "axios", LOG_EMOJI.network, source, context) : null;
-    (config as any).__op = op; // attach for response stage
-    recordRequest(method, rawUrl, source);
-    return config;
-  });
-
-  axios.interceptors.response.use(
-    (response) => {
-      reportNetworkSuccess();
-      const op = (response.config as any).__op;
-      if (op) {
-        const method = (response.config.method || "GET").toUpperCase();
-        const rawUrl = response.config.url || "";
-        const source = (response.config as any).__nuriSource || inferRequestSourceFromUrl(rawUrl);
-        if (shouldEmitSuccessLog(method, rawUrl, response.status, source)) {
-          op.end(`${compactEndpoint(method, rawUrl)} ←${response.status}`);
-        }
-      }
-      recordResponse(
-        (response.config.method || "GET").toUpperCase(),
-        response.config.url || "",
-        response.status,
-      );
-      return response;
-    },
-    (error) => {
-      networkStats.windowFailures += 1;
-      reportNetworkFailure();
-      try {
-        const cfg = error?.config || {};
-        const op = (cfg as any).__op;
-        if (op) {
-          const status = error?.response?.status ?? "ERR";
-          const respData = error?.response?.data;
-          const respMessage =
-            typeof respData === "string" ? respData : respData?.message || respData?.error;
-          const message = respMessage
-            ? `${error?.message || error} (${respMessage})`
-            : error?.message || error;
-          const extra = respData !== undefined ? { message, responseData: respData } : message;
-          const method = (cfg.method || "GET").toUpperCase();
-          op.error(`${compactEndpoint(method, cfg.url || "")} ×${status}`, extra);
-          op.end("ERR");
-        }
-      } catch {}
-      recordResponse(
-        (error?.config?.method || "GET").toUpperCase(),
-        error?.config?.url || "",
-        error?.response?.status ?? "ERR",
-      );
-      return Promise.reject(error);
-    },
-  );
 }

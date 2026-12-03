@@ -1,9 +1,6 @@
 // @screen bitcoin.transactions
 import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Linking } from "react-native";
-import { mempoolTxUrl } from "../../../config/endpoints";
-import { formatActivityTime } from "../../../lib/transactionRowUtils";
 import { shareCsvFile } from "../../../lib/csvExport";
 import { csvDocument, csvFileName } from "../../../lib/csv";
 import {
@@ -17,6 +14,7 @@ import {
 import { inFlightCsvRecord, unsettledInFlight } from "../../../services/export/inFlightExport";
 import ActivitySheet, { type ActivityItem } from "../../../components/ActivitySheet";
 import { priceService } from "../../../services/pricing/PriceService";
+import { cachedHistoryPriceStamps } from "../../../services/bitcoin/historyPriceStamps";
 import { EventBus } from "../../../services/events/AppEventBusService";
 import { getCacheValue, setCacheValue } from "../../../services/balance/TransactionCacheService";
 import { useHomeCurrency } from "../../../lib/currency/useHomeCurrency";
@@ -26,7 +24,7 @@ import {
   getBitcoinTransactionsMetaCacheKey,
 } from "../../../services/balance/transactions/cacheKeys";
 import type { BitcoinTransactionsProps, AddressTx } from "../../../types/bitcoin";
-import { classifyTransaction } from "../../../lib/bitcoin/convert";
+import { historyErrorCopyKey, isRateLimitError } from "../../../lib/bitcoin/rateLimit";
 import type { UnifiedTransaction } from "../../../services/arkade/ArkadeTransactionHistoryService";
 import {
   getBitcoinTransactions,
@@ -38,9 +36,23 @@ import { inFlightActivityItem } from "../../../services/money/inFlightActivity";
 import { t } from "../../../lib/i18n";
 import { getArkadeWalletSummarySnapshot } from "../../../services/arkade/ArkadeWalletService";
 import SwapStatusDetailSheet from "../../swapkit/SwapStatusDetailSheet";
+import { useSwapLegs } from "../../../services/swapkit/swapActivity";
+import {
+  arkadeActivityItem,
+  arkadeHistoryRows,
+  bitcoinListTxs,
+  onchainActivityItem,
+} from "../../../services/bitcoin/bitcoinActivityItems";
 import { groupCount } from "../../../lib/formatting";
 
 type Props = BitcoinTransactionsProps;
+
+// A rate-limited read backs off instead of asking again straight away: the
+// per-IP limit is what produced the 429, so an immediate second request only
+// deepens it. One wait, then at most two automatic retries per open; a pull to
+// refresh is always the user's own call.
+const RATE_LIMIT_RETRY_MS = 30_000;
+const MAX_RATE_LIMIT_RETRIES = 2;
 
 const BitcoinTransactionsModal: React.FC<Props> = ({
   visible,
@@ -60,11 +72,32 @@ const BitcoinTransactionsModal: React.FC<Props> = ({
   // The fiat column is in the display currency; each row is priced at its own
   // time in it.
   const homeSym = useHomeCurrency();
-  const inFlight = useInFlightRows(rail === "onchain" ? ["onchain"] : ["arkade"]);
+  // Read by the cache hydration on open, which must not rerun (and refetch the
+  // history) on a currency switch; the switch re-prices in its own effect.
+  const homeSymRef = useRef(homeSym);
+  homeSymRef.current = homeSym;
+  const inFlight = useInFlightRows(
+    // The one Bitcoin history is both rails, so it carries both rails' money in
+    // flight; a per-rail list carries its own only.
+    rail === "onchain" ? ["onchain"] : rail === "arkade" ? ["arkade"] : ["onchain", "arkade"],
+  );
   const [exportingCsv, setExportingCsv] = useState(false);
   const [arkadeTxs, setArkadeTxs] = useState<UnifiedTransaction[]>([]);
   // Pending topup swap row tapped → live "where is my money?" sheet for it.
   const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
+  // One refresh at a time: a pull, a focus refresh and a backoff retry must not
+  // stack into the request burst that rate-limits the history in the first place.
+  const refreshInFlightRef = useRef(false);
+  // Which request owns the state. A response that arrives after the sheet was
+  // closed or reopened is discarded instead of overwriting the newer list.
+  const refreshSeqRef = useRef(0);
+  const rateLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rateLimitRetriesRef = useRef(0);
+  const visibleRef = useRef(visible);
+  const refreshAllRef = useRef<(mode: "head" | "full") => Promise<void>>(async () => {});
+  useEffect(() => {
+    visibleRef.current = visible;
+  }, [visible]);
   // Load ALL transactions; no pagination UI
 
   // Which addresses' rows belong in this list. Normalized to a stable key first
@@ -84,6 +117,17 @@ const BitcoinTransactionsModal: React.FC<Props> = ({
     () => new Set(railAddressKey ? railAddressKey.split("|") : []),
     [railAddressKey],
   );
+  // The wallet's own addresses as a list, for the "does this tx pay anyone
+  // else" test the combined history needs.
+  const ownAddresses = useMemo(() => Array.from(railAddresses), [railAddresses]);
+  // The onchain transactions that an Arkade deposit already accounts for.
+  const boardingDepositTxids = useMemo(
+    () =>
+      arkadeTxs
+        .filter((row) => row.boarding && row.boardingTxid)
+        .map((row) => String(row.boardingTxid)),
+    [arkadeTxs],
+  );
 
   const cacheKey = useMemo(() => (address || "").trim().toLowerCase(), [address]);
   const hasAddress = !!cacheKey;
@@ -91,12 +135,28 @@ const BitcoinTransactionsModal: React.FC<Props> = ({
   const arkadeCacheKey = useMemo(() => getArkadeTransactionsCacheKey(address), [address]);
   const dbMetaKey = useMemo(() => getBitcoinTransactionsMetaCacheKey(address), [address]);
 
+  // One wait, then a bounded number of automatic retries. Cancelled when the
+  // sheet closes, so a dismissed history never fetches in the background.
+  const scheduleRateLimitRetry = useCallback(() => {
+    if (rateLimitRetriesRef.current >= MAX_RATE_LIMIT_RETRIES) return;
+    if (rateLimitTimerRef.current) return;
+    rateLimitRetriesRef.current += 1;
+    rateLimitTimerRef.current = setTimeout(() => {
+      rateLimitTimerRef.current = null;
+      if (visibleRef.current) void refreshAllRef.current("head");
+    }, RATE_LIMIT_RETRY_MS);
+  }, []);
+
   // Single fetch path for the modal — calls the BitcoinTransactionsService
   // wrapper which fans out to legacy onchain + arkade, prefetches fiat prices,
   // and returns unified data. The per-source state slots below (txs /
   // arkadeTxs) stay because the existing renderer reads them directly.
   const refreshAll = useCallback(
     async (legacyMode: "head" | "full") => {
+      if (refreshInFlightRef.current) return;
+      refreshInFlightRef.current = true;
+      const seq = refreshSeqRef.current + 1;
+      refreshSeqRef.current = seq;
       console.log("[BitcoinTransactionsModal] refreshAll enter", {
         hasAddress,
         legacyMode,
@@ -109,27 +169,16 @@ const BitcoinTransactionsModal: React.FC<Props> = ({
           legacyMode,
           prefetchFiatPrices: true,
         });
+        // Closed or reopened while this was in flight: the newer list owns the
+        // state, so this answer is discarded rather than written over it.
+        if (seq !== refreshSeqRef.current) return;
         console.log("[BitcoinTransactionsModal] refreshAll got", {
           rowCount: result.rows.length,
           legacyFilteredCount: result.legacyFiltered.length,
           isFullCache: result.isFullCache,
           hasError: !!result.error,
         });
-        const arkadeRows: UnifiedTransaction[] = [];
-        for (const row of result.rows) {
-          if (row.source !== "arkade") continue;
-          arkadeRows.push({
-            id: row.id,
-            type: row.type,
-            amountSats: row.amountSats,
-            timestamp: row.timestamp,
-            status: row.status,
-            source: "arkade",
-            kind: row.kind,
-            txid: row.txid,
-            isMigrationTx: row.isMigrationTx,
-          });
-        }
+        const arkadeRows = arkadeHistoryRows(result.rows);
         // A refresh that fetched nothing never replaces what is already shown.
         // Transaction history only grows, so an empty result means the fetch
         // failed — mempool.space rate-limits under the polling this screen does
@@ -151,20 +200,59 @@ const BitcoinTransactionsModal: React.FC<Props> = ({
         if (legacyMode === "full" && hasAddress && !result.error) {
           setIsFullCache(true);
         }
-        if (result.error) setError(result.error);
+        if (result.error) {
+          // A rate-limited read says nothing about the history: keep the rows
+          // already shown, say plainly that the list is busy, and back off
+          // instead of retrying straight away.
+          // Any other failure shows plain copy, never the provider's error
+          // text (#1383); the text itself only goes to the log.
+          console.warn("[BitcoinTransactionsModal] refreshAll error", { error: result.error });
+          setError(t(historyErrorCopyKey(result.error)));
+          if (isRateLimitError(result.error)) scheduleRateLimitRetry();
+        } else {
+          rateLimitRetriesRef.current = 0;
+        }
         setPricesVersion((v) => v + 1);
       } catch (e) {
+        if (seq !== refreshSeqRef.current) return;
         console.log(
           "[BitcoinTransactionsModal] refreshAll threw",
           e instanceof Error ? e.message : String(e),
         );
-        setError(e instanceof Error ? e.message : "Failed to load transactions");
+        const message = e instanceof Error ? e.message : String(e);
+        setError(t(historyErrorCopyKey(message)));
+        if (isRateLimitError(message)) scheduleRateLimitRetry();
       } finally {
+        // Only the newest request may release the guard: a superseded response
+        // must not clear it while a newer request is running.
+        if (seq === refreshSeqRef.current) refreshInFlightRef.current = false;
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [address, hasAddress, arkadeCacheKey],
+    [address, hasAddress, arkadeCacheKey, scheduleRateLimitRetry],
+  );
+
+  useEffect(() => {
+    refreshAllRef.current = refreshAll;
+  }, [refreshAll]);
+
+  useEffect(() => {
+    if (visible) return;
+    // Closed: no retry is owed, and the next open starts with a clean slate.
+    // A response still in flight is superseded, so it cannot write over it.
+    refreshSeqRef.current += 1;
+    if (rateLimitTimerRef.current) clearTimeout(rateLimitTimerRef.current);
+    rateLimitTimerRef.current = null;
+    rateLimitRetriesRef.current = 0;
+    refreshInFlightRef.current = false;
+  }, [visible]);
+
+  useEffect(
+    () => () => {
+      if (rateLimitTimerRef.current) clearTimeout(rateLimitTimerRef.current);
+    },
+    [],
   );
 
   useEffect(() => {
@@ -178,20 +266,34 @@ const BitcoinTransactionsModal: React.FC<Props> = ({
       // Hydrate from db cache for instant display of legacy onchain rows
       // while the fresh refreshAll() is in flight.
       let cached: AddressTx[] | null = null;
+      let cachedArkade: UnifiedTransaction[] | null = null;
       let full = false;
       if (hasAddress) {
         try {
-          const cachedArkade = await getCacheValue<UnifiedTransaction[]>(arkadeCacheKey);
-          if (!cancelled && Array.isArray(cachedArkade) && cachedArkade.length > 0) {
-            setArkadeTxs(cachedArkade);
-          }
+          cachedArkade = await getCacheValue<UnifiedTransaction[]>(arkadeCacheKey);
         } catch {}
         try {
           cached = await getCacheValue<AddressTx[]>(dbCacheKey);
-          // The db cache is keyed by the boarding address, so every cached tx
-          // classifies against it.
-          if (!cancelled && cached) setTxs(cached.map((tx) => ({ tx, address })));
         } catch {}
+        // The rows' prices are on disk from an earlier session, but the
+        // synchronous read the rows render with only sees memory, which is
+        // empty after a cold start. Load them from disk in the background and
+        // re-render once they are in, so the cached rows show their fiat
+        // values without waiting for the refresh to price every row again.
+        // Not awaited: a long history means many disk reads, and neither the
+        // rows nor the refresh should wait for them.
+        void priceService
+          .warmFromDisk(cachedHistoryPriceStamps(cachedArkade, cached), homeSymRef.current)
+          .catch(() => 0)
+          .then((warmed) => {
+            if (!cancelled && warmed > 0) setPricesVersion((v) => v + 1);
+          });
+        if (!cancelled && Array.isArray(cachedArkade) && cachedArkade.length > 0) {
+          setArkadeTxs(cachedArkade);
+        }
+        // The db cache is keyed by the boarding address, so every cached tx
+        // classifies against it.
+        if (!cancelled && Array.isArray(cached)) setTxs(cached.map((tx) => ({ tx, address })));
         try {
           const meta = await getCacheValue<boolean>(dbMetaKey);
           if (typeof meta === "boolean") {
@@ -262,19 +364,8 @@ const BitcoinTransactionsModal: React.FC<Props> = ({
   // address emptied the arkade list of its boarding history. One shared list
   // for the renderer and the CSV export, so both show the same rows.
   const railTxs = useMemo(
-    () =>
-      (txs ?? []).filter(({ address: txAddress }) => {
-        if (!rail) return true;
-        if (railAddresses.size === 0) return true;
-        // A row belongs here exactly when it was read for one of this rail's
-        // addresses — boarding for arkade, the MuSig2 address for on-chain.
-        return railAddresses.has(
-          String(txAddress || "")
-            .trim()
-            .toLowerCase(),
-        );
-      }),
-    [txs, rail, railAddresses],
+    () => bitcoinListTxs({ txs, rail, railAddresses, ownAddresses, address, boardingDepositTxids }),
+    [txs, rail, railAddresses, address, boardingDepositTxids, ownAddresses],
   );
 
   // A display-currency switch needs every row's historical price in the new
@@ -303,6 +394,8 @@ const BitcoinTransactionsModal: React.FC<Props> = ({
     };
   }, [visible, homeSym]);
 
+  // A leg of a swap reads as the other side of it: "From Euro", "To Dollar".
+  const swapLegs = useSwapLegs(visible);
   const items = useMemo(() => {
     const list: ActivityItem[] = [];
     // Sats that are in the wallet but cannot be spent yet: a VTXO still being
@@ -347,38 +440,7 @@ const BitcoinTransactionsModal: React.FC<Props> = ({
     // Arkade transactions (off-chain, lightning, boarding)
     if (rail !== "onchain" && arkadeTxs.length > 0) {
       for (const atx of arkadeTxs) {
-        const isIncoming = atx.type === "received";
-        const sign = isIncoming ? "" : "-";
-        // Anything not finalized stays pending: Arkade may reject a fresh
-        // preconfirmed VTXO when a spend requires settlement.
-        const isPending = atx.status !== "confirmed";
-        const unixSeconds = atx.timestamp ? Math.floor(atx.timestamp / 1000) : null;
-        const timeStr = formatActivityTime(null, unixSeconds);
-        const subtitle = isPending ? "Pending" : timeStr;
-        const title = isIncoming ? "Received Bitcoin" : "Send Bitcoin";
-
-        let fiatLine: string | null = null;
-        if (!isPending && unixSeconds) {
-          const fiatPrice = priceService.getCachedPriceAt(unixSeconds, homeSym);
-          if (typeof fiatPrice === "number") {
-            const fiatValue = (atx.amountSats / 1e8) * fiatPrice;
-            fiatLine = `${sign}${homeSym} ${fiatValue.toFixed(2)}`;
-          }
-        }
-
-        const _createdAt = atx.timestamp
-          ? new Date(atx.timestamp).toISOString()
-          : new Date().toISOString();
-        list.push({
-          key: atx.id,
-          icon: atx.isMigrationTx ? "transfer-horizontal" : isIncoming ? "plus" : "arrow-up",
-          sublabel: subtitle,
-          label: atx.isMigrationTx ? "Migration" : title,
-          amount: `${sign}BTC ${atx.amountSats}`,
-          amountSecondary: fiatLine ?? `${homeSym} —`,
-          pending: isPending,
-          createdAt: _createdAt,
-        });
+        list.push(arkadeActivityItem(atx, { homeSym, swapLegs }));
       }
     }
 
@@ -396,51 +458,11 @@ const BitcoinTransactionsModal: React.FC<Props> = ({
     };
 
     if (railTxs.length === 0) return sortPendingFirst(list);
-    const mapped = railTxs.map(({ tx: t, address: txAddress }) => {
-      const isPending = !t?.status?.confirmed;
-      const display = classifyTransaction(t, txAddress);
-      const isIncoming = display.isIncoming;
-      const amountSats = display.amountSats;
-
-      const blockTime = t?.status?.block_time;
-      const txTime = formatActivityTime(null, blockTime);
-      const subtitle = isPending ? "Pending" : txTime;
-      const title = isIncoming ? "Received Bitcoin" : "Send Bitcoin";
-      const _createdAt = blockTime
-        ? new Date(blockTime * 1000).toISOString()
-        : new Date().toISOString();
-
-      const onOpenExplorer = () => {
-        const url = `${mempoolTxUrl(t.txid)}?mode=details`;
-        Linking.openURL(url);
-      };
-
-      const sign = isIncoming ? "" : "-";
-      let fiatLine: string | null = null;
-      if (!isPending && t?.status?.block_time) {
-        const fiatPrice = priceService.getCachedPriceAt(t.status?.block_time as number, homeSym);
-        if (typeof fiatPrice === "number") {
-          const fiatValue = (amountSats / 1e8) * fiatPrice;
-          fiatLine = `${sign}${homeSym} ${fiatValue.toFixed(2)}`;
-        }
-      }
-
-      return {
-        // Address-scoped: a transfer between the two on-chain rails appears in
-        // both histories, once as a send and once as a receive.
-        key: `${txAddress}:${t.txid}`,
-        icon: isIncoming ? "plus" : "arrow-up",
-        sublabel: subtitle,
-        label: title,
-        onPress: onOpenExplorer,
-        amount: `${sign}BTC ${amountSats}`,
-        amountSecondary: fiatLine ?? `${homeSym} —`,
-        pending: isPending,
-        createdAt: _createdAt,
-      } satisfies ActivityItem;
-    });
+    const mapped = railTxs.map((entry) =>
+      onchainActivityItem(entry, { homeSym, swapLegs, railAddresses }),
+    );
     return sortPendingFirst(list.concat(mapped));
-  }, [railTxs, pricesVersion, inFlight, arkadeTxs, rail, homeSym]);
+  }, [railTxs, pricesVersion, inFlight, arkadeTxs, rail, homeSym, railAddresses, swapLegs]);
 
   const exportCsv = useCallback(async () => {
     if (exportingCsv) return;
@@ -482,7 +504,7 @@ const BitcoinTransactionsModal: React.FC<Props> = ({
       <ActivitySheet
         visible={visible}
         onClose={onClose}
-        title="Bitcoin Activity"
+        title={t("screen.BitcoinTransactionsModal.title")}
         items={items}
         loading={loading}
         refreshing={refreshing}

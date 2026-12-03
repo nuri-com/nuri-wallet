@@ -16,6 +16,12 @@ export function registerCopiedToast(handler: CopiedToast | null): void {
   copiedToast = handler;
 }
 
+/** The shared "Copied" toast alone, for a copy the app did not write itself
+ *  (Wirex's card rows copy their value natively; it never reaches JS). */
+export function showCopiedToast(): void {
+  copiedToast?.();
+}
+
 /** Copy `value` to the clipboard and show the shared "Copied" toast on success.
  *  Returns false when the write failed — callers with their own success UI must
  *  gate on the result. Never logs `value` (may be an address or card number). */

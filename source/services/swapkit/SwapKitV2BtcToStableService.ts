@@ -12,6 +12,7 @@
 // exactly the stable named. One rail's route, balance or availability never
 // implies another's. This service never falls one rail through to the other.
 import { isValidBitcoinAddressMainnet } from "../../lib/bitcoin/address";
+import { paymentTimed } from "../../lib/paymentTiming";
 import { newOp, LOG_EMOJI } from "../../lib/OperationLogUtils";
 import { t } from "../../lib/i18n";
 import { isValidEvmAddress } from "../../lib/validation";
@@ -24,7 +25,10 @@ import { wirexService } from "../wirex/WirexService";
 // Static import for the same reason as SwapContract/SwapKitCardTopupService: the
 // web export is one bundle, so an async require has no chunk to resolve and the
 // on-chain funding leg would throw "Requiring unknown module" on the PWA.
-import { sendBitcoinOnchainFromMusig2 } from "../bitcoin/OnchainSendService";
+import {
+  preflightOnchainSendFromMusig2,
+  sendBitcoinOnchainFromMusig2,
+} from "../bitcoin/OnchainSendService";
 import {
   type SwapKitV2SignerClass,
   SWAPKIT_V2_ACTION_KINDS,
@@ -35,6 +39,7 @@ import {
 import { makeStandardV2Executors, makeV2SendAsset } from "./SwapKitV2Executors";
 import type { SwapKitV2Executors } from "./SwapKitV2ActionService";
 import { commitAndTrackV2Order } from "./SwapKitV2CommitFlow";
+import type { V2CommitConsent } from "./SwapKitV2CommitFlow";
 import {
   BTC_ARKADE_ASSET,
   BTC_ONCHAIN_ASSET,
@@ -87,6 +92,8 @@ export type V2BtcToStableQuote = {
   /** Hub USDC the route delivers to the EOA before the stable settle leg — the
    * approval cap for that leg. Null when the option carries no such leg. */
   expectedUsdc: number | null;
+  /** When the server stops honouring this option, epoch ms; null when unstated. */
+  validUntilMs: number | null;
 };
 
 export type V2BtcToStableUnavailable = { provider?: string; reason?: string };
@@ -137,6 +144,9 @@ function toV2Quote(option: SwapKitV2QuoteOption, rail: BtcRail): V2BtcToStableQu
     limits: option.limits ?? null,
     provider: option.optionId.split(":")[0] || null,
     expectedUsdc: deriveExpectedUsdc(option),
+    validUntilMs: Number.isFinite(Date.parse(String(option.validUntil ?? "")))
+      ? Date.parse(String(option.validUntil))
+      : null,
   };
 }
 
@@ -174,6 +184,11 @@ export async function quoteV2BtcToStable(args: {
   owner: string;
   settleTarget: string;
   refundAddress: string;
+  /**
+   * An exact stable amount the target must receive (a payout order's price).
+   * The server then prices the deposit for it instead of the other way round.
+   */
+  settleExact?: string;
 }): Promise<{ options: V2BtcToStableQuote[]; unavailable: V2BtcToStableUnavailable[] }> {
   const owner = args.owner.trim();
   if (!owner || !isValidEvmAddress(owner)) throw new Error("Base wallet address not available.");
@@ -184,8 +199,8 @@ export async function quoteV2BtcToStable(args: {
   const response: SwapKitV2QuoteResponse = await quoteSwapKitV2({
     from: args.rail,
     to,
-    amount: String(amountBtc),
-    side: "deposit",
+    amount: args.settleExact ?? String(amountBtc),
+    side: args.settleExact ? "settle" : "deposit",
     owner,
     settleTarget,
     refundAddress: args.refundAddress,
@@ -220,11 +235,16 @@ export type ExecuteV2BtcToStableArgs = {
   expectedUsdc?: number | null;
   owner: string;
   settleTarget: string;
-  destination: BtcToStableDestination;
+  /** "external": a payout's own address, neither this wallet nor its card. */
+  destination: BtcToStableDestination | "external";
+  /** The exact stable amount the quote was made for (settle side). */
+  settleExact?: string;
   /** BTC rail only: which local wallet pays the on-chain deposit. */
   sendSource?: BtcSendSource;
   onStatus?: (text: string) => void;
   onOrderId?: (orderId: string) => void;
+  /** Prepared ahead of the user's confirmation (see V2CommitConsent). */
+  consent?: V2CommitConsent;
 };
 
 /**
@@ -258,13 +278,23 @@ export async function executeV2BtcToStable(
     // the arkade rail refunds to our Ark address; the on-chain BTC rail to our
     // own Bitcoin receive address.
     // Same resolution the quote used, so quote and commit bind one address.
-    const refundAddress = await btcRailRefundAddress(args.rail, args.sendSource ?? "arkade");
+    const refundAddress = await paymentTimed("refund address", () =>
+      btcRailRefundAddress(args.rail, args.sendSource ?? "arkade"),
+    );
     if (args.rail === BTC_ONCHAIN_ASSET && !refundAddress) {
       throw new Error(
         args.sendSource === "onchain"
           ? "On-chain wallet is not ready yet — try again in a moment."
           : "Bitcoin refund address is missing or invalid.",
       );
+    }
+
+    // The on-chain wallet pays the deposit AND the miner fee on top. Prove the
+    // PSBT can be built BEFORE the commit: committing first opened a provider
+    // order the wallet then could not fund ("could not build PSBT (insufficient
+    // funds for fee)"), and every retry opened another unpaid one.
+    if (args.rail === BTC_ONCHAIN_ASSET && args.sendSource === "onchain") {
+      await preflightOnchainSendFromMusig2(args.sats);
     }
 
     args.onStatus?.(t("swap.status.exchanging"));
@@ -277,8 +307,8 @@ export async function executeV2BtcToStable(
       to,
       // The request the quote was made for, never the option's deposit: the
       // server only commits a quote for the same request it priced.
-      amount: String((args.requestedSats ?? args.sats) / 100_000_000),
-      side: "deposit",
+      amount: args.settleExact ?? String((args.requestedSats ?? args.sats) / 100_000_000),
+      side: args.settleExact ? "settle" : "deposit",
       settleTarget,
       refundAddress,
       acceptedDeposit: String(args.sats),
@@ -286,11 +316,11 @@ export async function executeV2BtcToStable(
       // BTC) to receive at least `quotedReceiveStable`. The server binds these
       // and never overwrites them with a later execution value.
       acceptedDepositAmount: String(amountBtc),
-      minimumSettleAmount: String(args.quotedReceiveStable),
+      minimumSettleAmount: args.settleExact ?? String(args.quotedReceiveStable),
       capabilities: BTC_TO_STABLE_CAPABILITIES,
       optionId: args.optionId,
       ...(args.quoteId ? { quoteId: args.quoteId } : {}),
-      destination: args.destination,
+      ...(args.destination === "external" ? {} : { destination: args.destination }),
       executorSpec: {
         flow: "btc_to_stable",
         rail: args.rail,
@@ -300,6 +330,7 @@ export async function executeV2BtcToStable(
       },
       loopOptions: { executors: buildExecutors(args, stable) },
       onOrderId: args.onOrderId,
+      ...(args.consent ? { consent: args.consent } : {}),
       // The BTC SOURCE rail (arkade/onchain) has no transfer store, so give the
       // move store the sats it spends to render the outgoing leg.
       moveAmounts: { sendAmount: args.sats, receiveAmount: args.quotedReceiveStable },

@@ -79,6 +79,16 @@ function isCsvSpendable(context: PathContext, sequence: number): boolean {
   return Number(context.currentTime || 0) / 1000 - blockTime >= Number(timelock.value);
 }
 
+// The SDK passes the signer as a bare x-only key or as `tr(<x-only>)`.
+function isClientOnlyDescriptor(descriptor: string | undefined, clientPubKey: Uint8Array): boolean {
+  const match = /^(?:tr\()?([0-9a-f]{64})\)?$/.exec(
+    String(descriptor || "")
+      .trim()
+      .toLowerCase(),
+  );
+  return Boolean(match) && match?.[1] === bytesToHex(clientPubKey).toLowerCase();
+}
+
 function serializeTimelock(timelock: RelativeTimelock): string {
   return String(arkadeTimelockToSequence(timelock));
 }
@@ -287,15 +297,24 @@ export const ArkadeClientRecoveryContractHandler: ContractHandler<
     _contract: Contract,
     context: PathContext,
   ): PathSelection[] {
+    // Signing as the client key alone (the Settings exit, #1627): only the
+    // client recovery leaf is the wallet's to sign. Offering the shorter
+    // aggregate leaf would make the SDK pick a path it cannot sign.
+    const clientOnly = isClientOnlyDescriptor(
+      context.walletDescriptor,
+      script.options.clientPubKey,
+    );
     const paths: PathSelection[] = [];
-    if (context.collaborative) {
+    if (context.collaborative && !clientOnly) {
       paths.push({ leaf: script.arkadePath() });
     }
     const aggregateSequence = arkadeTimelockToSequence(script.options.arkadeCsvTimelock);
     const clientSequence = arkadeTimelockToSequence(
       addArkadeTimelocks(script.options.arkadeCsvTimelock, script.options.nuriServerCsvTimelock),
     );
-    paths.push({ leaf: script.aggregateRecovery(), sequence: aggregateSequence });
+    if (!clientOnly) {
+      paths.push({ leaf: script.aggregateRecovery(), sequence: aggregateSequence });
+    }
     paths.push({ leaf: script.clientRecovery(), sequence: clientSequence });
     return paths;
   },

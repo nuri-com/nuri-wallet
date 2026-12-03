@@ -1,60 +1,33 @@
-import React, { useMemo } from "react";
+import type React from "react";
+import { useEffect, useState } from "react";
 import { StyleSheet } from "react-native";
 
 import {
   Header,
   IconButton,
-  List,
-  ListAction,
-  ListActionLeadingAvatar,
-  ListActionText,
-  ListActionTextMuted,
-  ListActionTrailingText,
-  ListActionTrailingTextMuted,
-  ListSeparator,
   Text,
+  TextField,
+  TextFieldIconButton,
   Topbar,
   TopbarLeading,
   TopbarTrailing,
   View,
 } from "@ds";
-import type { IconName } from "@ds";
 
 import DsSheetHost from "./DsSheetHost";
-import { i18n, t } from "../lib/i18n";
+import ActivityList, { type ActivityItem } from "./ActivityList";
+import { searchWords } from "../lib/activitySearch";
+import { t } from "../lib/i18n";
 import PullToRefresh from "./PullToRefresh";
 
+export type { ActivityItem } from "./ActivityList";
+
 /**
- * ActivitySheet — the DS activity layout: a full-mode modal of transaction
- * rows grouped into month sections ("Pending" first, then "This month", then
- * month names). Consumers pass a flat, newest-first item list; grouping is
- * done here. Icon convention: arrow-up = outgoing, plus = incoming,
- * transfer-horizontal = conversion/migration, cross = failed/rejected.
- *
- * TODO: add a per-transaction detail sheet as the uniform tap target later.
- * Today row taps differ per rail (bitcoin onchain → mempool.space in the
- * browser, bank rows → send-again prefill, card/arkade rows → nothing) with
- * no visual affordance difference; a detail sheet would host explorer /
- * send-again / details as explicit actions instead.
+ * ActivitySheet: a full-mode modal of an account's activity, drawn by
+ * ActivityList (month sections, row details, Send again, contact names).
+ * With `searchable`, a search field above the list narrows the rows
+ * (lib/activitySearch); clearing it, or closing the sheet, shows them all.
  */
-
-export type ActivityItem = {
-  key: string;
-  icon: IconName;
-  label: string;
-  sublabel?: string;
-  /** Trailing primary amount, already signed/formatted (e.g. "- 12.00 €"). */
-  amount?: string;
-  /** Trailing secondary line (e.g. the sats or ≈-EUR value). */
-  amountSecondary?: string;
-  onPress?: () => void;
-  /** Pending rows sort into a leading "Pending" section. */
-  pending?: boolean;
-  /** ISO timestamp used for the month grouping. */
-  createdAt?: string;
-};
-
-type Section = { key: string; label: string; items: ActivityItem[] };
 
 type Props = {
   visible: boolean;
@@ -71,43 +44,9 @@ type Props = {
   exportDisabled?: boolean;
   error?: string | null;
   emptyText?: string;
+  /** Shows a search field that narrows the list (#1675). */
+  searchable?: boolean;
 };
-
-function sectionLabel(date: Date, now: Date): string {
-  if (date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth()) {
-    return t("common.thisMonth");
-  }
-  return date.toLocaleDateString(i18n.locale, {
-    month: "long",
-    ...(date.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}),
-  });
-}
-
-function buildSections(items: ActivityItem[]): Section[] {
-  const sections: Section[] = [];
-  const pendingItems = items.filter((item) => item.pending);
-  if (pendingItems.length > 0) {
-    sections.push({ key: "pending", label: t("common.pending"), items: pendingItems });
-  }
-  const now = new Date();
-  let currentKey = "";
-  for (const item of items) {
-    if (item.pending) continue;
-    const date = item.createdAt ? new Date(item.createdAt) : null;
-    const valid = date !== null && !Number.isNaN(date.getTime());
-    const monthKey = valid ? `${date.getFullYear()}-${date.getMonth()}` : "unknown";
-    if (monthKey !== currentKey || sections.length === 0) {
-      currentKey = monthKey;
-      sections.push({
-        key: `${monthKey}-${sections.length}`,
-        label: valid ? sectionLabel(date, now) : "",
-        items: [],
-      });
-    }
-    sections[sections.length - 1].items.push(item);
-  }
-  return sections.filter((section) => section.items.length > 0);
-}
 
 const ActivitySheet: React.FC<Props> = ({
   visible,
@@ -121,8 +60,14 @@ const ActivitySheet: React.FC<Props> = ({
   exportDisabled,
   error,
   emptyText,
+  searchable = false,
 }) => {
-  const sections = useMemo(() => buildSections(items), [items]);
+  const [query, setQuery] = useState("");
+  // A closed sheet opens again on the whole list.
+  useEffect(() => {
+    if (!visible) setQuery("");
+  }, [visible]);
+  const searching = searchable && searchWords(query).length > 0;
 
   return (
     <DsSheetHost visible={visible} onClose={onClose} mode="full">
@@ -164,70 +109,34 @@ const ActivitySheet: React.FC<Props> = ({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <View direction="column" align="stretch" justify="start" gap="xl" paddingBottom="lg">
-          {error ? (
-            <View paddingX="lg">
-              <Text size="md" emphasis align="center">
-                {error}
-              </Text>
-            </View>
-          ) : null}
-
-          {/* Cached rows render immediately; the background fetch fills in
-              silently. The loading state only exists for a truly empty feed. */}
-          {loading && !refreshing && items.length === 0 ? (
-            <View paddingX="lg" paddingY="md">
-              <Text size="md" muted align="center">
-                {t("common.loading")}
-              </Text>
-            </View>
-          ) : null}
-
-          {!loading && items.length === 0 && !error ? (
-            <View paddingX="lg" paddingY="md">
-              <Text size="md" muted align="center">
-                {emptyText ?? t("screen.CardTransactionsModal.empty")}
-              </Text>
-            </View>
-          ) : null}
-
-          {sections.map((section) => (
-            <View key={section.key} direction="column" align="stretch" justify="start" gap="md">
-              {section.label ? (
-                <View paddingX="lg">
-                  <Text size="lg" emphasis>
-                    {section.label}
-                  </Text>
-                </View>
+        {searchable ? (
+          <View paddingX="lg" paddingBottom="lg">
+            <TextField
+              value={query}
+              onChangeText={setQuery}
+              inputMode="search"
+              accessibilityLabel={t("component.ActivitySheet.searchLabel")}
+              placeholder={t("component.ActivitySheet.searchPlaceholder")}
+            >
+              {query.length > 0 ? (
+                <TextFieldIconButton
+                  name="cross-circle"
+                  accessibilityLabel={t("component.ActivitySheet.clearSearch")}
+                  onPress={() => setQuery("")}
+                />
               ) : null}
-              <List>
-                {section.items.map((item, index) => (
-                  <React.Fragment key={item.key}>
-                    {index > 0 ? <ListSeparator /> : null}
-                    <ListAction accessibilityLabel={item.label} onPress={item.onPress}>
-                      <ListActionLeadingAvatar
-                        name={item.pending ? "spinner" : item.icon}
-                        variant="outline"
-                      />
-                      <ListActionText>{item.label}</ListActionText>
-                      {item.sublabel ? (
-                        <ListActionTextMuted>{item.sublabel}</ListActionTextMuted>
-                      ) : null}
-                      {item.amount ? (
-                        <ListActionTrailingText>{item.amount}</ListActionTrailingText>
-                      ) : null}
-                      {item.amountSecondary ? (
-                        <ListActionTrailingTextMuted>
-                          {item.amountSecondary}
-                        </ListActionTrailingTextMuted>
-                      ) : null}
-                    </ListAction>
-                  </React.Fragment>
-                ))}
-              </List>
-            </View>
-          ))}
-        </View>
+            </TextField>
+          </View>
+        ) : null}
+        <ActivityList
+          active={visible}
+          items={items}
+          query={searching ? query : ""}
+          loading={loading}
+          refreshing={refreshing}
+          error={error}
+          emptyText={searching ? t("component.ActivitySheet.noMatches") : emptyText}
+        />
       </PullToRefresh>
     </DsSheetHost>
   );

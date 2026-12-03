@@ -26,13 +26,17 @@
  * three, with nothing device-sized in between.
  *
  * The visual viewport also shrinks with the keyboard, and the app follows it there
- * too: that is the same thing native does when it pads the frame by the keyboard
+ * too (the browser's own document scroll toward the focused field is undone and
+ * done inside the app's scroll view instead, see `pinDocument`): that is the same thing native does when it pads the frame by the keyboard
  * inset, and it is why the web no longer lifts a footer a second time by hand
  * (lib/useKeyboardHeight returns 0 on web). The scale factor is React Native Web's:
  * pinch zoom shrinks the visual viewport without meaning the layout should shrink
  * with it.
  */
 export const APP_VIEWPORT_HEIGHT_PROPERTY = "--nuri-viewport-height";
+
+/** Frames re-measured after a return to the foreground (about half a second). */
+export const RESUME_SETTLE_FRAMES = 30;
 
 /**
  * The parts of `window` this reads. Structural, so a test (and a headless render)
@@ -45,8 +49,15 @@ export type AppViewportTarget = {
       clientHeight?: number;
       style?: { setProperty?: (property: string, value: string) => void };
     };
+    visibilityState?: string;
+    addEventListener?: (type: string, listener: () => void) => void;
+    removeEventListener?: (type: string, listener: () => void) => void;
   };
   visualViewport?: AppViewportVisualViewport | null;
+  scrollY?: number;
+  scrollTo?: (x: number, y: number) => void;
+  requestAnimationFrame?: (callback: () => void) => number;
+  cancelAnimationFrame?: (handle: number) => void;
   addEventListener?: (type: string, listener: () => void) => void;
   removeEventListener?: (type: string, listener: () => void) => void;
 };
@@ -69,25 +80,34 @@ function usable(value: number | undefined): value is number {
 }
 
 /**
- * The visible window's extent from the document's top, in layout px, scaled the
- * way React Native Web scales it. Null when the browser reports nothing usable.
+ * The visible area's height in layout px, scaled the way React Native Web scales
+ * it. Null when the browser reports nothing usable.
  *
- * `offsetTop` is part of the measurement, not decoration: focusing an input makes
- * iOS pan the visual viewport (`offsetTop > 0`) so the visible interval starts
- * below the document's top. The app is anchored at the top, so a frame sized by
- * `height` alone would end `offsetTop` px above the visible bottom — a
- * bottom-anchored control (the onboarding footer with Continue) would float above
- * the keyboard, and the top would be clipped for nothing. Sized to the window's
- * END, the frame reaches the visible bottom exactly, which is what the pan is for:
- * the browser has already chosen which part of the document to show, and its
- * `scroll` event re-measures this.
+ * `offsetTop` is deliberately NOT part of it. A pan (iOS scrolls the document to
+ * bring a focused field above the keyboard) is undone by `pinDocument` below, so
+ * the app always starts at the visible top and its height is the visible height.
+ * Adding the pan instead made the frame taller than what shows, and the app then
+ * sat shifted up by the pan: header gone, an empty band above the keyboard.
  */
 function measureVisualViewport(target: AppViewportTarget | undefined): number | null {
   const viewport = target?.visualViewport;
   if (!viewport || !usable(viewport.height)) return null;
   const scale = usable(viewport.scale) ? viewport.scale : 1;
-  const offsetTop = usable(viewport.offsetTop) ? viewport.offsetTop : 0;
-  return viewport.height * scale + offsetTop;
+  return viewport.height * scale;
+}
+
+/**
+ * Scrolls the document back to its top. `body` is `overflow: hidden`, yet the
+ * browser still scrolls the document itself to show a focused field (iOS Safari
+ * by up to the keyboard height), which moves the whole app, header included. The
+ * app's own scroll view shows the field instead (lib/web/focusedFieldReveal).
+ */
+export function pinDocument(target: AppViewportTarget | undefined): boolean {
+  if (!target || typeof target.scrollTo !== "function") return false;
+  const scrolled = usable(target.scrollY) || usable(target.visualViewport?.offsetTop);
+  if (!scrolled) return false;
+  target.scrollTo(0, 0);
+  return true;
 }
 
 /**
@@ -124,17 +144,61 @@ export function applyAppViewportHeight(target: AppViewportTarget | undefined): n
  *
  * Both sources are needed: the bars' transition reaches `visualViewport` first
  * (and its `scroll` too, when the browser pans the page), while a window resize or
- * a rotation arrives on `window`.
+ * a rotation arrives on `window`. Each change also pins the document back to its
+ * top and, once the new height has laid out, brings the focused field into view
+ * inside its own scroll view (`onSettled`), which is where the browser's own
+ * document scroll would otherwise have put it.
+ *
+ * Coming back to the foreground is a change too, and nothing re-measured on it
+ * (#1711). Leave the installed PWA with the keyboard open and the frame holds the
+ * keyboard-sized height. The resize that says the keyboard is gone arrives around
+ * the app switch, sometimes while the page still reports itself hidden, so a
+ * suspended page can miss it; Home then stays squeezed into the upper part of the
+ * screen above an empty band until some later viewport event. A wallet app opened
+ * from the page (WalletConnect) is the same round trip. So the return itself (the
+ * page becoming visible, `pageshow` from the back-forward cache, the window
+ * regaining focus) re-measures, and keeps re-measuring for the first frames after
+ * it, since a hidden page runs no frames and the viewport the browser reports can
+ * still settle once it paints again.
  */
 export function observeAppViewportHeight(
   target: AppViewportTarget | undefined,
+  onSettled?: () => void,
 ): (() => void) | undefined {
   if (!target) return undefined;
+  pinDocument(target);
   applyAppViewportHeight(target);
 
   const update = () => {
+    pinDocument(target);
     applyAppViewportHeight(target);
+    if (!onSettled) return;
+    if (typeof target.requestAnimationFrame === "function") target.requestAnimationFrame(onSettled);
+    else onSettled();
   };
+  // Re-measures on the frames right after a return to the foreground.
+  let settleFrame: number | null = null;
+  const stopSettling = () => {
+    if (settleFrame !== null) target.cancelAnimationFrame?.(settleFrame);
+    settleFrame = null;
+  };
+  const resume = () => {
+    if (target.document?.visibilityState === "hidden") return;
+    stopSettling();
+    update();
+    if (typeof target.requestAnimationFrame !== "function") return;
+    let frames = 0;
+    const settle = () => {
+      settleFrame = null;
+      pinDocument(target);
+      applyAppViewportHeight(target);
+      frames += 1;
+      if (frames < RESUME_SETTLE_FRAMES)
+        settleFrame = target.requestAnimationFrame?.(settle) ?? null;
+    };
+    settleFrame = target.requestAnimationFrame(settle);
+  };
+
   const sources: AppViewportEventSource[] = [];
   if (target.visualViewport) sources.push(target.visualViewport);
 
@@ -143,14 +207,25 @@ export function observeAppViewportHeight(
     source.addEventListener?.("scroll", update);
   }
   target.addEventListener?.("resize", update);
+  target.addEventListener?.("scroll", update);
   target.addEventListener?.("orientationchange", update);
+  target.addEventListener?.("focusin", update);
+  target.addEventListener?.("pageshow", resume);
+  target.addEventListener?.("focus", resume);
+  target.document?.addEventListener?.("visibilitychange", resume);
 
   return () => {
+    stopSettling();
     for (const source of sources) {
       source.removeEventListener?.("resize", update);
       source.removeEventListener?.("scroll", update);
     }
     target.removeEventListener?.("resize", update);
+    target.removeEventListener?.("scroll", update);
     target.removeEventListener?.("orientationchange", update);
+    target.removeEventListener?.("focusin", update);
+    target.removeEventListener?.("pageshow", resume);
+    target.removeEventListener?.("focus", resume);
+    target.document?.removeEventListener?.("visibilitychange", resume);
   };
 }

@@ -70,6 +70,7 @@ export type { NuriIconProps } from './primitives';
 export {
   View,
   Bleed,
+  Image,
   Text,
   Pressable,
   Screen,
@@ -87,6 +88,8 @@ export {
 export type {
   ViewProps,
   BleedProps,
+  ImageProps,
+  ImageFit,
   TextProps,
   PressableProps,
   ScreenProps,
@@ -120,6 +123,7 @@ export type {
 //   <IconAvatar variant="soft" icon="apple" />
 //   <IconButton variant="soft" icon="apple" accessibilityLabel="Buy" onPress={…} />
 //   <List><ListAction><ListActionLeadingAvatar name="bank" />…</ListAction></List>
+//   <List><ListItem><ListItemTextMuted>You send</ListItemTextMuted><ListItemText>₿ 22 450</ListItemText><ListItemTextSuffix>€ 21.17</ListItemTextSuffix></ListItem></List>
 //   <Topbar layout="fluid"><TopbarTitle>Settings</TopbarTitle><TopbarTrailing>…</TopbarTrailing></Topbar>
 //   <TabBar><TabBarItem selected><TabBarItemIcon name="card" /><TabBarItemLabel>Wallet</TabBarItemLabel></TabBarItem>…</TabBar>
 export {
@@ -145,6 +149,13 @@ export {
   ListActionTrailingText,
   ListActionTrailingTextMuted,
   ListActionTrailIcon,
+  ListSwitch,
+  ListSwitchText,
+  ListSwitchTextMuted,
+  ListItem,
+  ListItemTextMuted,
+  ListItemText,
+  ListItemTextSuffix,
   SelectField,
   SelectFieldLabel,
   SelectFieldAvatar,
@@ -155,6 +166,7 @@ export {
   SelectTriggerAvatar,
   SelectTriggerValue,
   SelectTriggerChevron,
+  Switch,
   TextField,
   TextFieldLabel,
   TextFieldButton,
@@ -187,6 +199,13 @@ export type {
   ListActionTrailingTextProps,
   ListActionTrailingTextMutedProps,
   ListActionTrailIconProps,
+  ListSwitchProps,
+  ListSwitchTextProps,
+  ListSwitchTextMutedProps,
+  ListItemProps,
+  ListItemTextMutedProps,
+  ListItemTextProps,
+  ListItemTextSuffixProps,
   SelectFieldProps,
   SelectFieldLabelProps,
   SelectFieldAvatarProps,
@@ -197,6 +216,7 @@ export type {
   SelectTriggerAvatarProps,
   SelectTriggerValueProps,
   SelectTriggerChevronProps,
+  SwitchProps,
   TextFieldProps,
   TextFieldHandle,
   TextFieldLabelProps,

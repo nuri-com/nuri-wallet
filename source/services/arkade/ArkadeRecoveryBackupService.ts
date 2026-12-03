@@ -27,10 +27,22 @@ import {
   type ArkadeRecoveryPolicy,
 } from "./ArkadeApiService";
 import {
+  fetchEncryptedBackupFromNostr,
   NOSTR_BACKUP_D_TAG_EXIT,
+  NOSTR_BACKUP_D_TAG_EXIT_BRANCHES_PREFIX,
   NOSTR_BACKUP_D_TAG_FULL,
   publishEncryptedBackupsToNostr,
 } from "../nostr/NostrBackupService";
+import {
+  collectExitBranches,
+  EXIT_BRANCH_MAX_CHUNKS,
+  type ExitBranchBackup,
+  importExitBranches,
+  packExitBranches,
+  unpackExitBranches,
+  unspentOutpointsFromStorage,
+} from "./internal/exitBranchBackup";
+import { getArkadeExitCaptureStorage } from "./internal/exitCapture";
 import { arkadeServerConfigService } from "./ArkadeServerConfigService";
 import { ArkadeRemoteIdentity } from "./ArkadeRemoteIdentity";
 import { NURI_SERVER_API_VERSION } from "./ArkadeVersion";
@@ -90,6 +102,11 @@ type ArkadeRecoveryBackupPlaintext = {
     itemCount: number;
     items: ArkadeStorageItem[];
   };
+  // Nostr exit events only (#1630). The exit event names its branch set (the
+  // digest of the whole serialized set) and the coins it could not hold; each
+  // branch chunk event carries one piece of that serialized set.
+  exitBranchSet?: { id: string; count: number; branches: number; omitted: string[] };
+  exitBranchChunk?: { id: string; index: number; part: string };
 };
 
 export type ArkadeRecoveryBackupSummary = {
@@ -871,10 +888,12 @@ function summarizeBackup(
 async function decryptStoredBackup(
   identity: ArkadeRemoteIdentity,
   usePrfAssertion = false,
+  nostrSecretKey?: Uint8Array,
 ): Promise<{
   backup: ArkadeEncryptedRecoveryBackup;
   plaintext: ArkadeRecoveryBackupPlaintext;
   summary: ArkadeRecoveryBackupSummary;
+  source: "server" | "nostr";
 }> {
   const cachedKey = getCachedBackupKey();
   const derived = cachedKey ? null : await deriveBackupKeyFromPasskey();
@@ -891,10 +910,30 @@ async function decryptStoredBackup(
     // `passkey_prf_assertion` kind that Receive/LNURL/boarding reuse — otherwise
     // the cached assertion-only credential is rejected for kind-mismatch and the
     // user gets a second in-app Face ID when they open Receive.
-    const assertion = usePrfAssertion
-      ? await identity.getPrfSigningAssertion()
-      : await identity.getSigningAssertion();
-    const response = await arkadeRecoveryBackupRead(assertion);
+    let response: Awaited<ReturnType<typeof arkadeRecoveryBackupRead>>;
+    try {
+      const assertion = usePrfAssertion
+        ? await identity.getPrfSigningAssertion()
+        : await identity.getSigningAssertion();
+      response = await arkadeRecoveryBackupRead(assertion);
+    } catch (serverError) {
+      // Nuri down or without the backup (#1626): the exit event this wallet
+      // published to Nostr holds every coin. Not before the keys are stored,
+      // though: that failure is retried against the server right after.
+      if (!nostrSecretKey || isPrePersistBitcoinKeyMissing(serverError)) throw serverError;
+      const fromNostr = await readNostrExitBackup(key, nostrSecretKey).catch((): null => null);
+      if (!fromNostr) throw serverError;
+      logRecoveryBackup("nostrRestore", {
+        status: "decrypted",
+        items: fromNostr.plaintext.storage.items.length,
+        why: compactError(serverError).slice(0, 80),
+      });
+      return {
+        ...fromNostr,
+        summary: summarizeBackup("decrypted", fromNostr.backup, fromNostr.plaintext, null),
+        source: "nostr",
+      };
+    }
     const plaintext = decryptBackup(response.encrypted_backup, key);
     const currentItems = await readArkadeStorageItems();
     const matchesCurrentStorage =
@@ -913,10 +952,15 @@ async function decryptStoredBackup(
       hard: summary.hardModeComplete ? 1 : 0,
       recovery: summary.serverLossRecoveryComplete ? 1 : 0,
     });
-    return { backup: response.encrypted_backup, plaintext, summary };
+    return { backup: response.encrypted_backup, plaintext, summary, source: "server" };
   } finally {
     zeroize(key);
   }
+}
+
+function isPrePersistBitcoinKeyMissing(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return msg.includes("No bitcoin key found in secure storage");
 }
 
 // Storage rows a unilateral exit actually needs: vtxos/utxos to spend, the
@@ -935,32 +979,232 @@ function isExitEssentialStorageKey(key: string): boolean {
 }
 
 // Mirror the server backup to Nostr: one exit-essential event (priority — it
-// alone lets the user unilaterally exit without Nuri) and, size permitting,
-// the full backup. Both reuse the same PRF-derived key and encrypted format,
-// so decryptBackup() works on whatever a recovery tool fetches from relays.
-// Synchronous encryption (key gets zeroized by the caller); publishing is
-// fire-and-forget.
+// alone lets the user unilaterally exit without Nuri), the captured exit
+// branches of every unspent coin so that exit needs no Arkade indexer either
+// (#1630), and, size permitting, the full backup. All reuse the same
+// PRF-derived key and encrypted format, so decryptBackup() works on whatever a
+// recovery tool fetches from relays. Publishing is fire-and-forget; the key is
+// copied because the caller zeroizes its own as soon as this returns.
 function mirrorBackupToNostr(
   plaintext: ArkadeRecoveryBackupPlaintext,
   key: Uint8Array,
   fullBackup: ArkadeEncryptedRecoveryBackup,
 ): void {
+  const keyCopy = key.slice();
+  void (async () => {
+    try {
+      const exitItems = plaintext.storage.items.filter((item) =>
+        isExitEssentialStorageKey(item.key),
+      );
+      const branches = await readExitBranchesForBackup(plaintext.storage.items);
+      const packed = packExitBranches(branches);
+      const { id, parts: chunks } = packed;
+      if (packed.omitted.length) {
+        // Named in the exit event too: a restore knows which coins it lacks.
+        logRecoveryBackup(
+          "exitBranches",
+          { status: "over_capacity", included: packed.included, omitted: packed.omitted.length },
+          "WARN",
+        );
+      }
+      const exitBackup = encryptPlaintext(
+        {
+          ...plaintext,
+          storage: { itemCount: exitItems.length, items: exitItems },
+          exitBranchSet: {
+            id,
+            count: chunks.length,
+            branches: packed.included,
+            omitted: packed.omitted,
+          },
+        },
+        keyCopy,
+      );
+      // Branch events are only rewritten when the set changed, not on every
+      // storage write; the exit event names the set, so stale chunks are ignored.
+      const branchPayloads =
+        id === lastPublishedExitBranchSet.id &&
+        Date.now() - lastPublishedExitBranchSet.atMs < EXIT_BRANCH_REPUBLISH_MS
+          ? []
+          : chunks.map((chunk, index) => ({
+              dTag: `${NOSTR_BACKUP_D_TAG_EXIT_BRANCHES_PREFIX}${index}`,
+              contentJson: JSON.stringify(
+                encryptPlaintext(
+                  {
+                    ...plaintext,
+                    storage: { itemCount: 0, items: [] },
+                    exitBranchChunk: { id, index, part: chunk },
+                  },
+                  keyCopy,
+                ),
+              ),
+            }));
+      await publishEncryptedBackupsToNostr([
+        ...branchPayloads,
+        { dTag: NOSTR_BACKUP_D_TAG_EXIT, contentJson: JSON.stringify(exitBackup) },
+        { dTag: NOSTR_BACKUP_D_TAG_FULL, contentJson: JSON.stringify(fullBackup) },
+      ]);
+      if (branchPayloads.length) lastPublishedExitBranchSet = { id, atMs: Date.now() };
+      logRecoveryBackup("nostrMirror", {
+        status: "published",
+        branches: branches.length,
+        chunks: chunks.length,
+        branchEvents: branchPayloads.length,
+      });
+    } catch (error) {
+      logRecoveryBackup(
+        "nostrMirror",
+        { status: "failed", err: compactError(error).slice(0, 160) },
+        "WARN",
+      );
+    } finally {
+      zeroize(keyCopy);
+    }
+  })();
+}
+
+// Relays can drop events; an unchanged set is still sent again now and then.
+const EXIT_BRANCH_REPUBLISH_MS = 6 * 60 * 60 * 1000;
+let lastPublishedExitBranchSet = { id: "", atMs: 0 };
+
+async function readExitBranchesForBackup(
+  items: readonly ArkadeStorageItem[],
+): Promise<ExitBranchBackup[]> {
+  const repo = getArkadeExitCaptureStorage().virtualTxRepository;
+  if (!repo) return [];
   try {
-    const exitItems = plaintext.storage.items.filter((item) => isExitEssentialStorageKey(item.key));
-    const exitBackup = encryptPlaintext(
-      { ...plaintext, storage: { itemCount: exitItems.length, items: exitItems } },
-      key,
-    );
-    void publishEncryptedBackupsToNostr([
-      { dTag: NOSTR_BACKUP_D_TAG_EXIT, contentJson: JSON.stringify(exitBackup) },
-      { dTag: NOSTR_BACKUP_D_TAG_FULL, contentJson: JSON.stringify(fullBackup) },
-    ]);
+    return await collectExitBranches(repo, unspentOutpointsFromStorage(items));
   } catch (error) {
+    // Without branches the exit event still restores the coins; an exit then
+    // needs the indexer, as before #1630.
     logRecoveryBackup(
-      "nostrMirror",
-      { status: "failed", err: compactError(error).slice(0, 160) },
+      "exitBranches",
+      { status: "read_failed", err: compactError(error).slice(0, 160) },
       "WARN",
     );
+    return [];
+  }
+}
+
+function decryptNostrBackupContent(
+  content: string | null,
+  key: Uint8Array,
+): { backup: ArkadeEncryptedRecoveryBackup; plaintext: ArkadeRecoveryBackupPlaintext } | null {
+  if (!content) return null;
+  try {
+    const backup = JSON.parse(content) as ArkadeEncryptedRecoveryBackup;
+    return { backup, plaintext: decryptBackup(backup, key) };
+  } catch {
+    // Not ours, or damaged: the AEAD is the authenticity check.
+    return null;
+  }
+}
+
+/**
+ * The exit event this wallet last published to Nostr (#1626), decrypted with
+ * the passkey backup key. Null when no relay has one this key opens.
+ */
+async function readNostrExitBackup(
+  key: Uint8Array,
+  nostrSecretKey: Uint8Array,
+): Promise<{
+  backup: ArkadeEncryptedRecoveryBackup;
+  plaintext: ArkadeRecoveryBackupPlaintext;
+} | null> {
+  return decryptNostrBackupContent(
+    await fetchEncryptedBackupFromNostr(nostrSecretKey, NOSTR_BACKUP_D_TAG_EXIT),
+    key,
+  );
+}
+
+/**
+ * Pulls the exit branches named by the Nostr exit event into this device's
+ * branch store (#1630), so an exit works with the Arkade indexer gone. A
+ * missing or stale chunk only leaves its coins to the indexer path.
+ */
+async function restoreExitBranchesFromNostr(
+  key: Uint8Array,
+  nostrSecretKey: Uint8Array,
+): Promise<void> {
+  const repo = getArkadeExitCaptureStorage().virtualTxRepository;
+  if (!repo) return;
+  const exit = await readNostrExitBackup(key, nostrSecretKey);
+  const set = exit?.plaintext.exitBranchSet;
+  if (!set || !set.count || set.count > EXIT_BRANCH_MAX_CHUNKS) return;
+  const parts = await Promise.all(
+    Array.from({ length: set.count }, async (_, index) => {
+      const content = await fetchEncryptedBackupFromNostr(
+        nostrSecretKey,
+        `${NOSTR_BACKUP_D_TAG_EXIT_BRANCHES_PREFIX}${index}`,
+      ).catch((): null => null);
+      const chunk = decryptNostrBackupContent(content, key)?.plaintext.exitBranchChunk;
+      return chunk && chunk.id === set.id && chunk.index === index ? chunk.part : null;
+    }),
+  );
+  // All pieces or nothing: a set with a piece missing is not a backup.
+  const branches = unpackExitBranches(set.id, parts);
+  if (!branches) {
+    logRecoveryBackup(
+      "exitBranches",
+      {
+        status: "incomplete",
+        chunks: set.count,
+        missing: parts.filter((part) => part === null).length,
+      },
+      "WARN",
+    );
+    return;
+  }
+  const imported = await importExitBranches(repo, branches);
+  logRecoveryBackup("exitBranches", {
+    status: "restored",
+    chunks: set.count,
+    branches: branches.length,
+    imported,
+    omitted: Array.isArray(set.omitted) ? set.omitted.length : 0,
+  });
+}
+
+/** Fire-and-forget branch restore with its own copies of both keys. */
+function restoreExitBranchesInBackground(key: Uint8Array, nostrSecretKey: Uint8Array): void {
+  const keyCopy = key.slice();
+  const nostrCopy = nostrSecretKey.slice();
+  void restoreExitBranchesFromNostr(keyCopy, nostrCopy)
+    .catch((error) =>
+      logRecoveryBackup(
+        "exitBranches",
+        { status: "restore_failed", err: compactError(error).slice(0, 160) },
+        "WARN",
+      ),
+    )
+    .finally(() => {
+      zeroize(keyCopy);
+      zeroize(nostrCopy);
+    });
+}
+
+/**
+ * Whether this wallet's Nostr exit backup opens with the passkey PRF and
+ * belongs to this client key. Lets sign-in go on when the Nuri server cannot
+ * be asked (#1626): an Arkade account that backed up is a registered one.
+ */
+export async function hasArkadeNostrExitBackup(
+  prf: Uint8Array,
+  nostrSecretKey: Uint8Array,
+  clientPk33Hex: string,
+): Promise<boolean> {
+  const key = hkdfSha256(prf, KDF_SALT, utf8ToBytes(BACKUP_KEY_INFO), 32);
+  try {
+    const exit = await readNostrExitBackup(key, nostrSecretKey);
+    return (
+      !!exit &&
+      String(exit.plaintext.clientPk33 || "").toLowerCase() ===
+        String(clientPk33Hex || "").toLowerCase()
+    );
+  } catch {
+    return false;
+  } finally {
+    zeroize(key);
   }
 }
 
@@ -998,6 +1242,9 @@ async function uploadArkadeRecoveryBackupFromPlaintext(
     if (derived) {
       setCachedBackupKey(key, derived.credIdB64u);
     }
+    // Nostr is the exit path for when Nuri is gone, so it must not wait on (or
+    // be skipped by) the Nuri server upload below (#1636).
+    mirrorBackupToNostr(plaintext, key, backup);
     const assertion = cached?.assertion || (await identity.getSigningAssertion());
     const response = await arkadeRecoveryBackupUpload(assertion, backup);
     const summary = summarizeBackup(
@@ -1012,7 +1259,6 @@ async function uploadArkadeRecoveryBackupFromPlaintext(
       true,
     );
     lastUploadedStorageHash = storageContentHash(plaintext.storage.items);
-    mirrorBackupToNostr(plaintext, key, backup);
     logRecoveryBackup(source === "auto" ? "autoUpload" : "upload", {
       status: summary.status,
       source,
@@ -1056,11 +1302,22 @@ export async function decryptArkadeRecoveryBackupPasskeyCredPubkey(
   return { summary, passkeyCredPubkeyB64u: String(plaintext.passkeyCredPubkeyB64u || "") };
 }
 
+/**
+ * Restores this wallet's Arkade state from the Nuri server, or from its Nostr
+ * exit backup when the server can't give it (#1626), then pulls the captured
+ * exit branches from Nostr in the background (#1630). `nostrSecretKey` is the
+ * wallet-derived Nostr key; without it only the server is asked.
+ */
 export async function restoreArkadeRecoveryBackup(
   identity: ArkadeRemoteIdentity,
   credIdB64u?: string,
+  nostrSecretKey?: Uint8Array,
 ): Promise<{ summary: ArkadeRecoveryBackupSummary; passkeyCredPubkeyB64u: string }> {
-  const { backup, plaintext, summary } = await decryptStoredBackup(identity, true);
+  const { backup, plaintext, summary, source } = await decryptStoredBackup(
+    identity,
+    true,
+    nostrSecretKey,
+  );
   const storageItems = plaintext.storage.items.filter((item) =>
     isArkadeStorageKey(String(item.key || "")),
   );
@@ -1090,10 +1347,18 @@ export async function restoreArkadeRecoveryBackup(
   const restored = summarizeBackup("restored", backup, plaintext, null);
   logRecoveryBackup("restore", {
     status: restored.status,
+    source,
     items: storageItems.length,
     removed: currentKeys.length,
     previousMatch: summary.matchesCurrentStorage ? 1 : 0,
   });
+  if (nostrSecretKey) {
+    const branchKey = getCachedBackupKey();
+    if (branchKey) {
+      restoreExitBranchesInBackground(branchKey, nostrSecretKey);
+      zeroize(branchKey);
+    }
+  }
   return {
     summary: restored,
     passkeyCredPubkeyB64u: String(plaintext.passkeyCredPubkeyB64u || ""),

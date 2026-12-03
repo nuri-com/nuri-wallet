@@ -19,6 +19,16 @@ export function isWirexBankReady(snapshot: WirexCardSnapshot | null): boolean {
   return Boolean(snapshot?.iban?.iban);
 }
 
+// Receiving by bank transfer needs SOME account details: the euro IBAN or the
+// SWIFT account (#264). Sending stays on isWirexBankReady (SEPA needs the IBAN).
+// A blocked account withholds the SWIFT details (visibleSwiftBankDetails), so a
+// SWIFT-only blocked account has nothing to receive with; the IBAN gate keeps
+// its existing behaviour (the sheet explains the block).
+export function isWirexReceiveDetailsReady(snapshot: WirexCardSnapshot | null): boolean {
+  if (snapshot?.iban?.iban) return true;
+  return Boolean(!snapshot?.isAccountBlocked && snapshot?.swiftBank?.accountNumber);
+}
+
 /**
  * Approved, funds readable, and every card closed. The account works — it just
  * has no card, and unlike every other not-ready state nothing is on its way:
@@ -51,4 +61,32 @@ export function detailsSheetCardId(
 ): string | null {
   if (!snapshot?.cards.length) return null;
   return activeCardId ?? null;
+}
+
+/**
+ * The holder name the Card tab shows, or null. The name comes from the Wirex
+ * PROFILE, not from a card, so it survives closing the last card; without a card
+ * it would leave a lone "Name auf der Karte" row that reads as a broken card.
+ * The name stays on the bank tab, where it belongs to the account.
+ */
+export function cardTabHolderName(
+  cardId: string | null,
+  holderName: string | null | undefined,
+): string | null {
+  return cardId && holderName ? holderName : null;
+}
+
+/**
+ * Whether the sheet may offer "issue a new card". Only an account whose every
+ * card is closed gets it: the app shows one card, so a second card issued next
+ * to a working one is invisible to the user and still billed by Wirex as an
+ * inactive card. An account with a card closes it first instead.
+ */
+export function mayIssueNewCard(snapshot: WirexCardSnapshot | null): boolean {
+  return isAwaitingReplacementCard(snapshot);
+}
+
+/** With no card the Card tab offers only "issue a new card", when that action exists. */
+export function cardTabOffersIssueOnly(cardId: string | null, canIssueNewCard: boolean): boolean {
+  return !cardId && canIssueNewCard;
 }

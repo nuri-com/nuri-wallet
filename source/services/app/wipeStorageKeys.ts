@@ -10,6 +10,7 @@ import { WIREX_SNAPSHOT_CACHE_KEY } from "../wirex/WirexAccountService";
 import { USERNAME_CLAIM_REQUIRED_KEY } from "../../lib/auth/usernameClaimSentinel";
 import { V1_WALLET_MIGRATION_OLD_CREDENTIAL_ID_KEY } from "./V1WalletMigrationService";
 import { DEV_DEVICES_STORAGE_KEY } from "../notifications/DevDeviceRegistry";
+import { ESIM_RECORD_STORAGE_KEY } from "../esim/esimStorageKey";
 import {
   NOSTR_CONTACTS_CACHE_KEY,
   NOSTR_LAST_SEEN_CACHE_KEY,
@@ -22,6 +23,8 @@ import {
   NOSTR_SUPPORT_LAST_SYNC_CACHE_KEY,
   NOSTR_SUPPORT_PENDING_EVENTS_CACHE_KEY,
   NOSTR_CONTACT_PROTOCOLS_CACHE_KEY,
+  NOSTR_ADDRESS_BOOK_CACHE_KEY,
+  NOSTR_ADDRESS_BOOK_DISMISSED_KEY,
 } from "../../lib/nostr/storage";
 
 export const WIPE_EXTRA_STORAGE_KEYS: string[] = [
@@ -47,12 +50,15 @@ export const WIPE_EXTRA_STORAGE_KEYS: string[] = [
   NOSTR_SUPPORT_LAST_SYNC_CACHE_KEY,
   NOSTR_SUPPORT_PENDING_EVENTS_CACHE_KEY,
   NOSTR_CONTACT_PROTOCOLS_CACHE_KEY,
+  NOSTR_ADDRESS_BOOK_CACHE_KEY,
+  NOSTR_ADDRESS_BOOK_DISMISSED_KEY,
   "wallet_mode", // legacy persisted flag; source module removed, key still wiped
   USERNAME_CLAIM_REQUIRED_KEY,
   DEV_DEVICES_STORAGE_KEY,
+  ESIM_RECORD_STORAGE_KEY,
 ];
 
 // NOTE: this list is passed to `wipeAllKeychainData`, which only resets Keychain
 // entries — AsyncStorage is untouched by it. Anything living in AsyncStorage has
 // to be cleared explicitly at the reset call sites (see
-// `clearPushNotificationStorage`, `PendingPurchasesStore.clear`).
+// `clearPushNotificationStorage`, `dropRetiredStores`).

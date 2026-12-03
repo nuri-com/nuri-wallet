@@ -1,12 +1,14 @@
-import { createPublicClient, createWalletClient, encodeFunctionData, http, type Chain } from "viem";
+import { createPublicClient, createWalletClient, encodeFunctionData, type Chain } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { arbitrum, avalanche, base, bsc, gnosis, mainnet, optimism, polygon } from "viem/chains";
 import { bytesToHex, zeroize } from "../../lib/crypto";
 import { getPrivateKey } from "../../lib/secureKeyStorage";
 import { getBaseViemTransport } from "../../lib/rpc/baseRpc";
-import { getChainRpcUrl } from "../../lib/rpc/chainRpc";
+import { getChainTransport } from "../../lib/rpc/chainRpc";
 import type { ChainId } from "../../lib/tokens";
+import { ensureBaseMainnetGas } from "../base/BaseTokenTransferService";
 import type { ParsedSwapActionTx } from "./SwapKitService";
+import { ethereumFees } from "./ethereumFees";
 import { swapGasLimit } from "./swapGasLimit";
 import {
   assertEvmCallBoundToRoute,
@@ -267,55 +269,91 @@ export async function signAndBroadcastSwapKitEvmTx(
   // http() falls back to the chain's public endpoint with no timeout and no
   // retries — on Arbitrum that is what turns a sweep into three "attempt ended
   // without any funds moving" failures, which the server then blocks for 6h.
-  const rpcUrl = parsed.chainId === base.id ? undefined : getChainRpcUrl(parsed.chainId as ChainId);
+  // Both fail over to the chain's public node only if the paid RPC throws
+  // before it has answered anything; the one shared transport keeps every
+  // read and broadcast of this action (approval included) on one provider.
   const transport =
     parsed.chainId === base.id
-      ? getBaseViemTransport()
-      : http(rpcUrl, { retryCount: 2, timeout: 10_000 });
+      ? getBaseViemTransport(undefined, { singleProvider: true })
+      : getChainTransport(
+          parsed.chainId as ChainId,
+          { retryCount: 2, timeout: 10_000 },
+          { singleProvider: true },
+        );
   const publicClient = createPublicClient({ chain, transport });
   const walletClient = createWalletClient({ chain, transport, account });
-  const send = (tx: { to: `0x${string}`; data: `0x${string}`; gas: bigint }) =>
+  type Fees = Awaited<ReturnType<typeof ethereumFees>>;
+  const send = (tx: { to: `0x${string}`; data: `0x${string}`; gas: bigint }, fees: Fees) =>
     walletClient.sendTransaction({
       account,
       chain,
       ...tx,
+      ...fees,
     } as unknown as Parameters<typeof walletClient.sendTransaction>[0]);
 
   // Exact server-requested allowance for the contract called next. The parser
   // already guarantees spender === transaction target and native value === 0.
   if (parsed.approval) {
     const approval = parsed.approval;
-    const sendApprove = async (amount: bigint): Promise<void> => {
-      const data = encodeFunctionData({
+    const approveData = (amount: bigint) =>
+      encodeFunctionData({
         abi: ERC20_APPROVE_ABI,
         functionName: "approve",
         args: [approval.spender, amount],
       });
-      const gas = await publicClient.estimateGas({
+    const estimateApprove = (amount: bigint, blockNumber?: bigint) =>
+      publicClient.estimateGas({
         account,
         to: approval.token,
-        data,
+        data: approveData(amount),
+        ...(blockNumber !== undefined ? { blockNumber } : {}),
       });
-      const approveHash = await send({ to: approval.token, data, gas });
+    // Returns the block the approval landed in.
+    const sendApprove = async (amount: bigint, gas: bigint): Promise<bigint> => {
+      const approveHash = await send(
+        { to: approval.token, data: approveData(amount), gas },
+        await ethereumFees(publicClient, parsed.chainId),
+      );
       const receipt = await publicClient.waitForTransactionReceipt({ hash: approveHash });
       if (receipt.status !== "success") {
         throw new Error(`Sweep approval reverted onchain: ${approveHash}`);
       }
+      return receipt.blockNumber;
     };
 
-    const allowanceCall = await publicClient.call({
-      to: approval.token,
-      data: encodeFunctionData({
-        abi: ERC20_ALLOWANCE_ABI,
-        functionName: "allowance",
-        args: [account.address, approval.spender],
-      }),
-    });
-    const allowance = BigInt(allowanceCall.data ?? "0x0");
+    const readAllowance = async (blockNumber?: bigint): Promise<bigint> => {
+      const result = await publicClient.call({
+        to: approval.token,
+        data: encodeFunctionData({
+          abi: ERC20_ALLOWANCE_ABI,
+          functionName: "allowance",
+          args: [account.address, approval.spender],
+        }),
+        ...(blockNumber !== undefined ? { blockNumber } : {}),
+      });
+      const data = result.data;
+      return !data || data === "0x" ? 0n : BigInt(data);
+    };
+    const allowance = await readAllowance();
     if (allowance !== approval.amount) {
       bounds?.onApproving?.();
-      if (allowance !== 0n) await sendApprove(0n);
-      await sendApprove(approval.amount);
+      if (allowance === 0n) {
+        await sendApprove(approval.amount, await estimateApprove(approval.amount));
+      } else {
+        const resetBlock = await sendApprove(0n, await estimateApprove(0n));
+        // Read AND estimate at the reset's block. A load-balanced RPC can answer
+        // one request from a caught-up node and the next from a lagging one, and
+        // an approval priced against the old nonzero allowance runs out of gas.
+        // A node without that block errors and is retried; there is no fallback
+        // to an unpinned estimate.
+        const gas = await simulateUntilStateCatchesUp(async () => {
+          if ((await readAllowance(resetBlock)) !== 0n) {
+            throw new Error("The allowance reset is not visible on the current RPC yet.");
+          }
+          return estimateApprove(approval.amount, resetBlock);
+        });
+        await sendApprove(approval.amount, gas);
+      }
     }
   }
 
@@ -343,8 +381,29 @@ export async function signAndBroadcastSwapKitEvmTx(
     });
     return swapGasLimit(parsed.gasLimit, estimated);
   });
+  // A Base swap is paid from the wallet's own ETH, and the node refuses the
+  // broadcast unless the balance covers the whole gas limit at the maximum fee,
+  // whatever the swap ends up using. The background top-up only looks at the
+  // cost of a plain token send, so a wallet holding a little ETH was never
+  // topped up and failed every route with a large limit (2026-11-11: 39.4
+  // micro-ETH held, 3,056,975 gas at 0.0132 gwei = 40.4 needed, twice). Ask the
+  // faucet for exactly this call, with a quarter of headroom for a fee that
+  // moves before the send. A failed read or a refused top-up changes nothing:
+  // the send below stays the verdict.
+  if (parsed.chainId === base.id) {
+    try {
+      const { maxFeePerGas } = await publicClient.estimateFeesPerGas();
+      await ensureBaseMainnetGas(account.address, {
+        awaitConfirmation: true,
+        minWei: (gas * maxFeePerGas * 5n) / 4n,
+      });
+    } catch {}
+  }
+  // Fees are read before the STARTED marker: an interrupted read must leave an
+  // unsent action retryable, not marked as broadcast.
+  const fees = await ethereumFees(publicClient, parsed.chainId);
   await bounds?.onBeforeBroadcast?.();
-  const hash = await send({ to: parsed.to, data: parsed.data, gas });
+  const hash = await send({ to: parsed.to, data: parsed.data, gas }, fees);
   await bounds?.onBroadcast?.(hash);
   try {
     const receipt = await publicClient.waitForTransactionReceipt({ hash });

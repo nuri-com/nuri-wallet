@@ -193,6 +193,7 @@ export async function claimArkadeLnurlUsernameForCredId(
     registered: true,
     lightningAddress: `${normalized}@nuri.com`,
     evmAddress: null,
+    evmAddressVerified: false,
     arkadeAddress: null,
     btcAddress: null,
     email: null,
@@ -202,6 +203,8 @@ export async function claimArkadeLnurlUsernameForCredId(
     maxSendableMsat: 0,
     hasPublishedInvoice: false,
     invoiceExpiresAtMs: 0,
+    invitedBy: null,
+    invitees: [],
   };
   return status;
 }

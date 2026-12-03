@@ -1,5 +1,5 @@
-// biome-ignore lint/correctness/noUnusedImports: React needed for JSX fragments
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useSyncExternalStore } from "react";
+import { resumeArkadeExitIfStarted } from "./services/arkade/ArkadeExitService";
 import { View, StyleSheet, Platform, Linking, AppState } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
@@ -15,6 +15,8 @@ import { View as DsView } from "@ds";
 import UnifiedHomeScreen from "./screens/home/UnifiedHomeScreen";
 import { openHomeRail } from "./screens/home/rails";
 import Wirex3dsApprovalHost from "./screens/wirex/Wirex3dsApprovalHost";
+import { ENS_PARENT_DOMAIN } from "./config/constants";
+import { applyVerifiedHomeHandle } from "./screens/home/homeIdentity";
 import PaymentReceivedModal from "./screens/bitcoin/components/PaymentReceivedModal";
 import { useArkadeReceiveUnlockMonitor } from "./screens/bitcoin/hooks/useArkadeReceiveUnlock";
 import { ARKADE_OPEN_UNLOCK_WALLET_EVENT } from "./services/arkade/ArkadeReceiveUnlockService";
@@ -23,7 +25,14 @@ import { resumeSwapKitV2Orders } from "./services/swapkit/SwapKitV2PendingTracke
 import { runLegacyArkadeRefunds } from "./services/swapkit/SwapKitLegacyArkadeRefundRunner";
 import { discardUnsignedV2CommitIntents } from "./services/swapkit/SwapKitV2OrderStore";
 import { observeAppViewportHeight } from "./lib/web/appViewportHeight";
-import { hydrateAndResumeMercuryoOrders } from "./services/mercuryo/MercuryoPendingTracker";
+import { revealFocusedField } from "./lib/web/focusedFieldReveal";
+import { installDocumentPanGuard } from "./lib/web/documentPanGuard";
+import { useFinePointer } from "./lib/web/finePointer";
+import { parsePayIntent } from "./lib/pay/payIntent";
+import { queuePayIntent } from "./lib/pay/payIntentStore";
+import { payLinkBrowserUrl } from "./lib/pay/payAppHandoff";
+import { PAY_LINK_ORIGIN } from "./config/endpoints";
+import { dropRetiredStores } from "./services/app/retiredStores";
 import {
   DEBUG_UI_ENABLED,
   DebugArkadeModal,
@@ -47,6 +56,7 @@ import {
   storeBitcoinAddress,
   storeEthereumAddress,
   hasStoredKey,
+  hasNostrPrivateKey,
   hasCompletedWalletBootstrap,
   unlockWalletKeys,
   getAuthData,
@@ -56,20 +66,27 @@ import {
   abortAppLock,
   addWalletUnlockedListener,
 } from "./lib/secureKeyStorage";
+import { isMissingPrfError } from "./lib/auth/passkeyErrorClassification";
+import { commitRestoreIdentity } from "./services/auth/RestoreIdentityCommit";
 import { USERNAME_CLAIM_REQUIRED_KEY } from "./lib/auth/usernameClaimSentinel";
 import {
   parsePasskeyUsernamePath,
   shouldWipeForPasskeySwitch,
 } from "./lib/auth/passkeyUsernameLink";
-import { parsePayLinkPath } from "./lib/pay/payLinkPath";
-import PayLinkScreen from "./screens/pay/PayLinkScreen";
-import { PayWalletProvider } from "./lib/pay/payWallet";
+import { parsePayLinkPath, payLinkUrl } from "./lib/pay/payLinkPath";
+import { parseInviteLinkPath } from "./lib/referral/inviteLink";
+import {
+  consumePendingReferrer,
+  getPendingReferrer,
+  rememberReferrer,
+} from "./lib/referral/pendingReferrer";
 import { zeroize } from "./lib/crypto";
 import { authStateManager } from "./services/auth/AuthStateService";
 import { getWalletPasskeyAssertion } from "./services/auth/PasskeyNativeModuleService";
 import {
-  bootstrapWalletFromPrf,
+  deriveWalletRootsFromPrf,
   persistBootstrappedKeys,
+  persistSwapKitHtlcRootsFromPrf,
 } from "./services/auth/PasskeyPrfWalletBootstrapService";
 import { initializeNetworkLogging } from "./services/logging/NetworkLogger";
 import { startNetworkMonitor, stopNetworkMonitor } from "./services/app/NetworkStatusService";
@@ -100,18 +117,30 @@ import {
   stopSupportUnreadSync,
 } from "./services/nostr/NostrUnreadSync";
 import { homeCurrencyService } from "./lib/currency/HomeCurrencyService";
+import { balanceUnitService } from "./lib/currency/balanceUnit";
+import { heldCurrencyService } from "./lib/currency/HeldCurrencyService";
 import { useAppLocale } from "./lib/i18n/useAppLocale";
 import { initializeLanguagePreference } from "./services/app/LanguagePreferenceService";
 import {
   bootstrapBitcoinOnLogin,
   hydrateBitcoinOnUnlock,
 } from "./services/bitcoin/BitcoinBootstrapService";
+import {
+  decideRestoreClientMatch,
+  recoveryStatusFromNostrBackupProof,
+  restoreClientMatchDiagnostic,
+} from "./lib/auth/restoreClientMatch";
 import { arkadeRecoveryStatusForCredId } from "./services/arkade/ArkadeCredIdAccountService";
 import { arkadeBootstrapClaimRegister, arkadeInfo } from "./services/arkade/ArkadeApiService";
 import { ArkadeRemoteIdentity } from "./services/arkade/ArkadeRemoteIdentity";
 import { getOrCreateArkadeIdentity } from "./services/arkade/internal/identity";
 import {
+  receiveOwnerCredId,
+  signEvmBindingIfUnlocked,
+} from "./services/arkade/internal/evmBindingSignature";
+import {
   restoreArkadeRecoveryBackup,
+  hasArkadeNostrExitBackup,
   isArkadeRecoveryBackupNotFoundError,
   primeRecoveryBackupKeyFromPrf,
   runLazyCredPubkeyBackfill,
@@ -126,6 +155,7 @@ import {
   claimArkadeLnurlUsername,
   getArkadeLnurlStatusPersisted,
   getArkadeLnurlStatusSnapshot,
+  refreshWalletUsernameFromServer,
 } from "./services/arkade/ArkadeLnurlService";
 import { WIREX_READ_SESSION_MINTED_EVENT, wirexService } from "./services/wirex/WirexService";
 import { wirexAccountService } from "./services/wirex/WirexAccountService";
@@ -133,24 +163,22 @@ import {
   initWirexProvisioningRepair,
   resetWirexProvisioningRepair,
 } from "./services/wirex/WirexProvisioningRepairService";
+import {
+  resetEvmAddressProof,
+  runEvmAddressProof,
+} from "./services/arkade/ArkadeEvmAddressProofService";
 import UsernameOnboardingScreen from "./screens/onboarding/UsernameOnboardingScreen";
 import V1WalletMigrationScreen from "./screens/migration/V1WalletMigrationScreen";
 import { t } from "./lib/i18n";
 import { checkMustUpdateForVersion, getBundleAppVersion } from "./services/app/AppUpdateService";
-import { performFactoryReset } from "./services/app/FactoryResetService";
-import {
-  hasAbortedTeardown,
-  requestUserLogout,
-  requestWalletReplacement,
-} from "./services/app/UserLogoutService";
-import LogoutConfirmSheet from "./components/LogoutConfirmSheet";
+import { finishPendingLogout, performFactoryReset } from "./services/app/FactoryResetService";
+import { requestWalletReplacement } from "./services/app/UserLogoutService";
 import {
   SOFT_LOGOUT_RELAUNCH_SENTINEL_KEY,
   WIREX_FORCED_RELOGIN_DONE_KEY,
   performSoftLogoutForRelogin,
 } from "./services/app/SoftLogoutService";
 import PleaseUpdateAppModal from "./components/PleaseUpdateAppModal";
-import GenericSuccessModal from "./components/GenericSuccessModal";
 import { logWithId, LOG_EMOJI } from "./lib/OperationLogUtils";
 import { IOS_APP_STORE_URL } from "./config/constants";
 import { SWAPKIT_ENABLED } from "./config/network";
@@ -162,7 +190,11 @@ import {
 import { SUPPORT_PUBKEY } from "./lib/nostr/unread";
 import { setPendingCardDetail } from "./lib/cardDetailIntent";
 import {
-  FACTORY_RESET_SCREEN,
+  isPaymentJourneyActive,
+  mayAutoOpenUnlock,
+  subscribePaymentJourney,
+} from "./lib/pay/paymentJourney";
+import {
   NURI_INTERNAL_LINK_PATTERN,
   SHOW_CARD_NUMBER_SCREEN,
   SHOW_IBAN_SCREEN,
@@ -180,6 +212,7 @@ installAlertSuppression();
 const BIOMETRIC_SETUP_MESSAGE = () => t("screen.App.biometricSetupMessage");
 const LOCK_SCREEN_SETUP_MESSAGE = () => t("screen.App.lockScreenSetupMessage");
 const PASSCODE_AUTH_UNSUPPORTED_MESSAGE = () => t("screen.App.passcodeAuthUnsupportedMessage");
+const PASSKEY_PRF_UNSUPPORTED_MESSAGE = () => t("screen.App.passkeyPrfUnsupportedMessage");
 // Returning to the foreground re-locks only if the app was backgrounded for at
 // least this long. A quick hop out (e.g. copying an address) returns within the
 // grace window and skips the Face ID prompt; longer absences re-lock.
@@ -191,12 +224,35 @@ function initialPasskeyUsername(): string | null {
   return parsePasskeyUsernamePath(window.location.pathname);
 }
 
-// `/pay/@username` is a link handed to strangers, so it is read once at mount
-// and never cleared from the address bar: unlike a passkey claim there is
-// nothing session-bound about it, and a reload must land on the same page.
+// `/pay/@username` is a link handed to strangers. The page lives on its own
+// origin now (pay-page/, PAY_LINK_ORIGIN), so an old link that still reaches
+// the wallet is sent there as `pay.nuri.com/username`, query unchanged. The
+// edge worker already redirects it; this covers a shell the browser had cached.
 function initialPayLinkUsername(): string | null {
   if (Platform.OS !== "web" || typeof window === "undefined") return null;
   return parsePayLinkPath(window.location.pathname);
+}
+
+// The signed-in half of a payment link: `/?pay=@username&to=…&amount=…`, which
+// is where the pay page hands an installed PWA (same-origin navigation stays in
+// the app window) and what the native deep link `nuri://pay/@username` carries.
+// Queued rather than held in state because the home that opens on it mounts
+// after the sign-in, unlock and passkey steps, and only the home can show it.
+function queueInitialPayIntent(): void {
+  if (Platform.OS !== "web" || typeof window === "undefined") return;
+  const intent = parsePayIntent(window.location.pathname, window.location.search);
+  if (intent) queuePayIntent(intent);
+}
+
+// `/invite/@username` or `/invite/username`: keep the inviter for this device's
+// username claim, then drop the link from the address bar so a refresh opens
+// the plain app. Nothing else changes: the visitor gets the normal welcome.
+function rememberInitialInviteLink(): void {
+  if (Platform.OS !== "web" || typeof window === "undefined") return;
+  const referrer = parseInviteLinkPath(window.location.pathname);
+  if (!referrer) return;
+  void rememberReferrer(referrer).catch(() => {});
+  window.history?.replaceState?.(null, "", "/");
 }
 
 // Drop the `/@username` link from the address bar. Clearing only the React state
@@ -208,8 +264,7 @@ function clearPasskeyUsernameLocation(): void {
   window.history?.replaceState?.(null, "", "/");
 }
 
-// The faces the DS is drawn in. Shared, because both roots below need them
-// loaded before anything renders and neither may wait on the other's state.
+// The faces the DS is drawn in, loaded before anything renders.
 const APP_FONTS = {
   Inter_400Regular,
   Inter_500Medium,
@@ -253,51 +308,53 @@ function redactDeepLinkForLog(url: string): Record<string, unknown> {
 
 // The app root, and the one decision taken before a wallet exists.
 //
-// `/pay/@username` is a public page a stranger opens, so it may not merely
-// replace what WalletApp renders — WalletApp must never mount. Its init effect
-// reads secureKeyStorage, unlocks keys, starts the signed-in services and, on a
-// browser that holds a pre-Wirex wallet, reaches performSoftLogoutForRelogin(),
-// which deletes local wallet state. Opening someone else's payment link must
-// cost a visitor nothing, so the split sits above the component owning those
-// effects rather than inside its render.
+// `/pay/@username` belongs to the pay page's own origin, so WalletApp must
+// never mount for it. Its init effect reads secureKeyStorage, unlocks keys,
+// starts the signed-in services and, on a browser that holds a pre-Wirex
+// wallet, reaches performSoftLogoutForRelogin(), which deletes local wallet
+// state. Opening someone else's payment link must cost a visitor nothing, so
+// the split sits above the component owning those effects.
 export default function App() {
-  const [payLinkUsername] = useState(initialPayLinkUsername);
-  // The app's own frame on the web, installed HERE rather than in `WalletApp`:
-  // `#root` is one element shared by every route, so the height the browser is
-  // actually showing has to be written for the payment-link page too (a page for
-  // strangers on the same locked document, and one that fits a keypad and a
-  // footer into it). `#root` takes its height from this custom property
-  // (lib/web/appViewportHeight): Safari's toolbar moves the live layout viewport,
+  const [payLinkUsername] = useState(() => {
+    const username = initialPayLinkUsername();
+    // Read during this first render, before the home that shows it can mount.
+    if (!username) {
+      queueInitialPayIntent();
+      rememberInitialInviteLink();
+    }
+    return username;
+  });
+  // The app's own frame on the web. `#root` takes its height from this custom
+  // property (lib/web/appViewportHeight): Safari's toolbar moves the live layout viewport,
   // and a screen sized for the wrong one hides its bottom rows under the browser
   // chrome with no gesture able to reach them (#1372). No-op on native.
-  useEffect(() => observeAppViewportHeight(typeof window === "undefined" ? undefined : window), []);
-  return payLinkUsername ? <PayLinkApp username={payLinkUsername} /> : <WalletApp />;
-}
-
-// The pay page's own root: fonts and the DS shell, nothing else. No auth, no
-// key storage, no balance drivers, no currency service — a page for strangers
-// touches none of them.
-function PayLinkApp({ username }: { username: string }) {
-  const [fontsLoaded] = useFonts(APP_FONTS);
-  if (!fontsLoaded) return null;
-  return (
-    <GestureHandlerRootView style={styles.gestureRoot}>
-      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-        <DsOverlayRoot>
-          <DsView chrome="canvas" direction="column" align="stretch" fill="grow-shrink">
-            <StatusBar style="dark" translucent backgroundColor="transparent" />
-            <DsView fill="grow-shrink">
-              {/* The wallet picker (RainbowKit + wagmi) exists on the pay
-                  page only; the signed-in wallet never mounts it. */}
-              <PayWalletProvider>
-                <PayLinkScreen username={username} />
-              </PayWalletProvider>
-            </DsView>
-          </DsView>
-        </DsOverlayRoot>
-      </SafeAreaProvider>
-    </GestureHandlerRootView>
+  useEffect(
+    () =>
+      observeAppViewportHeight(typeof window === "undefined" ? undefined : window, () => {
+        revealFocusedField(document, (element) => getComputedStyle(element as Element).overflowY);
+      }),
+    [],
   );
+  // With the keyboard open the browser can still pan the whole locked page
+  // (lib/web/documentPanGuard): a drag that no app scroller can take is
+  // cancelled, so a screen that fits does not move. No-op on native.
+  useEffect(
+    () =>
+      installDocumentPanGuard(
+        typeof document === "undefined" ? undefined : (document as never),
+        (element) => {
+          const style = getComputedStyle(element as unknown as Element);
+          return { x: style.overflowX, y: style.overflowY };
+        },
+      ),
+    [],
+  );
+  useEffect(() => {
+    if (!payLinkUsername) return;
+    const link = payLinkUrl(PAY_LINK_ORIGIN, payLinkUsername);
+    if (link) window.location.replace(`${link}${window.location.search}`);
+  }, [payLinkUsername]);
+  return payLinkUsername ? null : <WalletApp />;
 }
 
 function WalletApp() {
@@ -313,15 +370,6 @@ function WalletApp() {
   // only name the home screen can greet on its very first frame. Everything
   // else has to wait for the LNURL status fetch that the login bootstrap runs.
   const [signedInHandle, setSignedInHandle] = useState<string | null>(null);
-  // A teardown aborted part-way (see UserLogoutService): the device is neither
-  // signed in nor wiped. Nothing may present itself as a usable session until a
-  // retry completes, so this owns the app root, not the flow that triggered it.
-  const [teardownBlocked, setTeardownBlocked] = useState(hasAbortedTeardown);
-  const [teardownRetryBusy, setTeardownRetryBusy] = useState(false);
-  // The factory-reset deep link arrives unauthenticated — anything that can open
-  // a URL can send it — so it only asks. The wipe waits for the confirmation the
-  // sheet collects.
-  const [factoryResetConfirmVisible, setFactoryResetConfirmVisible] = useState(false);
   const [currencyReady, setCurrencyReady] = useState(false);
   const appLocale = useAppLocale();
   const [isSignedInWithPRF, setIsSignedInWithPRF] = useState(false);
@@ -338,7 +386,6 @@ function WalletApp() {
   // whatever the user has open.
   const [updateModalVisible, setUpdateModalVisible] = useState(false);
   const [updateModalVersion, setUpdateModalVersion] = useState<string | null>(null);
-  const [showGenericSuccess, setShowGenericSuccess] = useState(false);
   const [debugHubVisible, setDebugHubVisible] = useState(false);
   const [showNostrChat, setShowNostrChat] = useState(false);
   const [supportAutoMessage, setSupportAutoMessage] = useState<string | undefined>(undefined);
@@ -370,8 +417,6 @@ function WalletApp() {
   } | null>(null);
   const debugOpenTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const [biometricLockVisible, setBiometricLockVisible] = useState(false);
-  // When opened via the factory-reset deep link, the lock must not auto-unlock
-  // (which would dismiss it before the user can reach Delete wallet).
   const [supportDumpVisible, setSupportDumpVisible] = useState(false);
   const [isAppActive, setIsAppActive] = useState(() => AppState.currentState === "active");
   const isDesktopWeb = useIsDesktopWeb();
@@ -399,6 +444,12 @@ function WalletApp() {
     // raise Face ID for a background check. Once per launch, and it self-limits
     // to accounts that are actually missing something.
     initWirexProvisioningRepair();
+    // Same reason: signing the EVM address proof (#1708) reads the EVM key,
+    // silent from the warm cache.
+    runEvmAddressProof();
+    // A started emergency withdrawal (#1627) keeps going: it needs no key and
+    // no prompt, only the app running to send each step once the last confirms.
+    void resumeArkadeExitIfStarted().catch(() => {});
   }, []);
 
   useEffect(
@@ -476,16 +527,6 @@ function WalletApp() {
   }, []);
 
   useEffect(() => {
-    const off = EventBus.on("ui:showGenericSuccess", () => {
-      try {
-        console.log("[SuccessModal] App received ui:showGenericSuccess");
-        setShowGenericSuccess(true);
-      } catch {}
-    });
-    return off;
-  }, []);
-
-  useEffect(() => {
     if (didRunMustUpdateCheck) return;
     didRunMustUpdateCheck = true;
 
@@ -548,16 +589,31 @@ function WalletApp() {
     isWaitingForNetwork,
   });
 
+  // A renewal-only offer shows the "Access wallet" lock screen; over a scanned
+  // payment that reads as the wallet asking for access again and races the
+  // payment's own approval. It waits until the payment screens close (#1978).
+  const paymentJourneyActive = useSyncExternalStore(
+    subscribePaymentJourney,
+    isPaymentJourneyActive,
+    isPaymentJourneyActive,
+  );
+  const unlockMayAutoOpen = mayAutoOpenUnlock(unlockState.actionableItems, paymentJourneyActive);
+
   useEffect(() => {
     if (unlockState.actionableCount <= 0) {
       setShowArkadeUnlockWallet(false);
       setSuppressArkadeUnlockAutoOpen(false);
       return;
     }
-    if (unlockState.status !== "running" && !suppressArkadeUnlockAutoOpen) {
+    if (unlockState.status !== "running" && !suppressArkadeUnlockAutoOpen && unlockMayAutoOpen) {
       setShowArkadeUnlockWallet(true);
     }
-  }, [unlockState.actionableCount, unlockState.status, suppressArkadeUnlockAutoOpen]);
+  }, [
+    unlockState.actionableCount,
+    unlockState.status,
+    suppressArkadeUnlockAutoOpen,
+    unlockMayAutoOpen,
+  ]);
 
   const closeArkadeUnlockWallet = useCallback(() => {
     setSuppressArkadeUnlockAutoOpen(true);
@@ -579,25 +635,25 @@ function WalletApp() {
   // is what finishes it — or, once its order is provably dead, recovers the USDC
   // the hub already delivered. Idempotent: in-flight orders are deduped.
   useEffect(() => {
-    if (!isSignedInWithPRF || !isAppActive || biometricLockVisible || teardownBlocked) return;
-    // v2 orders resume on every signed-in foreground. A commit intent from an
-    // earlier launch never got its reply, so nothing was signed for it: it is
-    // dropped (the user asks again), then the tracker drives every real order.
+    if (!isSignedInWithPRF || !isAppActive || biometricLockVisible) return;
+    // v2 orders resume on every signed-in foreground. An intent whose reply
+    // named an order this device could not record is adopted first; any other
+    // intent from an earlier launch never got its reply, so nothing was signed
+    // for it: it is dropped (the user asks again), then the tracker drives
+    // every real order.
     void discardUnsignedV2CommitIntents()
       .catch(() => {})
       .finally(() => void resumeSwapKitV2Orders());
     // Sats still locked in a pre-v2 Satora Arkade swap come back here: the
     // due refund is signed with the swap key and paid to this wallet.
     if (SWAPKIT_ENABLED) void runLegacyArkadeRefunds();
-  }, [isSignedInWithPRF, isAppActive, biometricLockVisible, teardownBlocked]);
+  }, [isSignedInWithPRF, isAppActive, biometricLockVisible]);
 
-  // Mercuryo checkout runs in the OS browser, so a purchase is only observable
-  // through the provider's status endpoint. Resuming on every foreground is what
-  // lets a purchase survive the sheet closing or the app being killed mid-checkout.
+  // Rows an older version left in stores of removed features can never finish:
+  // they are deleted, never shown as pending.
   useEffect(() => {
-    if (!isSignedInWithPRF || !isAppActive) return;
-    void hydrateAndResumeMercuryoOrders();
-  }, [isSignedInWithPRF, isAppActive]);
+    void dropRetiredStores().catch(() => {});
+  }, []);
 
   // One read at launch seeds the support badge; every later refresh rides the
   // foreground sync started in the AppState handler above.
@@ -775,15 +831,39 @@ function WalletApp() {
     // Auto-open Welcome (sign-in) WebView on launch if not signed in
     (async () => {
       try {
-        // The stored language and display currency apply before the first
-        // frame, so nothing renders in the device language and then flips.
-        await Promise.all([homeCurrencyService.initialize(), initializeLanguagePreference()]);
+        // The stored language, display currency and cash currency apply before
+        // the first frame, so nothing renders in the device language and then
+        // flips. The cash currency never follows the display one (it is purely
+        // display), so the two load side by side.
+        await Promise.all([
+          homeCurrencyService.initialize(),
+          heldCurrencyService.initialize(),
+          balanceUnitService.initialize(),
+          initializeLanguagePreference(),
+        ]);
         setCurrencyReady(true);
+        // A logout whose wipe was not verified is finished before anything
+        // reads the keychain: the old wallet never opens again, and the device
+        // starts on the welcome screen either way.
+        if ((await finishPendingLogout()) !== "none") {
+          setShowWelcome(true);
+          return;
+        }
         await authStateManager.initialize();
         const authSnapshot = authStateManager.getState();
         const storedUsername = authSnapshot.walletUsername?.trim().toLowerCase() || "";
         if (storedUsername) {
           setSignedInHandle(storedUsername);
+          // The stored name is only written at signup or on a live status read,
+          // so a rename on the server would never reach this device. Recheck it
+          // in the background without holding up startup.
+          const startCredId = authSnapshot.walletPublicKeys?.walletPasskeyCredIdB64u;
+          void refreshWalletUsernameFromServer().then((renamed) => {
+            // Not after a logout or account switch that landed meanwhile.
+            const sameWallet =
+              authStateManager.getState().walletPublicKeys?.walletPasskeyCredIdB64u === startCredId;
+            if (renamed && sameWallet) setSignedInHandle(renamed);
+          });
         } else {
           // One-time migration for installs created before username became part
           // of authenticated state. The old LNURL snapshot may still carry the
@@ -981,6 +1061,32 @@ function WalletApp() {
         const screen = segments[0] ?? "";
 
         switch (screen) {
+          // A payment link opened in the app: the home opens the confirm screen
+          // for that person (`?to=` picks the currency, `?amount=` the figure).
+          case "pay": {
+            const [payPath = "", payQuery = ""] = path.split("?");
+            const intent = parsePayIntent(`/${payPath}`, payQuery ? `?${payQuery}` : "");
+            if (intent) {
+              void (async () => {
+                // The app pays a link from this device's wallet. With none here
+                // it could only show sign-in, so the link goes back to the pay
+                // page, marked so the page does not hand it over again (#1814).
+                if (!(await hasStoredKey("ethereum"))) {
+                  void Linking.openURL(payLinkBrowserUrl(intent, PAY_LINK_ORIGIN)).catch(() => {});
+                  return;
+                }
+                queuePayIntent(intent);
+                EventBus.emit("pay:intent", intent);
+              })();
+            }
+            break;
+          }
+          // Someone's invite: kept for this device's username claim.
+          case "invite": {
+            const referrer = parseInviteLinkPath(`/${screenPath}`);
+            if (referrer) void rememberReferrer(referrer).catch(() => {});
+            break;
+          }
           case "bitcoin":
             openHomeRail("arkade");
             break;
@@ -1008,17 +1114,6 @@ function WalletApp() {
             break;
           case V1_WALLET_MIGRATION_SCREEN:
             EventBus.emit("nav:openV1WalletMigrationScreen");
-            break;
-          case FACTORY_RESET_SCREEN:
-            // Opens the logout confirmation; confirming wipes the wallet and
-            // reloads to the welcome screen. The link cannot do the wiping
-            // itself: `nuri://` is an unauthenticated custom scheme, so any app,
-            // page or support message that can open a URL could otherwise
-            // destroy this device's key material without the user agreeing to
-            // it. The sheet is the only thing that reaches requestUserLogout.
-            setShowNostrChat(false);
-            resetMainScreensUi();
-            setFactoryResetConfirmVisible(true);
             break;
           default:
             console.log("[App:handleDeepLink] Unknown deep link screen:", screen);
@@ -1060,7 +1155,6 @@ function WalletApp() {
     setDebugHubVisible(false);
     setSupportDumpVisible(false);
     setUpdateModalVisible(false);
-    setShowGenericSuccess(false);
     setShowWelcome(false);
     try {
       resetMainScreensUi();
@@ -1164,7 +1258,10 @@ function WalletApp() {
     // being signed in is the point at which key material is available there. The
     // repair itself is latched once per launch, so the two call sites cannot both
     // run it.
-    if (Platform.OS === "web") initWirexProvisioningRepair();
+    if (Platform.OS === "web") {
+      initWirexProvisioningRepair();
+      runEvmAddressProof();
+    }
     return () => {
       offTokenChange();
       offSessionMinted();
@@ -1195,6 +1292,9 @@ function WalletApp() {
     // The once-per-launch provisioning check is latched per account, so release
     // it too — a relogin to a different wallet must get its own check.
     resetWirexProvisioningRepair();
+    // Same for the EVM address proof: its latch and any run in flight belong
+    // to the account that is leaving.
+    resetEvmAddressProof();
     setIsSignedInWithPRF(false);
     // Scoped to the session that resolved it: a relogin as a different account
     // must not be greeted with the previous one's handle.
@@ -1277,8 +1377,29 @@ function WalletApp() {
       // Don't close the WebView for user cancellations - let them try again
       const lowerError = error.toLowerCase();
       setWelcomeFooterMessage(null);
+      // The provider created a credential but returned no PRF, so there is no
+      // wallet seed. Without this the generic passkey_native branch below
+      // resets to Welcome silently and the user just retries forever.
+      //
+      // isMissingPrfError matches exact tokens, never a bare "prf" substring:
+      // PasskeyLoginScreenWebView.tsx:152 stamps EVERY create-ceremony
+      // exception as `error:create_prf:<Name>:<msg>`, so a substring test
+      // swallows iOS cancellations and shows them a provider-capability
+      // message. Cancellations must keep falling through to the branch below —
+      // the user knows they cancelled; a PRF failure looked like success.
+      if (isMissingPrfError(lowerError)) {
+        console.log("[App:handleError] Provider returned no PRF - keeping welcome open");
+        setWelcomeFooterMessage(PASSKEY_PRF_UNSUPPORTED_MESSAGE());
+        resetToWelcome();
+        return;
+      }
       if (lowerError.includes("passkey_native")) {
-        console.log("[App:handleError] Passkey native error - keeping welcome open");
+        // Native and web ceremonies both report through this branch. Clearing
+        // the footer here made every Android passkey failure invisible: the
+        // screen simply reset, so "the button does nothing" was the only thing
+        // a user could report. Show the reason and keep them on welcome.
+        console.log("[App:handleError] Passkey native error - keeping welcome open", error);
+        setWelcomeFooterMessage(t("screen.PasskeyLoginScreen.passkeyError"));
         resetToWelcome();
         return;
       }
@@ -1322,6 +1443,13 @@ function WalletApp() {
     }) => {
       setWelcomeFooterMessage(null);
 
+      // Never commit a wallet over the previous one's keys.
+      if ((await finishPendingLogout()) === "incomplete") {
+        zeroize(payload.prf);
+        handleError(t("screen.App.previousWalletNotRemoved"));
+        return;
+      }
+
       const hasCredId = !!payload.credIdB64u;
       const credIdLen = payload.credIdB64u?.length ?? 0;
       const hasCredPub = !!payload.credPubkeyB64u;
@@ -1346,18 +1474,31 @@ function WalletApp() {
 
       try {
         console.log(
-          "[App:handleStatelessPayload] Starting PRF bootstrap via bootstrapWalletFromPrf",
+          "[App:handleStatelessPayload] Starting PRF bootstrap via deriveWalletRootsFromPrf",
           {
             isNew: payload.isNew,
             hasCredId,
             hasCredPub,
           },
         );
+        // Derive only: nothing from this passkey may reach storage until the
+        // restore gate below has accepted it (#1086). The SwapKit HTLC roots
+        // are persisted after the gate.
         const prfForBootstrap = new Uint8Array(payload.prf);
-        const bootstrapResult = await bootstrapWalletFromPrf(prfForBootstrap);
+        let bootstrapResult: ReturnType<typeof deriveWalletRootsFromPrf>;
+        try {
+          bootstrapResult = deriveWalletRootsFromPrf(prfForBootstrap);
+        } finally {
+          zeroize(prfForBootstrap);
+        }
+        // The wallet's Nostr key, derived in memory: it reads this wallet's
+        // Nostr backup when the Nuri server can't answer (#1626, #1630).
+        const restoreNostrKey = deriveNostrKeypairFromBitcoinKey(
+          bootstrapResult.bitcoinPrivateKey,
+        ).sk;
         try {
           console.log(
-            "[App:handleStatelessPayload] Completed PRF bootstrap via bootstrapWalletFromPrf",
+            "[App:handleStatelessPayload] Completed PRF bootstrap via deriveWalletRootsFromPrf",
             {
               bitcoinAddressPreview: bootstrapResult?.bitcoinAddress
                 ? `${bootstrapResult.bitcoinAddress.slice(0, 8)}...${bootstrapResult.bitcoinAddress.slice(-6)}`
@@ -1390,7 +1531,29 @@ function WalletApp() {
             } catch (gateErr) {
               const msg = gateErr instanceof Error ? gateErr.message : String(gateErr);
               console.error("[App:handleStatelessPayload] restore gate: query failed", msg);
-              throw gateErr;
+              // Nuri can't be asked (#1626). A Nostr exit backup that this
+              // passkey opens and that names this client key is an Arkade
+              // account's own backup, so the restore goes on from it.
+              const prfForGate = new Uint8Array(payload.prf);
+              let nostrBackupOk = false;
+              try {
+                nostrBackupOk = await hasArkadeNostrExitBackup(
+                  prfForGate,
+                  restoreNostrKey,
+                  bootstrapResult.bitcoinPublicKey,
+                );
+              } finally {
+                zeroize(prfForGate);
+              }
+              if (!nostrBackupOk) throw gateErr;
+              console.log(
+                "[App:handleStatelessPayload] restore gate: server down, Nostr backup found",
+              );
+              // The backup names this client key, so the binding the #1086
+              // gate below asks for is proven here without the server.
+              recoveryStatus = recoveryStatusFromNostrBackupProof() as NonNullable<
+                typeof recoveryStatus
+              >;
             }
             console.log("[App:handleStatelessPayload] restore gate: result", {
               hasRecoveryBlock: recoveryStatus !== null,
@@ -1423,6 +1586,96 @@ function WalletApp() {
               setTimeout(() => setShowNostrChat(true), IOS_MODAL_TRANSITION_DELAY_MS);
               return;
             }
+            // #1086: the record exists, but sign-in only proceeds when the
+            // server says it is bound to exactly THIS client key. A second
+            // PRF-derived key for the same passkey would otherwise persist,
+            // sign in and show an empty wallet that then fails at auth.
+            // Nothing below has run yet: no keys, metadata, sentinel, wallet.
+            const clientMatchDecision = decideRestoreClientMatch(recoveryStatus);
+            if (clientMatchDecision.kind !== "proceed") {
+              const diagnostic = restoreClientMatchDiagnostic(
+                clientMatchDecision,
+                recoveryStatus,
+                bootstrapResult.bitcoinPublicKey,
+              );
+              console.error(
+                "[App:handleStatelessPayload] Restore blocked: passkey does not prove the registered client key",
+                diagnostic,
+              );
+              // The derived key is the non-matching one. When this device
+              // still holds a wallet, support opens as that wallet's own
+              // Nostr identity (NostrChatModal default) so its thread stays.
+              const deviceHoldsWalletIdentity =
+                (await hasNostrPrivateKey()) || (await hasStoredKey("bitcoin"));
+              if (!deviceHoldsWalletIdentity) {
+                setSupportKeypairOverride(
+                  deriveNostrKeypairFromBitcoinKey(bootstrapResult.bitcoinPrivateKey),
+                );
+              }
+              setSupportAutoMessage(
+                `${t("screen.PasskeyLoginScreen.restoreKeyMismatchSupportMessage")}\n\n${diagnostic}`,
+              );
+              resetToWelcome();
+              setTimeout(() => setShowNostrChat(true), IOS_MODAL_TRANSITION_DELAY_MS);
+              return;
+            }
+          }
+
+          // Identity switch. A restore can end on a different passkey than the
+          // one this device held (Android cannot filter its picker), so the old
+          // wallet has to be gone before anything of the new one is written: a
+          // device carrying two identities' data is a wallet whose recovery
+          // reads are signed for one and encrypted for the other. The commit is
+          // fail-closed and lives in RestoreIdentityCommit so its ordering is
+          // tested rather than implied.
+          const identityCommit = await commitRestoreIdentity(
+            {
+              getPreviousCredentialId: () =>
+                authStateManager.getState().walletPublicKeys?.walletPasskeyCredIdB64u || "",
+              clearPreviousAddresses: () => authStateManager.clearPreviousAddresses(),
+              replaceIdentity: (credId, credPubkey, clientPk33) =>
+                authStateManager.replaceWalletPasskeyIdentity(credId, credPubkey, clientPk33),
+              upsertMetadata: (credId, credPubkey, clientPk33) =>
+                authStateManager.upsertWalletPasskeyMetadata(credId, credPubkey, clientPk33),
+            },
+            {
+              credIdB64u: payload.credIdB64u,
+              credPubkeyB64u: payload.credPubkeyB64u,
+              clientPk33: bootstrapResult.bitcoinPublicKey,
+            },
+          );
+          if (identityCommit.kind === "aborted") {
+            // Nothing of the new identity has been written and the device still
+            // holds the previous one, so the next attempt retries the switch.
+            console.error(
+              `[App:handleStatelessPayload] Restore aborted at ${identityCommit.stage}; no new identity state was written`,
+              identityCommit.error,
+            );
+            handleError(t("screen.App.previousWalletNotRemoved"));
+            return;
+          }
+          // The passkey passed the restore gate and its identity is committed:
+          // only now persist its SwapKit HTLC roots. A refused or aborted
+          // passkey must not replace the roots of the wallet still on this
+          // device, or a restart resumes claims/refunds with the wrong root.
+          const prfForHtlcRoots = new Uint8Array(payload.prf);
+          try {
+            await persistSwapKitHtlcRootsFromPrf(prfForHtlcRoots);
+          } finally {
+            zeroize(prfForHtlcRoots);
+          }
+          if (identityCommit.kind === "replaced") {
+            console.log(
+              "[App:handleStatelessPayload] Restore switched passkey identity; previous wallet replaced",
+            );
+          }
+          if (identityCommit.kind === "same" && identityCommit.metadataError) {
+            // Non-fatal here, but arkade init on the next launch depends on this
+            // metadata — surface the failure instead of swallowing it silently.
+            console.error(
+              "[App:handleStatelessPayload] Failed to persist wallet passkey metadata",
+              identityCommit.metadataError,
+            );
           }
 
           try {
@@ -1438,28 +1691,6 @@ function WalletApp() {
           try {
             await storeAuthData(WIREX_FORCED_RELOGIN_DONE_KEY, "1");
           } catch {}
-
-          // Persist the wallet passkey credential so arkade can identify the
-          // wallet (ArkadeRemoteIdentity / ArkadeRecoveryBackupService read
-          // walletPublicKeys.walletPasskeyCredIdB64u) and isSignedIn derives.
-          // Must run BEFORE the arkade restore block below, which reads it.
-          // Formerly a side effect of the removed MuSig2 markWalletCreated.
-          if (payload.credIdB64u) {
-            try {
-              await authStateManager.upsertWalletPasskeyMetadata(
-                payload.credIdB64u,
-                payload.credPubkeyB64u,
-                bootstrapResult.bitcoinPublicKey,
-              );
-            } catch (err) {
-              // Non-fatal here, but arkade init on the next launch depends on this
-              // metadata — surface the failure instead of swallowing it silently.
-              console.error(
-                "[App:handleStatelessPayload] Failed to persist wallet passkey metadata",
-                err,
-              );
-            }
-          }
 
           try {
             await storeBitcoinAddress(bootstrapResult.bitcoinAddress);
@@ -1520,7 +1751,7 @@ function WalletApp() {
             }
             try {
               const { summary: restoreSummary, passkeyCredPubkeyB64u: restoredCredPubkey } =
-                await restoreArkadeRecoveryBackup(identity, payload.credIdB64u);
+                await restoreArkadeRecoveryBackup(identity, payload.credIdB64u, restoreNostrKey);
               console.log("[App:handleStatelessPayload] Arkade recovery backup restored", {
                 items: restoreSummary.storageItemCount,
                 hardModeComplete: restoreSummary.hardModeComplete,
@@ -1595,7 +1826,11 @@ function WalletApp() {
           if (arkadeRestoreRetryAfterKeyPersist) {
             try {
               const { summary: restoreSummary, passkeyCredPubkeyB64u: restoredCredPubkey } =
-                await restoreArkadeRecoveryBackup(new ArkadeRemoteIdentity(), payload.credIdB64u);
+                await restoreArkadeRecoveryBackup(
+                  new ArkadeRemoteIdentity(),
+                  payload.credIdB64u,
+                  restoreNostrKey,
+                );
               arkadeRestoreFailed = false;
               console.log(
                 "[App:handleStatelessPayload] Arkade recovery backup restored after key persist",
@@ -1677,6 +1912,7 @@ function WalletApp() {
           if (bootstrapResult) {
             zeroize(bootstrapResult.bitcoinPrivateKey);
             zeroize(bootstrapResult.ethereumPrivateKey);
+            zeroize(restoreNostrKey);
           }
         }
       } catch (e) {
@@ -1709,18 +1945,30 @@ function WalletApp() {
     ) => {
       if (bootstrapAssertion) {
         const identity = await getOrCreateArkadeIdentity();
-        const [publicContext, evmAddress, btcAddress] = await Promise.all([
+        const [publicContext, evmAddress, btcAddress, referrer] = await Promise.all([
           identity.getSigningPublicContext(),
           getEthereumAddress(),
           getBitcoinAddress(),
+          getPendingReferrer(),
         ]);
+        // The server takes an EVM address only with its signature (#183). The
+        // key is unlocked right after the wallet was created; if not, the
+        // address is left out and the next profile sync adds it.
+        const evmAddressSignature = await signEvmBindingIfUnlocked(
+          evmAddress,
+          receiveOwnerCredId(identity),
+        );
         const registration = await arkadeBootstrapClaimRegister(bootstrapAssertion, {
           username,
           client_signer_pubkey: publicContext.clientPk33,
-          ...(evmAddress ? { evm_address: evmAddress } : {}),
+          ...(evmAddress && evmAddressSignature
+            ? { evm_address: evmAddress, evm_address_signature: evmAddressSignature }
+            : {}),
           ...(btcAddress ? { btc_address: btcAddress } : {}),
+          ...(referrer ? { referrer } : {}),
         });
         cacheArkadeLnurlRegistration(registration);
+        await consumePendingReferrer(referrer);
       } else {
         const identity = await getOrCreateArkadeIdentity();
         const prepared = await identity.prepareLnurlRegisterPasskey();
@@ -1747,35 +1995,12 @@ function WalletApp() {
       void bootstrapBitcoinOnLogin().catch((error) => {
         console.error("[App:claimTargetedUsername] bootstrapBitcoinOnLogin failed:", error);
       });
+      // The unlock-time proof skipped this account: it had no username yet.
+      runEvmAddressProof();
       setIsSignedInWithPRF(true);
     },
     [],
   );
-
-  // Both of the sheet's confirmations — the first one the factory-reset link
-  // asks for, and the retry out of the blocked state — run the full canonical
-  // logout: wipe plus relaunch, rather than the in-place replacement whose
-  // caller no longer has a wallet to commit.
-  const handleTeardownConfirm = useCallback(async () => {
-    setTeardownRetryBusy(true);
-    const result = await requestUserLogout();
-    // "started" has the relaunch scheduled and "in-flight" means another
-    // teardown owns it; in both cases the app goes down, so staying busy is the
-    // honest state. Only an abort re-arms the button — and seals the sheet into
-    // the recovery state, which no cancel may leave.
-    if (result === "blocked") {
-      setTeardownRetryBusy(false);
-      setTeardownBlocked(true);
-    }
-  }, []);
-
-  // Cancel: no teardown ran, so the session is untouched and the sheet simply
-  // closes. Mid-wipe or after an aborted one there is nothing intact to hand
-  // back, and the sheet renders sealed anyway.
-  const closeTeardownConfirm = useCallback(() => {
-    if (teardownBlocked || teardownRetryBusy) return;
-    setFactoryResetConfirmVisible(false);
-  }, [teardownBlocked, teardownRetryBusy]);
 
   const handlePasskeyPayload = useCallback(
     async (payload: {
@@ -1825,14 +2050,11 @@ function WalletApp() {
         );
         if (switchedWallet) {
           resetToWelcome(false);
-          // Same destructive teardown as a logout, so it goes through the same
-          // boundary: an abort here leaves a half-torn identity that must latch
-          // the blocking recovery state instead of handing the flow back as a
-          // retryable error, and nothing may commit the incoming wallet on top.
+          // Same wipe as a logout. If it does not complete, the boundary logs
+          // out instead (relaunch), and nothing is committed on top.
           const replacement = await requestWalletReplacement();
           if (replacement !== "replaced") {
             zeroize(payload.prf);
-            if (replacement === "blocked") setTeardownBlocked(true);
             return;
           }
         }
@@ -1913,6 +2135,8 @@ function WalletApp() {
       void bootstrapBitcoinOnLogin().catch((e) => {
         console.error("[App:handleUsernameClaimSubmit] bootstrapBitcoinOnLogin failed:", e);
       });
+      // The unlock-time proof skipped this account: it had no username yet.
+      runEvmAddressProof();
       setIsSignedInWithPRF(true);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -1955,7 +2179,7 @@ function WalletApp() {
           mounted (cold launch, between screens) — every fullscreen surface,
           legacy included, paints its own background on top. */}
           <DsView chrome="canvas" direction="column" align="stretch" fill="grow-shrink">
-            <StatusBar style="dark" translucent backgroundColor="transparent" />
+            <StatusBar style="dark" />
 
             {/* One screen. Everything the three tabs used to own is reachable
               from here; the balances come from the headless drivers, so nothing
@@ -1994,17 +2218,6 @@ function WalletApp() {
               />
             ) : null}
           </DsView>
-
-          {/* Mounted at the app root, above every flow: the factory-reset link
-            can arrive over any screen, and once a teardown has aborted there is
-            no screen underneath that may be handed back either. */}
-          <LogoutConfirmSheet
-            visible={teardownBlocked || factoryResetConfirmVisible}
-            blocked={teardownBlocked}
-            busy={teardownRetryBusy}
-            onClose={closeTeardownConfirm}
-            onConfirm={() => void handleTeardownConfirm()}
-          />
 
           <SupportModals
             showNostrChat={showNostrChat}
@@ -2122,17 +2335,7 @@ function WalletApp() {
           <PleaseUpdateAppModal
             visible={updateModalVisible}
             storeUrl={IOS_APP_STORE_URL}
-            description={
-              updateModalVersion
-                ? t("modal.PleaseUpdateAppModal.updateRequiredDescription", {
-                    version: updateModalVersion,
-                  })
-                : undefined
-            }
-          />
-          <GenericSuccessModal
-            visible={showGenericSuccess}
-            onClose={() => setShowGenericSuccess(false)}
+            version={updateModalVersion}
           />
 
           {/* Claim screen for an incoming Arkade Lightning payment. Rendered at
@@ -2152,7 +2355,12 @@ function WalletApp() {
           {/* BiometricLockModal registers its overlay layer when it becomes
           visible, stacking above anything open at that moment. Screen-level
           modals are dismissed via resetMainScreensUi() before it is shown. */}
-          <BiometricLockModal visible={biometricLockVisible} />
+          <BiometricLockModal
+            visible={biometricLockVisible}
+            username={
+              applyVerifiedHomeHandle(null, signedInHandle, ENS_PARENT_DOMAIN)?.username ?? null
+            }
+          />
 
           {/* Desktop browsers get a "scan to open on your phone" block over the
           whole app — Nuri is a mobile wallet. Touch devices are never gated.
@@ -2168,22 +2376,12 @@ function WalletApp() {
 // True on desktop browsers (fine pointer + hover), so Nuri — a mobile wallet —
 // can show a "scan to open on your phone" gate there instead of the phone-width
 // app. Touch devices (phones, tablets) are never gated. Web-only.
+//
+// The query itself lives in lib/web/finePointer, together with the pay page's
+// use of it: the gate widens the document frame for exactly this match, and the
+// pay route (which has no gate) keeps its column and types instead of tapping.
 function useIsDesktopWeb() {
-  const query = "(hover: hover) and (pointer: fine)";
-  const [isDesktop, setIsDesktop] = useState(
-    () =>
-      Platform.OS === "web" &&
-      typeof window !== "undefined" &&
-      Boolean(window.matchMedia?.(query).matches),
-  );
-  useEffect(() => {
-    if (Platform.OS !== "web" || typeof window === "undefined" || !window.matchMedia) return;
-    const mq = window.matchMedia(query);
-    const onChange = () => setIsDesktop(mq.matches);
-    mq.addEventListener?.("change", onChange);
-    return () => mq.removeEventListener?.("change", onChange);
-  }, []);
-  return isDesktop;
+  return useFinePointer();
 }
 
 // True when the DEVICE is held in landscape, for the rotate-to-portrait gate.

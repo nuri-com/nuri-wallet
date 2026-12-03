@@ -1,10 +1,11 @@
-import { createPublicClient, createWalletClient, encodeFunctionData, http, parseUnits } from "viem";
+import { createPublicClient, createWalletClient, encodeFunctionData, parseUnits } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { bytesToHex, zeroize } from "../../lib/crypto";
 import { getPrivateKey } from "../../lib/secureKeyStorage";
-import { getChainRpcUrl } from "../../lib/rpc/chainRpc";
+import { getChainTransport } from "../../lib/rpc/chainRpc";
 import type { ChainId } from "../../lib/tokens";
 import { getSweepViemChain } from "./SwapKitEvmSigner";
+import { ethereumFees } from "./ethereumFees";
 import type { RegistryToken } from "./SwapKitTokenRegistry";
 
 // What is left of the v1 sweep service: the bounded off-Base ERC-20 transfer
@@ -45,11 +46,14 @@ export async function sendErc20OnChain(
   // The RPC comes from lib/rpc/chainRpc, not viem's built-in default: the default
   // is an unkeyed public endpoint with no timeout or retries, and this is the
   // transfer that moves the user's money. Gas on the EOA is sponsored by SwapKit
-  // before the action.
-  const transport = http(getChainRpcUrl(token.chainId as ChainId), {
-    retryCount: 2,
-    timeout: 10_000,
-  });
+  // before the action. A paid key that is dead from the start fails over to the
+  // chain's public node; one that answered and then dies fails the transfer, so
+  // nonce/gas reads and the broadcast never split across providers.
+  const transport = getChainTransport(
+    token.chainId as ChainId,
+    { retryCount: 2, timeout: 10_000 },
+    { singleProvider: true },
+  );
   const publicClient = createPublicClient({ chain, transport });
   const walletClient = createWalletClient({ chain, transport, account });
   const data = encodeFunctionData({
@@ -67,8 +71,13 @@ export async function sendErc20OnChain(
   // SwapKitHtlcActionService: sendTransaction's request generic mis-infers here
   // and demands the EIP-4844 `kzg` field for a plain transfer that carries no
   // blobs. Account and chain are already bound on walletClient.
+  // Fees before the STARTED marker: an interrupted read leaves the transfer retryable.
+  const fees = await ethereumFees(publicClient, token.chainId);
   await onBeforeBroadcast?.();
-  return walletClient.sendTransaction({ to: token.address, data, gas } as unknown as Parameters<
-    typeof walletClient.sendTransaction
-  >[0]);
+  return walletClient.sendTransaction({
+    to: token.address,
+    data,
+    gas,
+    ...fees,
+  } as unknown as Parameters<typeof walletClient.sendTransaction>[0]);
 }

@@ -17,6 +17,7 @@
 import { bytesToBase64url, base64urlToBytes, sha256 } from "./crypto";
 import { bytesToHex } from "./bytes";
 import { deriveNostrPrivateKeyFromBitcoinKey } from "./walletDerivation";
+import { DIRECT_WITHDRAW_KEY_PREFIX } from "./wirex/pendingWithdrawKey";
 
 // Same identifiers the native Keychain used, so semantics match and a future
 // import/migration path is trivial.
@@ -173,6 +174,24 @@ export async function getPrivateKey(
   return base64urlToBytes(value);
 }
 
+/**
+ * The stored key without any prompt (web keeps it in storage, no unlock
+ * step), or null when there is none. Mirrors the native module's
+ * peekUnlockedPrivateKey (#183). The caller zeroizes it.
+ */
+export function peekUnlockedPrivateKey(
+  keyType: "bitcoin" | "ethereum" | "nostr",
+): Uint8Array | null {
+  const keyId =
+    keyType === "bitcoin"
+      ? BITCOIN_KEY_ID
+      : keyType === "ethereum"
+        ? ETHEREUM_KEY_ID
+        : NOSTR_KEY_ID;
+  const value = getItem(keyId);
+  return value ? base64urlToBytes(value) : null;
+}
+
 export async function deletePrivateKey(keyType: "bitcoin" | "ethereum"): Promise<void> {
   removeItem(keyType === "bitcoin" ? BITCOIN_KEY_ID : ETHEREUM_KEY_ID);
   if (keyType === "bitcoin") await deleteBitcoinPublicKey();
@@ -231,6 +250,15 @@ export async function adoptRecoveredWalletKeys(
 // Nothing to abandon: the web read below is not deduped behind a shared
 // in-flight promise and raises no provider UI that could hang.
 export function abandonInFlightWalletUnlock(): void {}
+
+// Native-only: web step-ups run a user-verified passkey ceremony instead
+// (services/auth/stepUpKey.web.ts).
+export async function readFreshWalletKey(
+  _keyType: "ethereum",
+  _signal?: AbortSignal,
+): Promise<Uint8Array> {
+  throw new Error("Fresh wallet key reads are only supported on iOS and Android");
+}
 
 export async function unlockWalletKeys(): Promise<Array<"bitcoin" | "ethereum" | "nostr">> {
   const [hasBitcoin, hasEthereum] = await Promise.all([
@@ -446,13 +474,21 @@ export async function hasAuthKey(): Promise<boolean> {
 // ── Bulk wipe / verification ─────────────────────────────────────────────────
 
 export async function wipeAllKeychainData(_extraServers: string[] = []): Promise<void> {
+  // The HTLC counter outlives logout, as on native (#1896): the roots return
+  // from the PRF at the next sign-in, so a wiped counter re-issues preimages.
+  const keep = PREFIX + SWAPKIT_HTLC_KEYSTATE_ID;
+  // A direct card withdrawal's signed final step (#1956) is released by the
+  // chain only, never by a logout: the transaction may still land.
+  const keepDirectWithdraw = PREFIX + DIRECT_WITHDRAW_KEY_PREFIX;
   const store = ls();
   if (store) {
     try {
       const toRemove: string[] = [];
       for (let i = 0; i < store.length; i++) {
         const k = store.key(i);
-        if (k && k.startsWith(PREFIX)) toRemove.push(k);
+        if (k && k.startsWith(PREFIX) && k !== keep && !k.startsWith(keepDirectWithdraw)) {
+          toRemove.push(k);
+        }
       }
       for (const k of toRemove) {
         try {
@@ -461,7 +497,10 @@ export async function wipeAllKeychainData(_extraServers: string[] = []): Promise
       }
     } catch {}
   }
-  mem.clear();
+  for (const id of [...mem.keys()]) {
+    if (id !== SWAPKIT_HTLC_KEYSTATE_ID && !id.startsWith(DIRECT_WITHDRAW_KEY_PREFIX))
+      mem.delete(id);
+  }
 }
 
 export async function verifyCriticalKeysAbsent(): Promise<string[]> {

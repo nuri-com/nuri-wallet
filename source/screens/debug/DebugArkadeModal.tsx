@@ -1387,7 +1387,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   loadingOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: "rgba(240, 240, 240, 0.53)",

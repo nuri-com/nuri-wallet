@@ -81,6 +81,22 @@ export function sumKnown(values: readonly (number | null)[]): number | null {
   return values.reduce<number>((sum, value) => sum + (value ?? 0), 0);
 }
 
+/**
+ * Sum of the parts that are known: a part that could not be read is left out,
+ * so a total still shows the money that IS known instead of turning into a
+ * dash. Null only when nothing is known, so an empty reading never reads as 0.
+ */
+export function sumAvailable(values: readonly (number | null)[]): number | null {
+  let sum = 0;
+  let known = false;
+  for (const value of values) {
+    if (value === null || !Number.isFinite(value)) continue;
+    sum += value;
+    known = true;
+  }
+  return known ? sum : null;
+}
+
 /** Two decimals, no grouping — the compact list writing. */
 export const ungroupedFiat = (value: number): string =>
   Math.max(0, Number.isFinite(value) ? value : 0).toFixed(2);
@@ -105,14 +121,17 @@ export function formatFiat(
 
 /**
  * A held balance's list line: its own currency, plus "≈ <home>" when the home
- * currency differs and the conversion is known.
+ * currency differs and the conversion is known. An unread balance is the
+ * unknown mark, never a 0: only a balance nobody has read is unknown, and a
+ * real zero still prints as zero.
  */
 export function heldWithHome(
-  value: number,
+  value: number | null,
   held: FiatCode,
   home: FiatCode,
   rates: FiatRates | null | undefined,
 ): string {
+  if (value === null || !Number.isFinite(value)) return UNKNOWN_FIGURE;
   const own = formatFiat(value, held, { grouped: false });
   if (held === home) return own;
   const converted = convertFiat(value, held, home, rates);

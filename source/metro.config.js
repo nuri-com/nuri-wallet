@@ -34,20 +34,22 @@ config.resolver.extraNodeModules = {
 // graph buildable; the only code that would notice is the code we never run.
 const NODE_ONLY_STUBS = new Set(["node:worker_threads"]);
 
-// wagmi's connector barrel re-exports the Porto connector, which imports
-// `porto` at module scope. Porto's `ox` copy ships TypeScript sources Metro
-// resolves instead of its build and cannot bundle. The pay page never offers
-// Porto (lib/pay/payWallet.web.tsx lists its wallets explicitly), so the
-// connector is never constructed and nothing reads these modules at runtime.
-const WEB_UNUSED_STUBS = new Set(["porto", "porto/internal"]);
+// These packages' `exports` and `browser` maps send Metro to a subpath they
+// do not export, so every start warned and fell back to the file anyway.
+// Resolving them by file directly is that same fallback, without the noise.
+const FILE_RESOLVED = /^(@noble\/hashes|multiformats|uint8arrays)(\/|$)/;
 
 const defaultResolveRequest = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, moduleName, platform) => {
-  if (NODE_ONLY_STUBS.has(moduleName)) {
-    return { type: "empty" };
+  if (FILE_RESOLVED.test(moduleName)) {
+    return context.resolveRequest(
+      { ...context, unstable_enablePackageExports: false },
+      moduleName,
+      platform,
+    );
   }
 
-  if (platform === "web" && WEB_UNUSED_STUBS.has(moduleName)) {
+  if (NODE_ONLY_STUBS.has(moduleName)) {
     return { type: "empty" };
   }
 
@@ -77,12 +79,13 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     : context.resolveRequest(context, moduleName, platform);
 };
 
-// SVG transformer: treat .svg files as React components via react-native-svg-transformer.
+// SVG: .svg files are React components drawn by react-native-svg's SvgXml, via our own
+// small transformer (scripts/metro-svg-transformer.js) instead of react-native-svg-transformer.
 config.resolver.assetExts = config.resolver.assetExts.filter((ext) => ext !== "svg");
 config.resolver.sourceExts = [...config.resolver.sourceExts, "svg"];
 config.transformer = {
   ...config.transformer,
-  babelTransformerPath: require.resolve("react-native-svg-transformer/expo"),
+  babelTransformerPath: require.resolve("./scripts/metro-svg-transformer.js"),
 };
 
 module.exports = config;

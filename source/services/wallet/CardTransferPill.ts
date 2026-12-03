@@ -10,7 +10,11 @@ import { isUserCancelledAuth } from "../../lib/support/isUserCancelledAuth";
 import { shouldRevertOptimisticWithdraw } from "../../lib/wirex/withdrawRollback";
 import { EventBus } from "../events/AppEventBusService";
 import { MoneyInFlightStore } from "../money/MoneyInFlightStore";
-import { forgetV2Move, noteV2TransferPhase } from "../swapkit/SwapKitV2MoveStatus";
+import {
+  forgetV2Move,
+  noteV2TransferFailed,
+  noteV2TransferPhase,
+} from "../swapkit/SwapKitV2MoveStatus";
 
 // A broadcast whose receipt never arrives must not spin forever.
 const SETTLE_WATCH_MS = 10 * 60_000;
@@ -32,6 +36,9 @@ export type MovePillOptions<T> = {
    * says Completed then, and its rows go with it. Otherwise a move with rows
    * completes when they clear. */
   completesOnResolve?: boolean;
+  /** A prepared review: nothing shows before the tap. The pill appears once
+   * this resolves, and a run that ends before it never showed at all. */
+  liveAfter?: Promise<void>;
 };
 
 /**
@@ -47,16 +54,28 @@ export async function withCardTransferPill<T>(
 ): Promise<T> {
   sequence += 1;
   const id = `transfer:${Date.now()}:${sequence}`;
-  noteV2TransferPhase(id, options.preparing ? "preparing" : "processing");
+  let live = !options.liveAfter;
+  if (options.liveAfter) {
+    void options.liveAfter
+      .then(() => {
+        live = true;
+        noteV2TransferPhase(id, options.preparing ? "preparing" : "processing");
+      })
+      .catch(() => {});
+  } else {
+    noteV2TransferPhase(id, options.preparing ? "preparing" : "processing");
+  }
   let result: T;
   try {
     result = await run();
   } catch (error) {
+    // Ended before the tap (left, stale): nothing ever showed.
+    if (!live) throw error;
     // Cancelling the passkey prompt moved nothing, and an unconfirmed
     // withdrawal may still settle (the Move sheet holds that state): neither is
     // a failure to report.
     if (isUserCancelledAuth(error) || !shouldRevertOptimisticWithdraw(error)) forgetV2Move(id);
-    else noteV2TransferPhase(id, "failed");
+    else noteV2TransferFailed(id, error);
     throw error;
   }
   if (options.handedOff?.(result)) {
@@ -80,7 +99,8 @@ export async function withCardTransferPill<T>(
           return;
         off();
         if (timer) clearTimeout(timer);
-        noteV2TransferPhase(id, payload?.reverted ? "failed" : "completed");
+        if (payload?.reverted) noteV2TransferFailed(id);
+        else noteV2TransferPhase(id, "completed");
       },
     );
     timer = setTimeout(() => {
@@ -106,15 +126,19 @@ export type MovePill = {
   handedOff: () => void;
   /** Nothing moved (a cancelled prompt, a refusal before signing). */
   drop: () => void;
-  /** Went wrong after the hand-off. */
-  fail: () => void;
+  /** Went wrong after the hand-off, with what was thrown when there was one. */
+  fail: (error?: unknown) => void;
 };
 
 /** The same pill, for a flow that is not one promise. Starts in Preparing. */
-export function startMovePill(): MovePill {
+/**
+ * `processing`: for a send whose screen stays up (with its pending button)
+ * until the wallet has signed, so the pill never asks to keep the app open.
+ */
+export function startMovePill(initial: "preparing" | "processing" = "preparing"): MovePill {
   sequence += 1;
   const id = `transfer:${Date.now()}:${sequence}`;
-  noteV2TransferPhase(id, "preparing");
+  noteV2TransferPhase(id, initial);
   let done = false;
   const once = (fn: () => void) => () => {
     if (done) return;
@@ -135,7 +159,11 @@ export function startMovePill(): MovePill {
     },
     handedOff: once(() => forgetV2Move(id)),
     drop: once(() => forgetV2Move(id)),
-    fail: once(() => noteV2TransferPhase(id, "failed")),
+    fail: (error?: unknown) => {
+      if (done) return;
+      done = true;
+      noteV2TransferFailed(id, error);
+    },
   };
 }
 
@@ -145,12 +173,22 @@ function settleWithRows(pillId: string, inFlightId: string): void {
   let settled = false;
   let off: (() => void) | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  const finish = (phase: "completed" | null) => {
+  // How the move ended, when whoever finished it could tell.
+  let outcome: "completed" | "failed" | null = null;
+  const offOutcome = EventBus.on<{ id?: string; outcome?: "completed" | "failed" }>(
+    MoneyInFlightStore.OUTCOME,
+    (payload) => {
+      if (payload?.id === inFlightId && payload.outcome) outcome = payload.outcome;
+    },
+  );
+  const finish = (phase: "completed" | "failed" | null) => {
     if (settled) return;
     settled = true;
     off?.();
+    offOutcome();
     if (timer) clearTimeout(timer);
-    if (phase) noteV2TransferPhase(pillId, phase, inFlightId);
+    if (phase === "failed") noteV2TransferFailed(pillId, undefined, inFlightId);
+    else if (phase) noteV2TransferPhase(pillId, phase, inFlightId);
     else forgetV2Move(pillId);
   };
   const check = () => {
@@ -159,7 +197,10 @@ function settleWithRows(pillId: string, inFlightId: string): void {
       seen = true;
       return;
     }
-    if (seen || Date.now() - startedAt > ROWS_APPEAR_GRACE_MS) finish("completed");
+    // Rows leaving is the end; a failed or reverted move says so on the pill.
+    if (seen || Date.now() - startedAt > ROWS_APPEAR_GRACE_MS) {
+      finish(outcome === "failed" ? "failed" : "completed");
+    }
   };
   off = EventBus.on(MoneyInFlightStore.CHANGED, check);
   timer = setTimeout(() => finish(null), ROWS_WATCH_MS);

@@ -9,6 +9,7 @@ import { AppState } from "react-native";
 import { AUTH_CACHE_TTL_MS } from "../../../config/constants";
 import { shortTime } from "../../../lib/logShared";
 import { getWalletPasskeyAssertion } from "../../auth/PasskeyNativeModuleService";
+import { awaitReviewTapBeforePasskey } from "../../auth/reviewConsent";
 import { arkadeAuthBegin } from "../ArkadeApiService";
 import {
   ARKADE_CLIENT_VERSION,
@@ -381,6 +382,8 @@ export class AssertionCache {
       });
       let assertion: Awaited<ReturnType<typeof getWalletPasskeyAssertion>>;
       try {
+        // A review that prepared this payment: its tap is what prompts.
+        await awaitReviewTapBeforePasskey();
         assertion = await getWalletPasskeyAssertion({
           rpId: auth.rp_id,
           challengeB64u: auth.challenge,

@@ -16,6 +16,7 @@ import { provisionRefundKey } from "@arkade-os/sdk";
 import { errMsg } from "../../lib/errorMessage";
 import { bytesToHex } from "../../lib/bytes";
 import { decodeBolt11Facts } from "../../lib/bitcoin/lightning";
+import { logger } from "../../lib/log";
 import { shortTime } from "../../lib/logShared";
 import {
   isLnurlPaymentInput,
@@ -26,27 +27,40 @@ import {
 import {
   ARKADE_INTENTS_LIGHTNING_ROUTE_ID,
   createArkadeIntentsLightningSend,
+  prefetchArkadeIntentsLightningQuote,
 } from "../swapkit/SwapKitArkadeLightningSendService";
 import { asSwapKitV2OrderId } from "../swapkit/SwapKitV2Service";
+import { SwapKitV2OrderStore } from "../swapkit/SwapKitV2OrderStore";
+import { isUserCancelledAuth } from "../../lib/support/isUserCancelledAuth";
 import { executeAndSubmitV2Action } from "../swapkit/SwapKitV2ActionService";
 import { startSwapKitV2Tracking } from "../swapkit/SwapKitV2PendingTracker";
-import { fundArkadeIntentsOutpoint } from "./ArkadeSendService";
+import { fundArkadeIntentsOutpoint, planArkadeSendChange } from "./ArkadeSendService";
+import { runLightningFundingGuards } from "./lightningFundingGuards";
 import { arkadeServerConfigService } from "./ArkadeServerConfigService";
 import { EventBus } from "../events/AppEventBusService";
 import { withOutgoingBrowserApproval } from "./internal/browserApproval";
 import {
   assertInvoicePrefixForNetwork,
   assertInvoiceStillPayable,
+  assertPayeeStillHolding,
+  sendDeadlineSeconds,
 } from "./internal/lightningHelpers";
 import {
   type ArkadeLightningSendRecord,
   getArkadeLightningSendOwnerKey,
+  markArkadeLightningSendDeclined,
   recordArkadeLightningSendFunding,
   saveArkadeLightningSend,
 } from "./internal/lightningSendStore";
 import { emitTrace, logArkadeWalletSignTrace } from "./internal/logging";
 import { ArkadeMaxSendAmountError, maxFundableAmountSats } from "./internal/maxSendAmount";
 import { inferArkadeNetwork } from "./internal/network";
+import {
+  classifyLnPayOutcome,
+  createLnPayPhaseTimer,
+  formatLnPayPhaseTiming,
+  type LnPayPhaseTimer,
+} from "./internal/payPhaseTimer";
 import {
   attachOutgoingPaySwap,
   createTraceOpId,
@@ -149,15 +163,92 @@ function emitLightningSendSubmitted(payload: ArkadeLightningSendSubmittedPayload
   } catch {}
 }
 
-export async function payArkadeLightningInvoice(_params: {
-  invoice: string;
-  amountSats?: number;
-  maxFeeSats?: number;
-  /** Fires after the ceiling check, the invoice-expiry re-check and the user's
-   * approval, immediately before the lockup is funded — the irreversible
-   * boundary. Anything that refuses earlier moved nothing. */
-  onBeforeBroadcast?: () => void | Promise<void>;
-}): Promise<{
+/**
+ * Warm the corridor quote for a BOLT11 invoice while the user is still on the
+ * review screen. Read-only: no order, no intent, no signature, no prompt. The
+ * refund address comes from the same refund key the send provisions, so the
+ * quote is only reused if the send asks for exactly the same thing. Any error
+ * is swallowed; the send then quotes as before.
+ */
+export async function prefetchArkadeLightningQuote(
+  invoice: string,
+): Promise<{ paySats: number; receiveSats: number } | null> {
+  try {
+    const request = normalizeLightningInput(String(invoice || ""));
+    if (!request || isLnurlPaymentInput(request)) return null;
+    const wallet = await getOrCreateWallet();
+    const refundKey = await provisionRefundKey(wallet);
+    return await prefetchArkadeIntentsLightningQuote({
+      invoice: request,
+      refundAddress: refundKey.address,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pays a BOLT11 invoice or LNURL from the arkade wallet. Every attempt ends
+ * with one `ln_pay_phase_timing` line: per-step durations from the tap to the
+ * funded lockup and the last step reached, so a slow or missing passkey prompt
+ * can be placed in a support dump (#1514). The timing never changes the send.
+ */
+export async function payArkadeLightningInvoice(
+  params: Parameters<typeof payArkadeLightningInvoiceTimed>[0],
+): ReturnType<typeof payArkadeLightningInvoiceTimed> {
+  const timer = createLnPayPhaseTimer();
+  try {
+    const result = await payArkadeLightningInvoiceTimed(params, timer);
+    logLnPayPhaseTiming(timer, "funded");
+    return result;
+  } catch (error: unknown) {
+    logLnPayPhaseTiming(timer, classifyLnPayOutcome(error));
+    throw error;
+  }
+}
+
+// The timing line is a milestone, not a breadcrumb: it goes out at `event`
+// level so release builds (default level event, trace muted) print it to the
+// console and the support dump's console-backed buffer keeps it.
+const lnSendLog = logger("services/arkade/ArkadeLightningSendService.ts");
+
+// The logger drops a repeated non-warning line within its dedup window, so two
+// quick attempts with the same outcome and timings (an immediate refusal, for
+// example) would leave one line. A per-session attempt number keeps every
+// attempt's line distinct.
+let lnPayAttemptSeq = 0;
+
+function logLnPayPhaseTiming(
+  timer: LnPayPhaseTimer,
+  outcome: Parameters<LnPayPhaseTimer["fields"]>[0],
+): void {
+  try {
+    lnPayAttemptSeq += 1;
+    lnSendLog.event(formatLnPayPhaseTiming({ attempt: lnPayAttemptSeq, ...timer.fields(outcome) }));
+  } catch {}
+}
+
+async function payArkadeLightningInvoiceTimed(
+  _params: {
+    invoice: string;
+    amountSats?: number;
+    maxFeeSats?: number;
+    /**
+     * A Lightning address's invoice already fetched for exactly `amountSats`
+     * (the one the review was priced on): paid as is, so what the user reviewed
+     * is what is paid. It passes the same amount check as a fresh one.
+     */
+    lnurlInvoice?: string;
+    /** The payee's own pay-by moment (epoch ms), such as a remit price hold that
+     * ends long before the BOLT11 does. Rechecked at the funding boundary. */
+    payBy?: number | null;
+    /** Fires after the ceiling check, the invoice-expiry re-check and the user's
+     * approval, immediately before the lockup is funded — the irreversible
+     * boundary. Anything that refuses earlier moved nothing. */
+    onBeforeBroadcast?: () => void | Promise<void>;
+  },
+  phases: LnPayPhaseTimer,
+): Promise<{
   id?: string;
   status?: string;
   paymentHash?: string;
@@ -214,7 +305,9 @@ export async function payArkadeLightningInvoice(_params: {
       if (requestedAmountSats > maxSendableSats) {
         throw new Error(`lightning address amount must be <= ${maxSendableSats} sats`);
       }
-      invoice = await requestLnurlInvoice(lnurl.callback, requestedAmountSats);
+      invoice =
+        String(_params.lnurlInvoice || "").trim() ||
+        (await requestLnurlInvoice(lnurl.callback, requestedAmountSats));
       const lnurlInvoiceSats = decodeBolt11Facts(invoice).amountSats;
       if (!lnurlInvoiceSats || lnurlInvoiceSats !== requestedAmountSats) {
         logArkadeWalletSignTrace("ln_pay_lnurl_invoice", {
@@ -235,6 +328,7 @@ export async function payArkadeLightningInvoice(_params: {
         expected_next: "sdk_invoice_decode",
       });
       requestKind = "lnurl";
+      phases.mark("lnurl_resolved");
       payTrace.requestKind = requestKind;
       emitTrace({
         atMs: Date.now(),
@@ -295,9 +389,20 @@ export async function payArkadeLightningInvoice(_params: {
   // answers an out-of-bounds request with a SwapRefusal carrying the reason.
   // A second copy here would go stale the moment the solver ramps its limits.
   const wallet = await getOrCreateWallet();
-  await assertArkadeRecoveryCsvCompatible(wallet, "ln_pay");
-  const balanceRaw: unknown = await wallet.getBalance();
+  // The recovery-CSV check, the balance read and the refund key are
+  // independent reads, so they run together. Every one of them still has to
+  // pass before anything below runs: a failed CSV check throws here exactly as
+  // it did when it ran alone, and nothing is quoted, committed or signed first.
+  // The refund key is provisioned BEFORE the quote: it is bound into the
+  // lockup covenant as its `sender`, so the server cannot default it, and its
+  // descriptor is how the refund signer is found again later.
+  const [, balanceRaw, refundKey] = await Promise.all([
+    assertArkadeRecoveryCsvCompatible(wallet, "ln_pay"),
+    wallet.getBalance() as Promise<unknown>,
+    provisionRefundKey(wallet),
+  ]);
   const balance: WalletBalance = isRecord(balanceRaw) ? balanceRaw : {};
+  phases.mark("prepared");
   const availableSats = asNumber(balance.available);
   const boardingSats = asNumber(isRecord(balance.boarding) ? balance.boarding.total : 0);
   const maxPotentialSats = Number.isFinite(availableSats)
@@ -308,7 +413,9 @@ export async function payArkadeLightningInvoice(_params: {
       `insufficient offchain funds: available=${availableSats || 0} required=${invoiceSats} boarding=${boardingSats || 0}`,
     );
   }
-  await emitOutgoingPayWalletSnapshot(wallet, "pre_send", payTrace, [
+  // Diagnostics only (it catches every error of its own), so it must not hold
+  // the send up: it re-reads the balance and coins the check above just read.
+  void emitOutgoingPayWalletSnapshot(wallet, "pre_send", payTrace, [
     `kind=${requestKind}`,
     `sats=${invoiceSats}`,
   ]);
@@ -341,17 +448,21 @@ export async function payArkadeLightningInvoice(_params: {
       reason: "browser_approval_wraps_wallet_send",
       expected_next: "server_intent_then_wallet_send",
     });
-    // The refund key is provisioned BEFORE the quote: it is bound into the
-    // lockup covenant as its `sender`, so the server cannot default it, and its
-    // descriptor is how the refund signer is found again later.
-    const refundKey = await provisionRefundKey(wallet);
-    const refundAddress = await wallet.getAddress();
+    // Refund key provisioned above, before the quote. Its address comes from
+    // the same single getAddress() read as its pkScript, so the quote-time
+    // refund address and the covenant's refund script cannot name different
+    // scripts (a second read of a rotating receive address could).
+    const refundAddress = refundKey.address;
     const payment = await createArkadeIntentsLightningSend({
       invoice,
       senderPublicKey: bytesToHex(refundKey.pubkey),
       refundAddress,
     });
     activeOrderId = payment.txId;
+    phases.mark("quoted");
+    // A send the user pressed is their explicit retry: an earlier cancelled
+    // prompt for the same invoice (same order) no longer holds it (#1780).
+    await SwapKitV2OrderStore.clearFundingDeclined(payment.txId).catch(() => {});
     const swapId = payment.rfqId;
     fundingAddress = payment.lockupAddress;
     // Exact figure from the route, never the rounded BTC one: the lockup must
@@ -392,6 +503,37 @@ export async function payArkadeLightningInvoice(_params: {
         `insufficient offchain funds: available=${availableSats || 0} required=${fundingAmountSats} boarding=${boardingSats || 0}`,
       );
     }
+    // The lockup is funded by its own `wallet.send`, not `sendArkadeToArk`, so
+    // it needs the same change check: a funding amount whose change lands
+    // under the node's floor is refused by the server after the passkey
+    // (issue #1595: 3,970 out of one 4,139-sat coin). Grow the inputs when one
+    // more coin fixes it, otherwise stop here, before the record, the intent
+    // and the approval exist.
+    const fundingSplit = await planArkadeSendChange(fundingAmountSats);
+    logArkadeWalletSignTrace("ln_pay_change_split", {
+      status: fundingSplit.kind,
+      funding_sats: fundingAmountSats,
+      selected_coins: fundingSplit.kind === "grow" ? fundingSplit.coins.length : "wallet",
+      ...(fundingSplit.kind === "refuse" ? { max_amount_sats: fundingSplit.maxSendableSats } : {}),
+      side_effect: "none",
+      expected_next:
+        fundingSplit.kind === "refuse" ? "surface_max_before_passkey" : "persist_send_record",
+    });
+    if (fundingSplit.kind === "refuse") {
+      if (requestKind === "lnurl") {
+        throw new ArkadeMaxSendAmountError(
+          maxFundableAmountSats({
+            availableSats: fundingSplit.maxSendableSats,
+            requestedSats: invoiceSats,
+            fundingSats: fundingAmountSats,
+          }),
+        );
+      }
+      throw new Error(
+        `ln_pay_change_below_floor funding=${fundingAmountSats} max_funding=${fundingSplit.maxSendableSats}`,
+      );
+    }
+    const fundingSelectedVtxos = fundingSplit.kind === "grow" ? fundingSplit.coins : null;
     // Persist BEFORE funding, never after. Once the wallet sends, the lockup is
     // the user's money in a covenant, and `rfqId` is the only handle anything
     // has for looking it up again — a record written afterwards would be
@@ -414,24 +556,31 @@ export async function payArkadeLightningInvoice(_params: {
     if (!sendOwnerKey) {
       throw new Error("lightning_send_owner_key_unavailable");
     }
-    await saveArkadeLightningSend(sendOwnerKey, sendRecord);
-    const swapIntentId = await createArkadeServerSwapIntent({
-      kind: requestKind === "lnurl" ? "lightning_lnurl" : "lightning_invoice",
-      finalRecipient: rawRequest,
-      finalAmountSats: invoiceSats,
-      fundingAddress,
-      fundingAmountSats,
-      paymentHash: payTrace.paymentHash,
-      invoice,
-      provider: "arkade_intents",
-      rfqId: swapId,
-      op: "ln_pay",
-    });
+    // The local record and the server intent are independent writes, so they
+    // run together. Both are awaited before the funding below is armed, so the
+    // record still exists before any sats can move, as before.
+    const [, swapIntentId] = await Promise.all([
+      saveArkadeLightningSend(sendOwnerKey, sendRecord),
+      createArkadeServerSwapIntent({
+        kind: requestKind === "lnurl" ? "lightning_lnurl" : "lightning_invoice",
+        finalRecipient: rawRequest,
+        finalAmountSats: invoiceSats,
+        fundingAddress,
+        fundingAmountSats,
+        paymentHash: payTrace.paymentHash,
+        invoice,
+        provider: "arkade_intents",
+        rfqId: swapId,
+        op: "ln_pay",
+      }),
+    ]);
+    phases.mark("recorded");
     let submittedEventEmitted = false;
     const emitSubmittedEvent = (submittedTxid: string) => {
       const txid = String(submittedTxid || "").trim();
       if (!txid || submittedEventEmitted) return;
       submittedEventEmitted = true;
+      phases.mark("broadcast");
       logArkadeWalletSignTrace("ln_pay_send_submitted", {
         kind: requestKind,
         txid: truncateForLog(txid, 20),
@@ -450,12 +599,22 @@ export async function payArkadeLightningInvoice(_params: {
       });
     };
     let fundingTxid = "";
+    let fundingExecutorRan = false;
     try {
       await executeAndSubmitV2Action(asSwapKitV2OrderId(payment.txId), payment.fundingAction, {
         recoveryKey: payment.recoveryKey,
+        // A journaled replay: an earlier attempt broadcast. Mark the boundary
+        // before the evidence re-submission so its wait lands in funded_ms and
+        // a failed submission still names the broadcast as the last step.
+        onReplay: () => phases.mark("broadcast", { resumed: true }),
         executors: {
           arkade_intents_fund: async (_request, ctx) => {
+            fundingExecutorRan = true;
             if (ctx.previouslyStarted) {
+              // An earlier attempt already broadcast; this one only waits for
+              // its funding evidence. Mark the boundary before that wait so it
+              // lands in funded_ms, not broadcast_ms.
+              phases.mark("broadcast", { resumed: true });
               const evidence = await fundArkadeIntentsOutpoint({
                 lockupAddress: fundingAddress,
                 amountSats: fundingAmountSats,
@@ -464,6 +623,7 @@ export async function payArkadeLightningInvoice(_params: {
               fundingTxid = evidence.arkTxid;
               return evidence;
             }
+            phases.mark("approval_started");
             fundingTxid = String(
               await withOutgoingBrowserApproval(
                 {
@@ -483,6 +643,19 @@ export async function payArkadeLightningInvoice(_params: {
                   source: "debug_arkade",
                   approvalScope: "direct_send_session",
                   swapIntentId,
+                  // The irreversible boundary, as on an Ark send: once the
+                  // transaction is signed (after the passkey) and before it is
+                  // submitted. A dismissed passkey never reaches it, so the
+                  // caller's "may have sent" mark is not left behind by a
+                  // refusal that moved nothing.
+                  ...(_params.onBeforeBroadcast
+                    ? {
+                        onSigned: async () => {
+                          await _params.onBeforeBroadcast?.();
+                          ctx.assertBeforeDeadline?.();
+                        },
+                      }
+                    : {}),
                 },
                 async () => {
                   // Last check before the sats move. Everything between the decode and
@@ -492,16 +665,48 @@ export async function payArkadeLightningInvoice(_params: {
                   // out. Re-decoded from the invoice itself rather than trusting the
                   // figure read minutes ago.
                   assertInvoiceStillPayable(decodeBolt11Facts(invoice).expiresAt);
-                  await _params.onBeforeBroadcast?.();
-                  return wallet.send({
-                    address: fundingAddress,
-                    amount: fundingAmountSats,
-                  });
+                  assertPayeeStillHolding(_params.payBy);
+                  // The server ends funding before the solver's cutoff; an
+                  // approval that took longer must not fund a dead lockup.
+                  ctx.assertBeforeDeadline?.();
+                  // Feature checks at the boundary (an eSIM order records the
+                  // send in its backed-up record); one that throws sends nothing.
+                  await runLightningFundingGuards(payTrace.paymentHash);
+                  // Again with nothing awaited before the send: the hooks above
+                  // can take long enough to cross the deadline themselves.
+                  ctx.assertBeforeDeadline?.();
+                  assertPayeeStillHolding(_params.payBy);
+                  // Funding guards passed: from here wallet.send runs the
+                  // passkey prompt, the signing and the submission.
+                  phases.mark("signing");
+                  // The passkey prompt and signing run inside wallet.send, so
+                  // the hold also rides into it: the SDK refuses at its own
+                  // provider submission once it has passed, sending nothing.
+                  const payeeValidUntil = sendDeadlineSeconds(_params.payBy);
+                  if (payeeValidUntil !== undefined) {
+                    return wallet.send({
+                      recipients: [{ address: fundingAddress, amount: fundingAmountSats }],
+                      ...(fundingSelectedVtxos ? { selectedVtxos: fundingSelectedVtxos } : {}),
+                      validUntil: payeeValidUntil,
+                    });
+                  }
+                  // Named inputs only when the split had to grow the pick to
+                  // clear the floor; otherwise the wallet chooses as before.
+                  return fundingSelectedVtxos
+                    ? wallet.send({
+                        recipients: [{ address: fundingAddress, amount: fundingAmountSats }],
+                        selectedVtxos: fundingSelectedVtxos,
+                      })
+                    : wallet.send({
+                        address: fundingAddress,
+                        amount: fundingAmountSats,
+                      });
                 },
                 {
                   opId: payTrace.opId,
                   detail: `flow=arkade.confirm arkade_tx=${payTrace.opId} kind=${requestKind} finalAmount=${invoiceSats} fundingAmount=${fundingAmountSats} recipient=${truncateForLog(rawRequest, 100)}`,
-                  onSubmitted: emitSubmittedEvent,
+                  // Not at the broadcast: the screen lets go (and the app may be
+                  // closed) once the server was told too, below.
                 },
               ),
             );
@@ -518,8 +723,26 @@ export async function payArkadeLightningInvoice(_params: {
     } catch (error) {
       // A failed evidence report after broadcast is pending, never a failed
       // payment. The journal and persisted funding txid resume without sending.
-      if (!fundingTxid) throw error;
+      if (!fundingTxid) {
+        // The user cancelled the passkey prompt and nothing was sent (#1780).
+        // The order and its send record stay, so a wake still finds it, but
+        // no automatic wake may prompt for it again: the next tracker pass
+        // refuses the funding before any prompt and retires the order once
+        // the server confirms it is unfunded. Continue funds it on purpose.
+        if (isUserCancelledAuth(error)) {
+          await SwapKitV2OrderStore.markFundingDeclined(payment.txId).catch(() => {});
+          // The send record was written before the prompt; mark it as proven
+          // never-sent so it does not later count as "this wallet paid the
+          // invoice" and block the user's own retry. A save on retry replaces
+          // the record and drops the mark.
+          await markArkadeLightningSendDeclined(sendOwnerKey, payment.txId).catch(() => {});
+        }
+        throw error;
+      }
     }
+    // Returned without running the executor: the action's evidence was already
+    // journaled, so an earlier attempt broadcast and this one only replayed it.
+    if (!fundingExecutorRan) phases.mark("broadcast", { resumed: true });
     emitTrace({
       atMs: Date.now(),
       op: "ln_pay_request",
@@ -534,6 +757,7 @@ export async function payArkadeLightningInvoice(_params: {
       ]),
     });
     emitSubmittedEvent(fundingTxid);
+    phases.mark("funded");
     funded = {
       amount: fundingAmountSats,
       txid: fundingTxid,
@@ -555,7 +779,9 @@ export async function payArkadeLightningInvoice(_params: {
     });
   } catch (error: unknown) {
     const raw = errMsg(error, "");
-    await emitOutgoingPayWalletSnapshot(wallet, "post_failure", payTrace, [
+    // Diagnostics only and never throws: the error reaches the user without
+    // waiting on another balance and coin read.
+    void emitOutgoingPayWalletSnapshot(wallet, "post_failure", payTrace, [
       `kind=${requestKind}`,
       `sats=${invoiceSats}`,
       `err=${truncateForLog(raw || "unknown", 120)}`,
@@ -606,7 +832,9 @@ export async function payArkadeLightningInvoice(_params: {
   const txid = funded?.txid ?? "";
   const preimage: string = "";
   const preimageStatus = "revealed_by_solver_claim_after_fill";
-  await emitOutgoingPayWalletSnapshot(wallet, "post_success", payTrace, [
+  // Diagnostics only and never throws: the funded result returns without
+  // waiting on another balance and coin read.
+  void emitOutgoingPayWalletSnapshot(wallet, "post_success", payTrace, [
     `kind=${requestKind}`,
     `sats=${invoiceSats}`,
     `funding=${fundingAmountSats}`,

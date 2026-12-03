@@ -10,6 +10,7 @@ import {
   resumeSwapKitV2TrackingIntake,
   stopAllSwapKitV2Tracking,
 } from "../swapkit/SwapKitV2PendingTracker";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Updates from "expo-updates";
 import { authStateManager } from "../auth/AuthStateService";
 import {
@@ -23,14 +24,18 @@ import { arkadeServerConfigService } from "../arkade/ArkadeServerConfigService";
 import { deleteCacheDatabase } from "../balance/TransactionCacheService";
 import { clearAllContexts } from "../bitcoin/SigningContextStore";
 import { clearAllArkadeLocalStorage } from "../arkade/ArkadeRecoveryBackupService";
-import { PendingPurchasesStore } from "./PendingPurchasesStore";
-import { MercuryoOrderStore } from "../mercuryo/MercuryoOrderStore";
-import { stopAllMercuryoTracking } from "../mercuryo/MercuryoPendingTracker";
+import { dropRetiredStores } from "./retiredStores";
 import { WIPE_EXTRA_STORAGE_KEYS } from "./wipeStorageKeys";
+import { clearRecentRecipients } from "../send/recentRecipients";
+import { heldCurrencyService } from "../../lib/currency/HeldCurrencyService";
 import {
   clearPushNotificationStorage,
   unregisterPushDevice,
 } from "../notifications/NotificationRegistrationService";
+
+import { resetAddressBook } from "../addressBook/AddressBookService";
+import { resetEsims } from "../esim/EsimService";
+import { resetPayWallet } from "../../lib/pay/payWalletSessions";
 
 type Options = {
   onClose?: () => void;
@@ -53,6 +58,25 @@ export const wipeLocalWalletData = async ({ onClose }: Options = {}) => {
   // Stop this PR's background swap loops so none carries into the next
   // session. Immediate, nothing waits.
   stopAllSwapKitV2Tracking();
+  // The address book holds the wallet's derived keys in memory; a wallet
+  // replacement continues in this JS process, so close it before the wipe.
+  try {
+    await resetAddressBook();
+  } catch (e) {
+    console.warn("[FactoryReset] resetAddressBook failed:", e);
+  }
+  // Same for the eSIM record held in memory (the stored copy is in the wipe list).
+  try {
+    await resetEsims();
+  } catch (e) {
+    console.warn("[FactoryReset] resetEsims failed:", e);
+  }
+  // A connected external wallet (and its stored session) belongs to this user.
+  try {
+    await resetPayWallet();
+  } catch (e) {
+    console.warn("[FactoryReset] resetPayWallet failed:", e);
+  }
   const extraKeychainServers = walletForEmailWipe
     ? [
         ...WIPE_EXTRA_STORAGE_KEYS,
@@ -117,18 +141,21 @@ export const wipeLocalWalletData = async ({ onClose }: Options = {}) => {
     console.warn("[FactoryReset] MoneyInFlightStore.clear failed:", e);
   }
   try {
-    await PendingPurchasesStore.clear();
+    await dropRetiredStores();
   } catch (e) {
-    console.warn("[FactoryReset] PendingPurchasesStore.clear failed:", e);
+    console.warn("[FactoryReset] dropRetiredStores failed:", e);
   }
-
-  // Same store family: an un-settled Mercuryo order left behind would resume
-  // polling under the next wallet and file its purchase against that account.
+  // The send flow's recent people: the next session starts without them.
   try {
-    stopAllMercuryoTracking();
-    await MercuryoOrderStore.clear();
+    await clearRecentRecipients();
   } catch (e) {
-    console.warn("[FactoryReset] MercuryoOrderStore.clear failed:", e);
+    console.warn("[FactoryReset] clearRecentRecipients failed:", e);
+  }
+  // The cash currency belongs to this wallet: the next one reads its own.
+  try {
+    await heldCurrencyService.reset();
+  } catch (e) {
+    console.warn("[FactoryReset] heldCurrencyService.reset failed:", e);
   }
 
   // Same reason: the push subscription, device registration and binding caches
@@ -213,7 +240,67 @@ const scheduleAppReload = () => {
   }, 300);
 };
 
+// Set before a logout's wipe and removed only once the wipe is verified. Not in
+// the keychain, so it survives the very failure it records. While it is set the
+// app does not start into the old wallet: launch and sign-in finish the wipe
+// first (finishPendingLogout).
+const LOGOUT_PENDING_KEY = "nuri:logout:pending";
+
+async function wipeVerified(options: Options): Promise<boolean> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      await wipeLocalWalletData(options);
+      return true;
+    } catch (e) {
+      console.error(`[FactoryReset] Wipe incomplete (attempt ${attempt}):`, e);
+    }
+  }
+  return false;
+}
+
+/**
+ * Log out: wipe and relaunch on the welcome screen. A wipe that could not be
+ * verified leaves the pending marker set, so the relaunch finishes it before
+ * anything can unlock the old wallet.
+ */
 export const performFactoryReset = async (options: Options = {}) => {
-  await wipeLocalWalletData(options);
+  let marked = false;
+  try {
+    await AsyncStorage.setItem(LOGOUT_PENDING_KEY, "1");
+    marked = true;
+  } catch (e) {
+    console.error("[FactoryReset] Could not record the pending logout:", e);
+  }
+  if (await wipeVerified(options)) {
+    await AsyncStorage.removeItem(LOGOUT_PENDING_KEY).catch(() => {});
+  } else if (!marked) {
+    // Nothing would stop the relaunch from opening the old wallet: stay put.
+    throw new Error("Factory reset aborted: wipe not verified and not recorded.");
+  }
   scheduleAppReload();
+};
+
+/**
+ * Called on launch and before a sign-in commits. "none": no logout pending.
+ * "done": the pending logout's wipe is now verified. "incomplete": old key
+ * material is still on the device; the old wallet must not open and no new one
+ * may be committed on top.
+ */
+export const finishPendingLogout = async (): Promise<"none" | "done" | "incomplete"> => {
+  // Fail closed: a marker that cannot be read, or cannot be cleared, is not
+  // proof that no logout is pending.
+  let pending: string | null;
+  try {
+    pending = await AsyncStorage.getItem(LOGOUT_PENDING_KEY);
+  } catch {
+    return "incomplete";
+  }
+  if (pending !== "1") return "none";
+  if (!(await wipeVerified({}))) return "incomplete";
+  try {
+    await AsyncStorage.removeItem(LOGOUT_PENDING_KEY);
+  } catch {
+    return "incomplete";
+  }
+  return "done";
 };

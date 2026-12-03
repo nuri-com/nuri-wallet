@@ -8,13 +8,16 @@
 // The backend owns ALL account-abstraction (bundler/paymaster/RPC). This
 // service never talks to a bundler; it only does REST + inject-signer.
 
-import { Wallet } from "ethers";
+import { privateKeyToAccount } from "viem/accounts";
 
 import type { ActivityItem } from "../../components/ActivitySheet";
 import { ACCOUNT_EMAIL_KEY as WIREX_EMAIL_KEY } from "../../lib/accountEmail";
 import { bytesToHex, zeroize } from "../../lib/crypto";
 import { errorWithId, LOG_EMOJI, logWithId } from "../../lib/OperationLogUtils";
-import { pendingWithdrawKeyFor } from "../../lib/wirex/pendingWithdrawKey";
+import { directWithdrawKeyFor, pendingWithdrawKeyFor } from "../../lib/wirex/pendingWithdrawKey";
+import { isHostedWithdrawDown, parseDirectWithdrawRecord } from "../../lib/wirex/directWithdraw";
+import { reconcileDirectWithdraw, runDirectWithdraw } from "./directWithdraw";
+import { directWithdrawDeps } from "./directWithdrawRuntime";
 import { WIREX_WITHDRAW_UNCONFIRMED_ERROR_NAME } from "../../lib/wirex/withdrawRollback";
 import {
   isPendingWithdrawMarkerExpired,
@@ -36,7 +39,10 @@ import {
 import { fetchWirexDeposits } from "../../lib/wirex/wirexDeposits";
 import { homeCurrencyService } from "../../lib/currency/HomeCurrencyService";
 import { mergeWirexActivity } from "../../lib/wirex/mergeWirexActivity";
+import { cardWithdrawalActivityItems } from "../../lib/wirex/cardWithdrawals";
+import { fetchCardWithdrawalsToCash } from "./cardWithdrawals";
 import { fxRateService } from "../pricing/FxRateService";
+import { readStepUpEthereumKey } from "../auth/stepUpKey";
 import {
   deleteAuthData,
   getAuthData,
@@ -45,17 +51,40 @@ import {
   storeAuthData,
 } from "../../lib/secureKeyStorage";
 import { submitSignedApproval } from "../../lib/wirex/bridgeCallback";
+import { isCardDetailsTransportFailure } from "../../lib/wirex/cardDetailsFailure";
+import {
+  type CardSdkCredentialStore,
+  type CardSdkCredentials,
+  cardDetailsConfirmationMessage,
+  createCardSdkCredentialStore,
+} from "../../lib/wirex/cardSdk";
 import {
   assertWirexVirtualCardNames,
   isWirexCardLast4,
   buildWirex3dsResponseMessage,
   buildWirexCardActionMessage,
   buildWirexIssueVirtualCardMessage,
+  buildWirexCardTransferMessage,
   buildWirexSepaTransferMessage,
+  buildWirexUkTransferMessage,
 } from "../../lib/wirex/cardActionMessage";
+import { parseUkAccountState, type UkAccountState } from "../../lib/wirex/ukPayments";
+import {
+  parseUkPendingMarker,
+  parseUkTransferOutcome,
+  serializeUkPendingMarker,
+  ukPendingMarkerNeedsRewrite,
+  type UkServerAnswer,
+  UK_TRANSFER_UNCONFIRMED_CODE,
+  ukPendingKeyFor,
+  ukSendFailedForSure,
+  ukSendHeld,
+} from "../../lib/wirex/ukPendingTransfer";
 import { verifyRegisterCallData } from "../../lib/wirex/registerVerification";
+import { isAccountBlocked, type WirexBankEligibility } from "../../lib/wirex/accountBlocked";
 import { authStateManager } from "../auth/AuthStateService";
 import { EventBus } from "../events/AppEventBusService";
+import { classifyLinklessOnboardResult } from "./WirexOnboardingOutcome";
 import { wirexConfig } from "./wirexConfig";
 
 // The signer contract that `submitSignedApproval` injects into. Mirrors the
@@ -87,6 +116,13 @@ interface WirexBankAccount {
   status: string | null;
   iban: string | null;
   bic: string | null;
+  // The UK account's details; null on every other account.
+  account_number?: string | null;
+  sort_code?: string | null;
+  // The SWIFT row's receiving currency and the reference a wire must carry
+  // (banking.nuri.com 0.50.0, #264); absent on older servers.
+  currency?: string | null;
+  mandatory_reference?: string | null;
 }
 
 export interface WirexCard {
@@ -141,6 +177,10 @@ const RAW_STATUS_LOG_REDACT_KEYS = new Set([
   "sdkToken",
   "iban",
   "bic",
+  "account_number",
+  "sort_code",
+  "mandatory_reference",
+  "account_holder",
   "last4",
   "pan",
   "card_number",
@@ -180,6 +220,16 @@ interface StatusData {
   bank_accounts?: WirexBankAccount[];
   cards?: WirexCard[];
   capabilities?: WirexCapability[] | null;
+  // The Wirex profile's user_status ("" | "Active" | "Deleted" | "Blocked" | …)
+  // and the per-rail bank eligibility. Both carry the block signal that
+  // verification_status (historic KYC) and bank_accounts[].status (stays
+  // "Active" on a blocklist offboard) do not.
+  user_status?: string | null;
+  bank_eligibility?: WirexBankEligibility[] | null;
+  // The UK account (sort code + account number) and sending to UK accounts,
+  // read by the server from Wirex's capabilities. null when unreadable.
+  uk_account?: string | null;
+  uk_send?: boolean | null;
 }
 
 // ── Wallet endpoint shape (GET /wallet?wallet=<eoa>) ──────────────────
@@ -222,21 +272,15 @@ interface WithdrawalResultData {
   asset?: string;
   source_token?: string;
   destination_token?: string;
+  /** A currency swap's own outcome, once its payment is mined. */
+  fx?: { status?: string; to?: string; trade_id?: string; error?: string };
 }
 
-// ── Card details reveal shapes (from nuri-wirex-mcp) ──────────────────
-interface CardDetailsStartData {
-  session_id: string;
-  approval_url: string;
-}
-
-interface CardDetailsResultData {
-  status?: string;
-  card_id?: string;
-  // Observed live shape: details = { card_number, expiry_date }; cvv = { cvv }.
-  // Kept permissive for the string/bare-string variants the backend may return.
-  details?: Record<string, unknown> | string | null;
-  cvv?: Record<string, unknown> | string | null;
+// ── PCI card SDK credentials (from nuri-wirex-mcp /card/sdk/credentials) ──
+interface CardSdkCredentialsData {
+  access_token?: string;
+  expires_at?: number | null;
+  action_token?: string;
 }
 
 // ── User read (from nuri-wirex-mcp) ───────────────────────────────────
@@ -280,7 +324,8 @@ interface ThreeDsPendingData {
 
 // ── Public return shapes ───────────────────────────────────────────────
 export interface WirexOnboardResult {
-  kycUrl: string;
+  outcome: "kyc_url" | "approved_without_link";
+  kycUrl: string | null;
   kycSdkToken: string | null; // native Sumsub SDK token when KYC is pending; null → use kycUrl webview
   wallet: string | null;
   credentialId: string | null;
@@ -293,6 +338,17 @@ export interface WirexStatusResult {
   bankAccounts: unknown[];
   cards: unknown[];
   capabilities: WirexCapability[];
+  // The Wirex profile's user_status ("" | "Active" | "Deleted" | "Blocked" | …)
+  // and the per-rail bank eligibility, passed through verbatim for the block
+  // derivation.
+  userStatus: string | null;
+  bankEligibility: WirexBankEligibility[];
+  // Derived: the account is blocked — no IBAN row, no "issue card" CTA.
+  isAccountBlocked: boolean;
+  // Where the user stands with the UK account, and whether sending to UK bank
+  // accounts is switched on. Only UK residents ever get past "unavailable".
+  ukAccount: UkAccountState | null;
+  ukSend: boolean;
 }
 
 export interface WirexTokenBalance {
@@ -313,6 +369,31 @@ export interface WirexWithdrawalResult {
   asset: WirexWithdrawAsset;
   firstTxHash: string;
   finalTxHash: string;
+  /** Set for a currency swap: whether Wirex ran it after the money left. */
+  fx?: WirexCardSwapOutcome;
+}
+
+/**
+ * How a card currency swap ended once its payment left the card. "failed": the
+ * money reached Wirex's swap address but the swap did not run. "unknown": Wirex
+ * may have run it (its reply was lost). Neither is retried; both need support,
+ * the money is not lost.
+ */
+export interface WirexCardSwapOutcome {
+  status: "done" | "failed" | "unknown";
+  to: "EUR" | "USD";
+  tradeId: string | null;
+  error: string | null;
+}
+
+function toSwapOutcome(fx: WithdrawalResultData["fx"]): WirexCardSwapOutcome | undefined {
+  if (!fx) return undefined;
+  return {
+    status: fx.status === "done" || fx.status === "failed" ? fx.status : "unknown",
+    to: String(fx.to || "").toUpperCase() === "USD" ? "USD" : "EUR",
+    tradeId: typeof fx.trade_id === "string" ? fx.trade_id : null,
+    error: typeof fx.error === "string" ? fx.error : null,
+  };
 }
 
 /**
@@ -322,6 +403,17 @@ export interface WirexWithdrawalResult {
  * pending/unconfirmed state and must NOT offer a plain retry (which would start a
  * second withdrawal). Distinct from pre-approval failures, which are safe to retry.
  */
+/**
+ * A UK payment was sent but its outcome is unknown: it may have gone. Never
+ * retried; the next UK payment waits until it is settled (ukSendHeld).
+ */
+export class WirexUkTransferUnconfirmedError extends Error {
+  constructor() {
+    super(UK_TRANSFER_UNCONFIRMED_CODE);
+    this.name = "WirexUkTransferUnconfirmedError";
+  }
+}
+
 export class WirexWithdrawUnconfirmedError extends Error {
   constructor() {
     super("wirex_withdraw_unconfirmed");
@@ -329,11 +421,46 @@ export class WirexWithdrawUnconfirmedError extends Error {
   }
 }
 
-export interface WirexCardDetailsResult {
-  cardId: string;
-  cardNumber: string | null;
-  expiry: string | null;
-  cvv: string | null;
+/** A REST call the server answered with ok:false; `code` is the server's exact error string. */
+export class WirexApiError extends Error {
+  readonly code: string;
+  /** HTTP status of the answer, when the call read one (#1448). */
+  readonly httpStatus: number | null;
+  constructor(message: string, code: string, httpStatus: number | null = null) {
+    super(message);
+    this.name = "WirexApiError";
+    this.code = code;
+    this.httpStatus = httpStatus;
+  }
+}
+
+/** The server answered with a body that is not JSON (proxy page, 5xx, empty). */
+export class WirexNonJsonResponseError extends Error {
+  readonly httpStatus: number;
+  constructor(message: string, httpStatus: number) {
+    super(message);
+    this.name = "WirexNonJsonResponseError";
+    this.httpStatus = httpStatus;
+  }
+}
+
+/**
+ * The hosted withdrawal could not be started: no connection, a timeout or a
+ * server error. Nothing was signed, so the withdrawal goes onchain instead.
+ */
+class WirexWithdrawRouteDownError extends Error {
+  constructor() {
+    super("wirex_withdraw_route_down");
+    this.name = "WirexWithdrawRouteDownError";
+  }
+}
+
+/** Another card withdrawal or swap is running: nothing was started. */
+export class WirexWithdrawBusyError extends Error {
+  constructor() {
+    super("wirex_withdraw_busy");
+    this.name = "WirexWithdrawBusyError";
+  }
 }
 
 // ── User read ─────────────────────────────────────────────────────────
@@ -362,6 +489,43 @@ export interface WirexSepaTransferResult {
   ok: boolean;
   transferId: string | null;
   raw: unknown;
+}
+// A saved push-to-card destination. The card token stays on the server; the
+// app picks a card by recipientId.
+export interface WirexPayoutCard {
+  recipientId: string;
+  name: string;
+  last4: string;
+  currencies: string[];
+}
+// The server's quote for a push to card. Its values are what the user signs.
+export interface WirexCardTransferQuote {
+  estimationId: string;
+  amount: number;
+  currency: string;
+  card: WirexPayoutCard;
+  /** What leaves the debit token, fee included. */
+  debitAmount: number | null;
+  feeAmount: number | null;
+}
+// A saved UK payee. Wirex's recipient id stays on the server; the app picks a
+// payee by payeeId.
+export interface WirexUkPayee {
+  payeeId: string;
+  name: string;
+  sortCode: string;
+  accountNumber: string;
+}
+// The server's quote for a payment to a UK bank account. Its values are what
+// the user signs.
+export interface WirexUkTransferQuote {
+  estimationId: string;
+  /** Pounds the payee receives. */
+  amount: number;
+  payee: WirexUkPayee;
+  /** What leaves the debit token, fee included, in that token's currency. */
+  debitAmount: number | null;
+  feeAmount: number | null;
 }
 // IBAN lookup result (POST /iban/lookup): validation + derived BIC/bank so the
 // app can autofill the BIC and confirm the bank before signing the transfer.
@@ -407,30 +571,6 @@ export interface WirexIssuedCard {
   reconciled: boolean; // true = the card already existed (lost response), not newly created
 }
 
-// Map the raw reveal payload to the parsed card fields. `details` is an object
-// { card_number, expiry_date } (or a bare PAN string); `cvv` arrives nested as
-// { cvv } (or occasionally a bare string). SECURITY: values are never logged.
-function parseWirexCardDetails(
-  data: CardDetailsResultData,
-): Omit<WirexCardDetailsResult, "cardId"> {
-  const { details, cvv } = data;
-  const readString = (source: unknown, keys: string[]): string | null => {
-    if (source && typeof source === "object") {
-      const record = source as Record<string, unknown>;
-      for (const key of keys) {
-        const value = record[key];
-        if (typeof value === "string" && value.length > 0) return value;
-      }
-    }
-    return null;
-  };
-  const cardNumber =
-    typeof details === "string" ? details : readString(details, ["card_number", "pan", "number"]);
-  const expiry = readString(details, ["expiry_date", "expiry", "exp"]);
-  const cvvValue = typeof cvv === "string" ? cvv : readString(cvv, ["cvv", "code"]);
-  return { cardNumber, expiry, cvv: cvvValue };
-}
-
 // ── Bounded polling ────────────────────────────────────────────────────
 const POLL_INTERVAL_MS = 3000;
 const POLL_MAX_ATTEMPTS = 40;
@@ -444,10 +584,71 @@ const POLL_MAX_ATTEMPTS = 40;
 const PENDING_WITHDRAW_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const WITHDRAW_POLL_START_INTERVAL_MS = 500;
 const WITHDRAW_POLL_TIMEOUT_MS = POLL_INTERVAL_MS * POLL_MAX_ATTEMPTS;
+/** How often the background row check reads a pending withdrawal's session. */
+const WITHDRAW_BACKGROUND_CHECK_MS = 60_000;
+/**
+ * How long that read may take. It holds the money-movement turn, so a stalled
+ * request must not keep withdrawals and swaps waiting; past this the outcome is
+ * simply still unknown and the marker stays.
+ */
+const WITHDRAW_BACKGROUND_READ_TIMEOUT_MS = 15_000;
+/**
+ * How long the hosted withdrawal's start may take before the route counts as
+ * down. A start only prepares the request (an onchain read and one Wirex read),
+ * and nothing is signed until it answers, so giving up on it is always safe.
+ */
+const WITHDRAW_START_TIMEOUT_MS = 30_000;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const LOG_TAG = "[WirexService]";
+
+// Bound on one step-up (#1898): the fresh biometric read plus its signature.
+// Generous for a user reading the prompt, short enough that a native read
+// that never settles does not freeze every later card transfer and reveal.
+export const STEP_UP_TIMEOUT_MS = 60_000;
+export const WIREX_STEP_UP_TIMEOUT_ERROR = "wirex_step_up_timeout";
+
+// After the deadline aborts a step-up, how long the queue waits for the aborted
+// read to actually settle before the next step-up starts. On web an aborted
+// WebAuthn get() rejects at once; this only bounds a provider that ignores it.
+export const STEP_UP_ABORT_GRACE_MS = 5_000;
+
+type StepUpOutcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+async function withStepUpDeadline<T>(op: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const running: Promise<StepUpOutcome<T>> = op(controller.signal).then(
+    (value) => ({ ok: true, value }),
+    (error: unknown) => ({ ok: false, error }),
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), STEP_UP_TIMEOUT_MS);
+  });
+  const outcome = await Promise.race([running, timedOut]);
+  if (timer) clearTimeout(timer);
+  if (outcome !== "timeout") {
+    if ("error" in outcome) throw outcome.error;
+    return outcome.value;
+  }
+  // Web: abort the passkey ceremony so the browser's single WebAuthn slot is
+  // free for the next step-up (otherwise it fails "a request is already pending").
+  // Native: the stalled keychain read cannot be cancelled; the abort releases
+  // its fresh-read slot so later unlocks are not queued behind it.
+  controller.abort();
+  // Hold the queue until the aborted read settled (bounded), so the next
+  // step-up never overlaps it. Its late result is never used.
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    running,
+    new Promise<void>((resolve) => {
+      grace = setTimeout(resolve, STEP_UP_ABORT_GRACE_MS);
+    }),
+  ]);
+  if (grace) clearTimeout(grace);
+  throw new Error(WIREX_STEP_UP_TIMEOUT_ERROR);
+}
 
 // ── Read session (server-side IDOR gate on GET reads) ──────────────────
 // The backend gates every read route behind a wallet-signed bearer token: only
@@ -460,6 +661,13 @@ const WIREX_READ_SESSION_TTL_SEC = 3600;
 // server's `exp*1000 > Date.now()` check.
 const WIREX_READ_SESSION_SKEW_SEC = 60;
 // Server error codes that mean the attached token was rejected → re-mint + retry.
+// Server answers proving a pending withdrawal moved no money and never will.
+// `session_not_found` is not one: a server without an outcome record (or one
+// whose write failed) also answers it after a final step that moved money.
+const WITHDRAW_NOTHING_MOVED_CODES = new Set([
+  "withdrawal_request_expired",
+  "withdrawal_user_operation_failed",
+]);
 const WIREX_SESSION_ERROR_CODES = ["session_missing_or_expired", "invalid_session_signature"];
 // Emitted whenever a read session is freshly minted. App.tsx retries the push
 // binding on it — see bindNotificationSubscription.
@@ -473,6 +681,10 @@ export const WIREX_NO_READ_SESSION_ERROR = "wirex_no_read_session";
 // Thrown instead of making a provisioning request that could not be recorded
 // durably — see guardProvisioningAttempt.
 export const WIREX_PROVISIONING_GUARD_ERROR = "wirex_provisioning_guard_unavailable";
+// Thrown when Wirex already has the entered email on another account. The pin is
+// cleared first, so the user can enter a different email.
+export const WIREX_EMAIL_IN_USE_ERROR = "wirex_account_email_in_use";
+const SERVER_EMAIL_IN_USE_CODE = "wirex_onboarding_failed:email_already_in_use";
 
 // The Wirex account is keyed by wallet+email server-side. The email is entered
 // by the user on the open-free-account screen and pinned per-wallet; it must be
@@ -498,6 +710,12 @@ class WirexService {
   // Dedupes concurrent mints (getActivityFeed fires several reads in parallel)
   // so a cold cache triggers exactly one biometric signature, not one per read.
   private readSessionInFlight: Promise<string> | null = null;
+
+  // The card SDK's tokens (#2070), held only while a card sheet uses them and
+  // dropped with the read session on sign-out.
+  readonly cardSdk: CardSdkCredentialStore = createCardSdkCredentialStore(() =>
+    this.getCardSdkCredentials(),
+  );
 
   private get restBaseUrl(): string {
     return wirexConfig.restBaseUrl;
@@ -563,6 +781,7 @@ class WirexService {
   clearReadSession(): void {
     this.readSession = null;
     this.readSessionInFlight = null;
+    this.cardSdk.clear();
   }
 
   // ── Push binding (wirex namespace) ───────────────────────────────────
@@ -637,6 +856,38 @@ class WirexService {
     return this.unwrap<T>(response, `POST ${path}`);
   }
 
+  // The hosted withdrawal's start, told apart from a refusal: a route that does
+  // not answer, times out or fails on the server throws the route-down error;
+  // an answer of any kind (ok:false included) is returned or thrown as usual.
+  private async postWithdrawStart<T>(body: unknown): Promise<T> {
+    const path = wirexConfig.routes.withdrawStart;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), WITHDRAW_START_TIMEOUT_MS);
+    try {
+      let response: Response;
+      try {
+        response = await fetch(`${this.restBaseUrl}${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+      } catch {
+        throw new WirexWithdrawRouteDownError();
+      }
+      if (isHostedWithdrawDown({ status: response.status }))
+        throw new WirexWithdrawRouteDownError();
+      try {
+        return await this.unwrap<T>(response, `POST ${path}`);
+      } catch (error) {
+        if (controller.signal.aborted) throw new WirexWithdrawRouteDownError();
+        throw error;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // `authorized` routes are server-gated reads: they carry the wallet-signed
   // bearer token, and on a session-rejection error the token is dropped, re-minted
   // once, and the request retried once (covers a token that expired mid-flight).
@@ -649,13 +900,41 @@ class WirexService {
     // freshly minted session.
     // `cachedSessionOnly` reads with the cached session and never mints one, so
     // the read can never raise a biometric prompt (the retry included).
-    opts: { authorized?: boolean; abortIf?: () => boolean; cachedSessionOnly?: boolean } = {},
+    // `timeoutMs` (unauthorized reads only) aborts the request and rejects once
+    // it passes, response body included. The rejection does not wait on the
+    // transport honouring the abort, so a late answer is discarded.
+    opts: {
+      authorized?: boolean;
+      abortIf?: () => boolean;
+      cachedSessionOnly?: boolean;
+      timeoutMs?: number;
+    } = {},
   ): Promise<T> {
     const params = new URLSearchParams(query).toString();
     const url = params ? `${this.restBaseUrl}${path}?${params}` : `${this.restBaseUrl}${path}`;
     const label = `GET ${path}`;
     if (!opts.authorized) {
-      return this.unwrap<T>(await fetch(url, { method: "GET" }), label);
+      if (!opts.timeoutMs) return this.unwrap<T>(await fetch(url, { method: "GET" }), label);
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error(`${label} timed out`));
+        }, opts.timeoutMs);
+      });
+      try {
+        return await Promise.race([
+          (async () =>
+            this.unwrap<T>(
+              await fetch(url, { method: "GET", signal: controller.signal }),
+              label,
+            ))(),
+          timedOut,
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
     }
     // Minting a token awaits a signature, and an account switch can land inside
     // that await — so abandonment is re-checked HERE, after the token resolves
@@ -682,17 +961,70 @@ class WirexService {
     return this.finalizeEnvelope(first, label);
   }
 
+  // A read-session gated write: same token and the same re-mint-once retry as
+  // the gated GET. A session rejection happens before the server does anything,
+  // so the retry cannot repeat the write.
+  //
+  // `expectedWallet` / `abortIf`: a write decided for one account must not go
+  // out under the next one. Minting awaits a signature, so both are re-checked
+  // after the token resolves and immediately before the request is sent.
+  private async postAuthorized<T>(
+    path: string,
+    body: unknown,
+    opts: { expectedWallet?: string; abortIf?: () => boolean } = {},
+  ): Promise<T> {
+    const label = `POST ${path}`;
+    const expected = opts.expectedWallet?.toLowerCase();
+    const send = async (): Promise<RestEnvelope<T>> => {
+      if (opts.abortIf?.()) throw new Error(WIREX_REQUEST_ABANDONED_ERROR);
+      const token = await this.getReadSessionToken();
+      if (!token) throw new Error(WIREX_NO_READ_SESSION_ERROR);
+      if (opts.abortIf?.()) throw new Error(WIREX_REQUEST_ABANDONED_ERROR);
+      if (expected) {
+        const sessionWallet = this.readSession?.token === token ? this.readSession.wallet : null;
+        if (sessionWallet !== expected) throw new Error(WIREX_REQUEST_ABANDONED_ERROR);
+      }
+      return this.parseEnvelope<T>(
+        await fetch(`${this.restBaseUrl}${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+          body: JSON.stringify(body),
+        }),
+        label,
+      );
+    };
+    const first = await send();
+    if (this.isSessionError(first.error)) {
+      this.readSession = null;
+      return this.finalizeEnvelope(await send(), label);
+    }
+    return this.finalizeEnvelope(first, label);
+  }
+
   private async parseEnvelope<T>(response: Response, label: string): Promise<RestEnvelope<T>> {
     try {
       return (await response.json()) as RestEnvelope<T>;
-    } catch {
-      throw new Error(`${LOG_TAG} ${label} returned non-JSON (http ${response.status})`);
+    } catch (error) {
+      // A connection that drops while the body is read is a transport failure,
+      // not a non-JSON answer: rethrow it so read-only polls can retry it. A
+      // SyntaxError is always a parse failure (its message can quote body text
+      // such as "Gateway Timeout", so it is never matched as transport).
+      if (!(error instanceof SyntaxError) && isCardDetailsTransportFailure(error)) throw error;
+      throw new WirexNonJsonResponseError(
+        `${LOG_TAG} ${label} returned non-JSON (http ${response.status})`,
+        response.status,
+      );
     }
   }
 
-  private finalizeEnvelope<T>(envelope: RestEnvelope<T>, label: string): T {
+  private finalizeEnvelope<T>(
+    envelope: RestEnvelope<T>,
+    label: string,
+    httpStatus: number | null = null,
+  ): T {
     if (!envelope.ok) {
-      throw new Error(`${LOG_TAG} ${label} failed: ${this.getErrorString(envelope.error)}`);
+      const code = this.getErrorString(envelope.error);
+      throw new WirexApiError(`${LOG_TAG} ${label} failed: ${code}`, code, httpStatus);
     }
     if (envelope.data === null || envelope.data === undefined) {
       throw new Error(`${LOG_TAG} ${label} returned no data`);
@@ -701,24 +1033,90 @@ class WirexService {
   }
 
   private async unwrap<T>(response: Response, label: string): Promise<T> {
-    return this.finalizeEnvelope(await this.parseEnvelope<T>(response, label), label);
+    return this.finalizeEnvelope(
+      await this.parseEnvelope<T>(response, label),
+      label,
+      response.status,
+    );
   }
 
   // ── Signer (biometric EOA keychain), injected into the bridge ────────
   // Reuses the app's on-device held Ethereum key for EVM message signing.
   // Biometric is only for signing; the private key is zeroized immediately after.
-  private buildSigner(): SignFn {
-    return async ({ message }) => {
-      const pk = await getPrivateKey("ethereum");
-      try {
-        const wallet = new Wallet(`0x${bytesToHex(pk)}`);
-        const signature = await wallet.signMessage(message);
-        void this.checkSignerMatchesBootstrapAddress(wallet.address);
-        return { address: wallet.address, signature };
-      } finally {
-        zeroize(pk);
-      }
-    };
+  //
+  // `stepUp` (#1898): money leaving the card (SEPA, UK payments, push to card) and the card
+  // reveal (PAN/CVV) must not ride the session-cached key. Each step-up signs
+  // with a key the user confirms right then (services/auth/stepUpKey): native
+  // runs its own biometric keychain read, separate from ordinary unlocks and
+  // leaving the session cache untouched; web runs a user-verified passkey PRF
+  // ceremony and re-derives the key. Same on both: a cancelled confirmation
+  // throws, so nothing is signed or sent.
+  //
+  // Step-ups run one at a time, so each one prompts only after the previous
+  // signature is done and gets its own confirmation.
+  //
+  // A keychain read or passkey ceremony that never settles must not hold the
+  // queue forever: each step-up is bounded by STEP_UP_TIMEOUT_MS. On timeout
+  // it rejects (so the caller signs and sends nothing), the step-up's signal is
+  // aborted (freeing the browser's single WebAuthn slot on web, the fresh-read
+  // slot on native), and the queue moves on once the aborted read settled (at
+  // most STEP_UP_ABORT_GRACE_MS later). A late result of the abandoned read is
+  // wiped and never signs.
+  private stepUpQueue: Promise<unknown> = Promise.resolve();
+  private enqueueStepUp<T>(op: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const run = this.stepUpQueue.then(() => withStepUpDeadline(op));
+    this.stepUpQueue = run.catch((): undefined => undefined);
+    return run;
+  }
+
+  private buildSigner(opts: { stepUp?: boolean } = {}): SignFn {
+    const sign: SignFn = (input) => this.signWithEthereumKey(input);
+    if (!opts.stepUp) return sign;
+    return (input) =>
+      this.enqueueStepUp((signal) => this.signWithEthereumKey(input, { stepUp: true, signal }));
+  }
+
+  // Step-up signature over terms that carry a timestamp. `build` runs only once
+  // this step-up reaches the front of the queue, so the signed `ts` is not
+  // stale after waiting behind an earlier prompt (server accepts ±5 min).
+  private signStepUp<T extends { message: string | Uint8Array }>(
+    build: () => T,
+  ): Promise<T & Awaited<ReturnType<SignFn>>> {
+    return this.enqueueStepUp(async (signal) => {
+      const terms = build();
+      const signed = await this.signWithEthereumKey(
+        { message: terms.message },
+        { stepUp: true, signal },
+      );
+      return { ...terms, ...signed };
+    });
+  }
+
+  private async signWithEthereumKey(
+    { message }: Parameters<SignFn>[0],
+    opts: { stepUp?: boolean; signal?: AbortSignal } = {},
+  ): ReturnType<SignFn> {
+    // Step-up: a key the user just confirmed (biometric on native, passkey
+    // ceremony on web — services/auth/stepUpKey), never the session cache.
+    const pk = opts.stepUp
+      ? await readStepUpEthereumKey(opts.signal)
+      : await getPrivateKey("ethereum");
+    if (opts.signal?.aborted) {
+      // The deadline already gave up on this step-up: never sign late.
+      zeroize(pk);
+      throw new Error(WIREX_STEP_UP_TIMEOUT_ERROR);
+    }
+    try {
+      const account = privateKeyToAccount(`0x${bytesToHex(pk)}`);
+      // EIP-191 either way: a string is signed as its UTF-8 text, bytes as-is.
+      const signature = await account.signMessage({
+        message: typeof message === "string" ? message : { raw: message },
+      });
+      void this.checkSignerMatchesBootstrapAddress(account.address);
+      return { address: account.address, signature };
+    } finally {
+      zeroize(pk);
+    }
   }
 
   // One-time sanity check (PR #777 review): the keychain key actually signing
@@ -901,16 +1299,34 @@ class WirexService {
       console.log(`${LOG_TAG} onboard: joining in-flight run`);
       return this.onboardInFlight.promise;
     }
-    const promise = this.runOnboard(params).finally(() => {
-      if (this.onboardInFlight?.promise === promise) {
-        this.onboardInFlight = null;
-      }
-    });
+    const promise = this.runOnboard(params)
+      .catch((e: unknown) => this.releaseEmailIfInUse(e))
+      .finally(() => {
+        if (this.onboardInFlight?.promise === promise) {
+          this.onboardInFlight = null;
+        }
+      });
     this.onboardInFlight = { email: params.email, promise };
     return promise;
   }
 
   private onboardInFlight: { email: string; promise: Promise<WirexOnboardResult> } | null = null;
+
+  // Wirex refused the email because another account owns it, so no account
+  // exists under it for this wallet: drop the pin, or every retry would be held
+  // to the same unusable email.
+  private async releaseEmailIfInUse(e: unknown): Promise<never> {
+    if (!(e instanceof WirexApiError) || e.code !== SERVER_EMAIL_IN_USE_CODE) throw e;
+    const wallet = await getEthereumAddress();
+    if (wallet) {
+      const key = this.emailKeyFor(wallet);
+      await this.withEmailLock(wallet, async () => {
+        await deleteAuthData(key);
+        return "";
+      });
+    }
+    throw new Error(WIREX_EMAIL_IN_USE_ERROR);
+  }
 
   /**
    * Record the provisioning attempt about to be made, or refuse to make it.
@@ -1048,6 +1464,24 @@ class WirexService {
       return this.toOnboardResult(registered);
     }
 
+    if (
+      classifyLinklessOnboardResult({
+        status: result.status,
+        kycUrl: result.kyc_url,
+        registerApprovalUrl: result.register_approval_url,
+        registerSessionId: result.register_session_id,
+      }) === "approved_without_link"
+    ) {
+      return {
+        outcome: "approved_without_link",
+        kycUrl: null,
+        kycSdkToken: null,
+        wallet: result.wallet ?? null,
+        credentialId: result.credential_id ?? null,
+        sumsubClientId: null,
+      };
+    }
+
     throw new Error(
       `${LOG_TAG} onboard: result had neither kyc_url nor register link (status=${result.status ?? "unknown"})`,
     );
@@ -1096,6 +1530,7 @@ class WirexService {
       throw new Error(`${LOG_TAG} onboarding done but no kyc_url present`);
     }
     return {
+      outcome: "kyc_url",
       kycUrl,
       kycSdkToken: data.kycSdkToken ?? null,
       wallet: data.wallet ?? null,
@@ -1138,12 +1573,21 @@ class WirexService {
       },
       { authorized: true, abortIf },
     );
+    const bankEligibility = Array.isArray(data.bank_eligibility) ? data.bank_eligibility : [];
     const result: WirexStatusResult = {
       verificationStatus: data.verification_status ?? data.status ?? "unknown",
       kycUrl: data.kyc_url ?? null,
       bankAccounts: Array.isArray(data.bank_accounts) ? data.bank_accounts : [],
       cards: Array.isArray(data.cards) ? data.cards : [],
       capabilities: Array.isArray(data.capabilities) ? data.capabilities : [],
+      userStatus: data.user_status ?? null,
+      bankEligibility,
+      isAccountBlocked: isAccountBlocked({
+        userStatus: data.user_status ?? null,
+        bankEligibility,
+      }),
+      ukAccount: parseUkAccountState(data.uk_account),
+      ukSend: data.uk_send === true,
     };
 
     // When no card has been issued yet, gather the diagnostic detail: /status's
@@ -1264,12 +1708,26 @@ class WirexService {
    *  - completed        → returns the result (the prior withdrawal went through)
    *  - definitive fail  → clears the lock, returns null (safe to start a new one)
    *  - still ambiguous  → throws WirexWithdrawUnconfirmedError (stays locked)
-   * Returns null when there is no pending record.
+   * Returns null when there is no pending record. `once` reads the session a
+   * single time instead of waiting on it (the background row check).
    */
   private async reconcilePendingWithdrawal(
     wallet: string,
     trace: (label: string, data?: unknown) => void,
+    opts: { once?: boolean } = {},
   ): Promise<WirexWithdrawalResult | null> {
+    // A direct withdrawal's signed final step first: it is settled by the
+    // chain, and until then nothing else may start.
+    const directRaw = (await getAuthData(directWithdrawKeyFor(wallet)))?.trim();
+    if (directRaw) {
+      const direct = parseDirectWithdrawRecord(directRaw);
+      // Only this app writes it, always whole; one that cannot be read cannot
+      // be settled either, so it keeps the lock rather than guess.
+      if (!direct) throw new WirexWithdrawUnconfirmedError();
+      trace("reconcile pending onchain withdrawal", { tx: direct.finalTxHash });
+      const settled = await reconcileDirectWithdraw(this.directDeps(wallet, trace), direct, opts);
+      if (settled) return { ok: true, ...settled };
+    }
     const key = pendingWithdrawKeyFor(wallet);
     const raw = (await getAuthData(key))?.trim();
     if (!raw) return null;
@@ -1323,7 +1781,13 @@ class WirexService {
     }
     trace("reconcile pending withdrawal (resume execution session)");
     try {
-      const result = await this.pollWithdrawalResult(marker.sessionId, "completed", trace);
+      const result = await this.pollWithdrawalResult(
+        marker.sessionId,
+        "completed",
+        trace,
+        marker.kind === "fx" ? wirexConfig.routes.fxResult : wirexConfig.routes.withdrawResult,
+        opts.once,
+      );
       if (!result.amount || !result.first_tx_hash || !result.final_tx_hash) {
         throw new Error("wirex_withdraw_result_invalid");
       }
@@ -1334,11 +1798,37 @@ class WirexService {
         asset: String(result.asset || "").toUpperCase() === "USDC" ? "USDC" : "EURC",
         firstTxHash: result.first_tx_hash,
         finalTxHash: result.final_tx_hash,
+        ...(marker.kind === "fx" ? { fx: toSwapOutcome(result.fx) } : {}),
       };
     } catch (error) {
       // A server-confirmed non-success (completed with ok:false) means the prior
       // withdrawal did NOT execute — safe to clear and let a fresh one start.
       if (error instanceof Error && error.message.startsWith("wirex_withdraw_failed")) {
+        await deleteAuthData(key);
+        return null;
+      }
+      // More server answers are definitive, matched on the EXACT server code
+      // (never a substring of the message, never any 400):
+      //  - withdrawal_request_expired: Wirex's window for the final step closed
+      //    before it was sent; the server sends nothing for it, ever.
+      //  - withdrawal_user_operation_failed: the final step was mined and
+      //    reverted (receipt success !== true), so the money did not move.
+      // A withdrawal left after its first step (app closed before the final
+      // step) gets the expired answer once Wirex's window closes, instead of
+      // staying "pending" for the full 24h.
+      if (error instanceof WirexApiError && WITHDRAW_NOTHING_MOVED_CODES.has(error.code)) {
+        logWithId(
+          `${LOG_EMOJI.auth} WirexService.reconcilePendingWithdrawal`,
+          "pending withdrawal definitively did not move money: clearing the lock",
+          { code: error.code },
+          {
+            context: "background",
+            event: "STATE",
+            scope: "Wirex",
+            flow: "withdrawToWallet",
+            source: "services/wirex/WirexService.ts#reconcilePendingWithdrawal",
+          },
+        );
         await deleteAuthData(key);
         return null;
       }
@@ -1349,8 +1839,39 @@ class WirexService {
     }
   }
 
-  /** Withdrawals running in THIS process, before and after their marker. */
+  /** Withdrawals and swaps running or queued in THIS process, before and after their marker. */
   private activeWithdrawals = 0;
+  /**
+   * One card money movement at a time. A withdrawal and a swap share the
+   * card, its approvals and the durable outcome marker, so two in flight
+   * could overwrite each other's marker and lose the at-most-once guard. The
+   * turn is taken synchronously on the call, before any await, and held
+   * through reconciliation and execution.
+   */
+  private withdrawalTurn: Promise<void> = Promise.resolve();
+
+  private takeWithdrawalTurn<T>(run: () => Promise<T>): Promise<T> {
+    const previous = this.withdrawalTurn;
+    let release: () => void = () => {};
+    this.withdrawalTurn = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.activeWithdrawals += 1;
+    return (async () => {
+      try {
+        await previous;
+        return await run();
+      } finally {
+        this.activeWithdrawals -= 1;
+        release();
+      }
+    })();
+  }
+
+  /** Resolves once no withdrawal or swap is running or queued. */
+  async whenWithdrawalsIdle(): Promise<void> {
+    while (this.activeWithdrawals > 0) await this.withdrawalTurn;
+  }
 
   /**
    * True while a card withdrawal may still be moving money: one running now,
@@ -1361,9 +1882,33 @@ class WirexService {
     if (this.activeWithdrawals > 0) return true;
     const wallet = await getEthereumAddress();
     if (!wallet) return false;
-    const raw = (await getAuthData(pendingWithdrawKeyFor(wallet)))?.trim();
-    return !!raw;
+    const [hosted, direct] = await Promise.all([
+      getAuthData(pendingWithdrawKeyFor(wallet)),
+      getAuthData(directWithdrawKeyFor(wallet)),
+    ]);
+    if (!hosted?.trim() && !direct?.trim()) return false;
+    // A marker alone is not an answer: ask its execution session, through the
+    // same reconciliation the next withdrawal runs. Completed, definitively
+    // failed, expired or unreadable releases the lock and the row with it; an
+    // unknown outcome keeps both. It only reads, never submits anything. It runs
+    // in the withdrawal turn, so it cannot touch a marker a withdrawal starting
+    // now is writing.
+    const now = Date.now();
+    if (now - this.lastWithdrawalCheckAt < WITHDRAW_BACKGROUND_CHECK_MS) return true;
+    this.lastWithdrawalCheckAt = now;
+    return this.takeWithdrawalTurn(async () => {
+      const owner = await getEthereumAddress();
+      if (!owner) return false;
+      try {
+        await this.reconcilePendingWithdrawal(owner, () => {}, { once: true });
+        return false;
+      } catch {
+        return true;
+      }
+    });
   }
+
+  private lastWithdrawalCheckAt = 0;
 
   /**
    * Whether a SEPA transfer has left the pending state on the bank feed.
@@ -1376,6 +1921,22 @@ class WirexService {
     placedAt: string,
     amount?: number | null,
   ): Promise<boolean | null> {
+    const status = await this.sepaTransferStatus(transferId, placedAt, amount);
+    if (status === null) return null;
+    if (status === "unlisted") return false;
+    return status !== "Pending";
+  }
+
+  /**
+   * The bank feed's status of a SEPA transfer: its row's own status, or
+   * "unlisted" when the feed does not list it (yet). Null when the feed cannot
+   * be read, or two rows could be it.
+   */
+  async sepaTransferStatus(
+    transferId: string,
+    placedAt: string,
+    amount?: number | null,
+  ): Promise<"Pending" | "Completed" | "Failed" | "unlisted" | null> {
     const wallet = await getEthereumAddress();
     if (!wallet) return null;
     let rows: WirexActivityItem[];
@@ -1403,8 +1964,51 @@ class WirexService {
       if (candidates.length > 1) return null;
       match = candidates[0] ?? null;
     }
-    if (!match) return false;
-    return match.status !== "Pending";
+    if (!match) return "unlisted";
+    return match.status;
+  }
+
+  /**
+   * The chain side of a direct withdrawal. Its record has its own key, which
+   * no logout or reset wipes: only the chain releases it.
+   */
+  private directDeps(wallet: string, trace?: (label: string, data?: unknown) => void) {
+    const key = directWithdrawKeyFor(wallet);
+    return directWithdrawDeps({
+      writeRecord: (record) => storeAuthData(key, JSON.stringify(record)),
+      clearRecord: () => deleteAuthData(key),
+      unconfirmed: () => new WirexWithdrawUnconfirmedError(),
+      trace,
+    });
+  }
+
+  private async runDirectWithdrawal(
+    wallet: string,
+    amount: string,
+    asset: WirexWithdrawAsset,
+    opts: Parameters<WirexService["withdrawToWallet"]>[1],
+    trace: (label: string, data?: unknown) => void,
+  ): Promise<WirexWithdrawalResult> {
+    const result = await runDirectWithdraw(this.directDeps(wallet, trace), {
+      wallet,
+      amount,
+      asset,
+      onRequestApproved: opts?.onRequestApproved,
+      onSubmitted: opts?.onSubmitted,
+    });
+    logWithId(
+      `${LOG_EMOJI.card} WirexService.withdrawToWallet`,
+      "onchain withdrawal completed",
+      { asset: result.asset },
+      {
+        context: "user",
+        event: "FLOW",
+        scope: "Wirex",
+        flow: "withdrawToWallet",
+        source: "services/wirex/WirexService.ts#runDirectWithdrawal",
+      },
+    );
+    return { ok: true, ...result };
   }
 
   async withdrawToWallet(
@@ -1436,17 +2040,34 @@ class WirexService {
       asset?: WirexWithdrawAsset;
     },
   ): Promise<WirexWithdrawalResult> {
-    this.activeWithdrawals += 1;
-    try {
-      return await this.runWithdrawToWallet(amount, opts);
-    } finally {
-      this.activeWithdrawals -= 1;
-    }
+    // The user asked for it: it waits for a running swap, then reconciles.
+    return this.takeWithdrawalTurn(() => this.runWithdrawToWallet(amount, opts));
+  }
+
+  /**
+   * Swap card money into the other currency (Wirex FX). `amount` of the other
+   * currency leaves the card through the same two silent approvals as a
+   * withdrawal, to Wirex's swap address (the server takes it from Wirex, never
+   * from here), and `to` lands back on the card. One lock with withdrawals:
+   * one at a time, and an unconfirmed outcome holds it. A swap is automatic
+   * and sized from a balance reading, so it never queues behind another
+   * movement with a reading that may be stale: it is refused at once with
+   * WirexWithdrawBusyError, and the caller asks again once
+   * whenWithdrawalsIdle resolves.
+   */
+  async swapCardCurrency(
+    to: "EUR" | "USD",
+    amount: string,
+    opts?: { onTrace?: (line: string) => void },
+  ): Promise<WirexWithdrawalResult> {
+    if (this.activeWithdrawals > 0) throw new WirexWithdrawBusyError();
+    return this.takeWithdrawalTurn(() => this.runWithdrawToWallet(amount, opts, to));
   }
 
   private async runWithdrawToWallet(
     amount: string,
     opts?: Parameters<WirexService["withdrawToWallet"]>[1],
+    swapTo?: "EUR" | "USD",
   ): Promise<WirexWithdrawalResult> {
     const trace = (label: string, data?: unknown) => {
       if (!opts?.onTrace) return;
@@ -1471,8 +2092,18 @@ class WirexService {
         throw error;
       }
     };
-    const asset: WirexWithdrawAsset = opts?.asset ?? "EURC";
+    // A swap pays with the other currency's coin.
+    const asset: WirexWithdrawAsset = swapTo
+      ? swapTo === "USD"
+        ? "EURC"
+        : "USDC"
+      : (opts?.asset ?? "EURC");
+    const resultRoute = swapTo ? wirexConfig.routes.fxResult : wirexConfig.routes.withdrawResult;
     const normalizedAmount = amount.trim();
+    // Wirex prices a swap to the cent.
+    if (swapTo && !/^\d+(?:\.\d{1,2})?$/.test(normalizedAmount)) {
+      throw new Error("wirex_withdraw_invalid_amount");
+    }
     // Up to 6 decimals: the base tokens (EURC/USDC) carry 6, and the server
     // (wirex_withdraw_start → prepareWithdrawalRequest) parses the figure with
     // each token's own decimals, so a full card balance such as 0.995018 goes
@@ -1498,15 +2129,37 @@ class WirexService {
     // session; if it completed, return that (no second withdrawal); if still
     // unknown, this throws unconfirmed and never reaches withdrawStart.
     const reconciled = await this.reconcilePendingWithdrawal(wallet, trace);
-    if (reconciled) return reconciled;
+    // The earlier operation was the same kind: its outcome is this one's answer.
+    // A settled operation of the other kind only freed the lock.
+    if (reconciled && Boolean(reconciled.fx) === Boolean(swapTo)) return reconciled;
 
-    const start = await traced(`POST ${wirexConfig.routes.withdrawStart}`, () =>
-      this.post<WithdrawalStartData>(wirexConfig.routes.withdrawStart, {
-        wallet,
-        amount: normalizedAmount,
-        asset,
-      }),
-    );
+    const start = swapTo
+      ? await traced(`POST ${wirexConfig.routes.fxStart}`, () =>
+          this.postAuthorized<WithdrawalStartData>(wirexConfig.routes.fxStart, {
+            to: swapTo,
+            amount: normalizedAmount,
+          }),
+        )
+      : await traced(`POST ${wirexConfig.routes.withdrawStart}`, () =>
+          this.postWithdrawStart<WithdrawalStartData>({
+            wallet,
+            amount: normalizedAmount,
+            asset,
+          }),
+        ).catch((error: unknown): null => {
+          if (error instanceof WirexWithdrawRouteDownError) return null;
+          throw error;
+        });
+    // The Wirex route is down and nothing was signed: withdraw straight onchain.
+    if (!start) {
+      logWithId(
+        `${LOG_EMOJI.card} WirexService.withdrawToWallet`,
+        "withdrawal route down: withdrawing onchain",
+        { asset },
+        { ...logMeta, event: "FLOW" },
+      );
+      return this.runDirectWithdrawal(wallet, normalizedAmount, asset, opts, trace);
+    }
     if (!start.approval_url || !start.session_id) {
       throw new Error("wirex_withdraw_start_invalid");
     }
@@ -1514,7 +2167,7 @@ class WirexService {
     // A server too old to know the parameter answers a dollar withdrawal by
     // preparing a euro one and saying nothing; taking its silence for agreement
     // would move the wrong money.
-    if (asset !== "EURC" && String(start.asset || "").toUpperCase() !== asset) {
+    if ((swapTo || asset !== "EURC") && String(start.asset || "").toUpperCase() !== asset) {
       throw new Error("wirex_withdraw_asset_not_supported");
     }
 
@@ -1535,7 +2188,7 @@ class WirexService {
     } catch {}
 
     const execution = await traced("poll result → approval_required", () =>
-      this.pollWithdrawalResult(start.session_id, "approval_required", trace),
+      this.pollWithdrawalResult(start.session_id, "approval_required", trace, resultRoute),
     );
     if (!execution.approval_url || !execution.session_id) {
       throw new Error("wirex_withdraw_execute_approval_invalid");
@@ -1557,7 +2210,11 @@ class WirexService {
           onBeforeCallbackPost: async () => {
             await storeAuthData(
               pendingWithdrawKeyFor(wallet),
-              JSON.stringify({ sessionId: execution.session_id, at: Date.now() }),
+              JSON.stringify({
+                sessionId: execution.session_id,
+                at: Date.now(),
+                ...(swapTo ? { kind: "fx" } : {}),
+              }),
             );
             crossedPointOfNoReturn = true;
           },
@@ -1594,7 +2251,7 @@ class WirexService {
     let result: WithdrawalResultData;
     try {
       result = await traced("poll result → completed", () =>
-        this.pollWithdrawalResult(execution.session_id, "completed", trace),
+        this.pollWithdrawalResult(execution.session_id, "completed", trace, resultRoute),
       );
       if (!result.amount || !result.first_tx_hash || !result.final_tx_hash) {
         throw new Error("wirex_withdraw_result_invalid");
@@ -1616,6 +2273,7 @@ class WirexService {
       asset: String(result.asset || "").toUpperCase() === "USDC" ? "USDC" : "EURC",
       firstTxHash: result.first_tx_hash,
       finalTxHash: result.final_tx_hash,
+      ...(swapTo ? { fx: toSwapOutcome(result.fx) } : {}),
     };
   }
 
@@ -1623,15 +2281,19 @@ class WirexService {
     sessionId: string,
     target: "approval_required" | "completed",
     trace?: (label: string, data?: unknown) => void,
+    route: string = wirexConfig.routes.withdrawResult,
+    once = false,
   ): Promise<WithdrawalResultData> {
     const deadline = Date.now() + WITHDRAW_POLL_TIMEOUT_MS;
     let interval = WITHDRAW_POLL_START_INTERVAL_MS;
     for (let attempt = 0; Date.now() < deadline; attempt++) {
       let data: WithdrawalResultData;
       try {
-        data = await this.get<WithdrawalResultData>(wirexConfig.routes.withdrawResult, {
-          session_id: sessionId,
-        });
+        data = await this.get<WithdrawalResultData>(
+          route,
+          { session_id: sessionId },
+          once ? { timeoutMs: WITHDRAW_BACKGROUND_READ_TIMEOUT_MS } : {},
+        );
       } catch (error) {
         // The reason the request itself failed — a dead session, a 4xx, a parse
         // error — is what tells the difference between "not ready yet" and
@@ -1650,7 +2312,7 @@ class WirexService {
         );
         throw error;
       }
-      trace?.(`poll#${attempt} ${wirexConfig.routes.withdrawResult} target=${target}`, data);
+      trace?.(`poll#${attempt} ${route} target=${target}`, data);
       if (target === "approval_required" && data.status === "approval_required") return data;
       if (target === "completed" && data.status === "completed") {
         if (data.ok !== true) {
@@ -1666,6 +2328,7 @@ class WirexService {
       if (!stillWaiting) {
         throw new Error(`wirex_withdraw_unexpected_status:${data.status ?? "unknown"}`);
       }
+      if (once) break;
       await sleep(interval);
       interval = Math.min(POLL_INTERVAL_MS, Math.round(interval * 1.5));
     }
@@ -1838,7 +2501,7 @@ class WirexService {
     const rates = await fxRateService.getRates().catch((): undefined => undefined);
     const home = homeCurrencyService.getHomeCurrency();
 
-    const [card, bank, deposits] = await Promise.all([
+    const [card, bank, deposits, withdrawals] = await Promise.all([
       !wants("card")
         ? Promise.resolve([] as ActivityItem[])
         : this.getCardTransactions(wallet)
@@ -1862,9 +2525,20 @@ class WirexService {
       aaAddress && wants("deposits")
         ? fetchWirexDeposits(aaAddress, rates, home).catch(() => [] as ActivityItem[])
         : Promise.resolve([] as ActivityItem[]),
+      // Money withdrawn to Cash leaves the card onchain; no Wirex feed lists it.
+      aaAddress && wants("deposits")
+        ? fetchCardWithdrawalsToCash(aaAddress, [wallet])
+            .then((rows) => cardWithdrawalActivityItems(rows, rates, home))
+            .catch((e) => {
+              console.log(`${LOG_TAG} getActivityFeed: withdrawals failed`, {
+                message: e instanceof Error ? e.message : "unknown",
+              });
+              return [] as ActivityItem[];
+            })
+        : Promise.resolve([] as ActivityItem[]),
     ]);
 
-    return mergeWirexActivity(card, bank, deposits);
+    return mergeWirexActivity(card, bank, [...deposits, ...withdrawals]);
   }
 
   // ── Public: SEPA (EUR payout) estimate + transfer ────────────────────
@@ -1948,9 +2622,10 @@ class WirexService {
     if (!Number.isFinite(amount) || amount <= 0) {
       throw new Error(`${LOG_TAG} sepaTransfer: invalid amount`);
     }
-    const ts = Math.floor(Date.now() / 1000);
-    const message = buildWirexSepaTransferMessage({ amount, iban, ts });
-    const { address, signature } = await this.buildSigner()({ message });
+    const { ts, address, signature } = await this.signStepUp(() => {
+      const ts = Math.floor(Date.now() / 1000);
+      return { ts, message: buildWirexSepaTransferMessage({ amount, iban, ts }) };
+    });
     const body: Record<string, unknown> = {
       wallet: address,
       account_id: params.accountId,
@@ -1973,6 +2648,251 @@ class WirexService {
       transferId: data?.transfer_id ?? null,
       raw: data?.result ?? null,
     };
+  }
+
+  // ── Push to card ────────────────────────────────────────────────────
+  // Saved payout cards and quotes are read-session gated; the transfer itself is
+  // money-out and carries the owner's signature over the server's quote.
+  async listPayoutCards(): Promise<WirexPayoutCard[]> {
+    const data = await this.get<{ cards?: unknown }>(
+      wirexConfig.routes.payoutCards,
+      {},
+      { authorized: true },
+    );
+    return Array.isArray(data.cards) ? data.cards.flatMap(toPayoutCard) : [];
+  }
+
+  // The card number goes to the server once, which hands it to Wirex's PCI
+  // tokenizer and keeps only the token. SECURITY: never log it.
+  async addPayoutCard(params: {
+    cardNumber: string;
+    cardholderName: string;
+  }): Promise<WirexPayoutCard> {
+    const data = await this.postAuthorized<{ card?: unknown }>(wirexConfig.routes.payoutCards, {
+      card_number: params.cardNumber.replace(/\s+/g, ""),
+      cardholder_name: params.cardholderName.trim(),
+    });
+    const card = toPayoutCard(data.card)[0];
+    if (!card) throw new Error(`${LOG_TAG} addPayoutCard: no card returned`);
+    return card;
+  }
+
+  async cardTransferEstimate(params: {
+    recipientId: string;
+    amount: string;
+    currency: "EUR" | "USD";
+    tokenAddress: string;
+  }): Promise<WirexCardTransferQuote> {
+    const data = await this.postAuthorized<{
+      estimation_id?: unknown;
+      amount?: unknown;
+      currency?: unknown;
+      card?: unknown;
+      debit?: { amount?: unknown } | null;
+      fee_amount?: unknown;
+    }>(wirexConfig.routes.cardTransferEstimate, {
+      recipient_id: params.recipientId,
+      amount: Number(params.amount),
+      currency: params.currency,
+      token_address: params.tokenAddress,
+    });
+    const card = toPayoutCard(data.card)[0];
+    const amount = Number(data.amount);
+    if (typeof data.estimation_id !== "string" || !card || !(amount > 0)) {
+      throw new Error(`${LOG_TAG} cardTransferEstimate: incomplete quote`);
+    }
+    const debit = Number(data.debit?.amount);
+    const fee = Number(data.fee_amount);
+    return {
+      estimationId: data.estimation_id,
+      amount,
+      currency: String(data.currency),
+      card,
+      debitAmount: Number.isFinite(debit) && debit > 0 ? debit : null,
+      feeAmount: data.fee_amount != null && Number.isFinite(fee) ? fee : null,
+    };
+  }
+
+  // Signs the quote exactly as the server stored it; the server rebuilds the
+  // same string from that quote and executes it once.
+  async cardTransfer(quote: WirexCardTransferQuote): Promise<WirexSepaTransferResult> {
+    const { ts, address, signature } = await this.signStepUp(() => {
+      const ts = Math.floor(Date.now() / 1000);
+      const message = buildWirexCardTransferMessage({
+        amount: quote.amount,
+        currency: quote.currency,
+        last4: quote.card.last4,
+        estimationId: quote.estimationId,
+        ts,
+      });
+      return { ts, message };
+    });
+    const data = await this.post<{ ok?: boolean; transfer_id?: string | null }>(
+      wirexConfig.routes.cardTransfer,
+      { wallet: address, estimation_id: quote.estimationId, ts, signature },
+    );
+    return { ok: data?.ok !== false, transferId: data?.transfer_id ?? null, raw: data };
+  }
+
+  // ── UK bank account and payments to UK bank accounts ─────────────────
+  // Opening the account and the payee list are read-session gated; the quote
+  // too. The transfer itself is money-out and carries the owner's signature
+  // over the server's quote. SECURITY: never log account numbers or amounts.
+  // Opened for the wallet whose status asked for it, and only while that
+  // account is still the signed-in one.
+  async openUkAccount(params: {
+    wallet: string;
+    abortIf: () => boolean;
+  }): Promise<UkAccountState | null> {
+    const data = await this.postAuthorized<{ uk_account?: unknown }>(
+      wirexConfig.routes.ukAccountOpen,
+      {},
+      { expectedWallet: params.wallet, abortIf: params.abortIf },
+    );
+    return parseUkAccountState(data.uk_account);
+  }
+
+  async listUkPayees(): Promise<WirexUkPayee[]> {
+    const data = await this.get<{ payees?: unknown }>(
+      wirexConfig.routes.ukPayees,
+      {},
+      { authorized: true },
+    );
+    return Array.isArray(data.payees) ? data.payees.flatMap(toUkPayee) : [];
+  }
+
+  async addUkPayee(params: {
+    name: string;
+    sortCode: string;
+    accountNumber: string;
+  }): Promise<WirexUkPayee> {
+    const data = await this.postAuthorized<{ payee?: unknown }>(wirexConfig.routes.ukPayees, {
+      name: params.name.trim(),
+      sort_code: params.sortCode.replace(/\D/g, ""),
+      account_number: params.accountNumber.replace(/\D/g, ""),
+    });
+    const payee = toUkPayee(data.payee)[0];
+    if (!payee) throw new Error(`${LOG_TAG} addUkPayee: no payee returned`);
+    return payee;
+  }
+
+  async ukTransferEstimate(params: {
+    payeeId: string;
+    amount: string;
+    tokenAddress: string;
+  }): Promise<WirexUkTransferQuote> {
+    const data = await this.postAuthorized<{
+      estimation_id?: unknown;
+      amount?: unknown;
+      payee?: unknown;
+      debit?: { amount?: unknown } | null;
+      fee_amount?: unknown;
+    }>(wirexConfig.routes.ukTransferEstimate, {
+      payee_id: params.payeeId,
+      amount: Number(params.amount),
+      token_address: params.tokenAddress,
+    });
+    const payee = toUkPayee(data.payee)[0];
+    const amount = Number(data.amount);
+    if (typeof data.estimation_id !== "string" || !payee || !(amount > 0)) {
+      throw new Error(`${LOG_TAG} ukTransferEstimate: incomplete quote`);
+    }
+    const debit = Number(data.debit?.amount);
+    const fee = Number(data.fee_amount);
+    return {
+      estimationId: data.estimation_id,
+      amount,
+      payee,
+      debitAmount: Number.isFinite(debit) && debit > 0 ? debit : null,
+      feeAmount: data.fee_amount != null && Number.isFinite(fee) ? fee : null,
+    };
+  }
+
+  // Signs the quote exactly as the server stored it; the server rebuilds the
+  // same string from that quote and executes it once. Resolves only with the
+  // transfer id. Throws WirexUkTransferUnconfirmedError when the payment may
+  // have gone (this device's record is kept, so the next UK payment waits:
+  // ukSendHeld); any other error means nothing was sent (signing declined, or
+  // the server answered with a refusal).
+  async ukTransfer(quote: WirexUkTransferQuote): Promise<{ transferId: string }> {
+    // Money leaving the card: a fresh confirmation, like SEPA and push to card (#1898).
+    const { ts, address, signature } = await this.signStepUp(() => {
+      const ts = Math.floor(Date.now() / 1000);
+      const message = buildWirexUkTransferMessage({
+        amount: quote.amount,
+        sortCode: quote.payee.sortCode,
+        last4: quote.payee.accountNumber.slice(-4),
+        estimationId: quote.estimationId,
+        ts,
+      });
+      return { ts, message };
+    });
+    const key = ukPendingKeyFor(address);
+    // Written before the request: an app killed mid-send still holds the next one.
+    await storeAuthData(
+      key,
+      serializeUkPendingMarker({
+        estimationId: quote.estimationId,
+        amount: quote.amount,
+        at: Date.now(),
+      }),
+    );
+    let data: { transfer_id?: unknown } | null = null;
+    try {
+      data = await this.post<{ transfer_id?: unknown }>(wirexConfig.routes.ukTransfer, {
+        wallet: address,
+        estimation_id: quote.estimationId,
+        ts,
+        signature,
+      });
+    } catch (error) {
+      if (ukSendFailedForSure(error instanceof WirexApiError ? error.code : null)) {
+        await deleteAuthData(key).catch(() => {});
+        throw error;
+      }
+      throw new WirexUkTransferUnconfirmedError();
+    }
+    const transferId = typeof data?.transfer_id === "string" ? data.transfer_id : "";
+    if (!transferId) throw new WirexUkTransferUnconfirmedError();
+    // A record left behind only holds the next send until the server settles it.
+    await deleteAuthData(key).catch(() => {});
+    return { transferId };
+  }
+
+  /**
+   * Whether sending to a UK account waits for an earlier payment that may have
+   * gone: this device's record and the server's pending one. Clears the
+   * device's record once the server says how that payment ended, or that it
+   * never started it and the signed request can no longer start it.
+   */
+  async ukSendHeld(): Promise<boolean> {
+    const wallet = await getEthereumAddress();
+    if (!wallet) return true;
+    const key = ukPendingKeyFor(wallet);
+    const now = Date.now();
+    const raw = await getAuthData(key);
+    const marker = parseUkPendingMarker(raw, now);
+    // A damaged record is dated on first read and written back, so its age counts.
+    if (marker && ukPendingMarkerNeedsRewrite(raw, marker)) {
+      await storeAuthData(key, serializeUkPendingMarker(marker)).catch(() => {});
+    }
+    let server: UkServerAnswer | null = null;
+    try {
+      const data = await this.get<{ pending?: unknown; outcome?: { status?: unknown } | null }>(
+        wirexConfig.routes.ukTransferPending,
+        marker?.estimationId ? { estimation_id: marker.estimationId } : {},
+        { authorized: true },
+      );
+      server = {
+        pending: data?.pending != null,
+        outcome: parseUkTransferOutcome(data?.outcome?.status),
+      };
+    } catch {
+      server = null;
+    }
+    const held = ukSendHeld(marker, server, now);
+    if (marker && !held) await deleteAuthData(key);
+    return held;
   }
 
   private async signedCardAction(
@@ -2060,11 +2980,16 @@ class WirexService {
   // GET /3ds/pending (read-session gated, same posture as the other card
   // reads). Entries without a transaction_id are dropped — it's the respond
   // key, so an entry without it is unactionable.
-  async list3dsPending(wallet: string): Promise<Wirex3dsChallenge[]> {
+  // `cachedSessionOnly`: a background interval read must never mint a session,
+  // so it can never raise a biometric prompt on its own.
+  async list3dsPending(
+    wallet: string,
+    opts: { cachedSessionOnly?: boolean } = {},
+  ): Promise<Wirex3dsChallenge[]> {
     const data = await this.get<ThreeDsPendingData>(
       wirexConfig.routes.threeDsPending,
       { wallet },
-      { authorized: true },
+      { authorized: true, ...(opts.cachedSessionOnly ? { cachedSessionOnly: true } : {}) },
     );
     const challenges = Array.isArray(data.challenges) ? data.challenges : [];
     const result: Wirex3dsChallenge[] = [];
@@ -2114,53 +3039,37 @@ class WirexService {
     }
   }
 
-  // ── Public: reveal full card details (PAN/CVV) ───────────────────────
-  // Mirrors the onboard→sign→poll pattern: start a bridge session, sign the
-  // approval on-device, then poll until the backend returns the decrypted
-  // card payload, parsed into { cardNumber, expiry, cvv }. SECURITY: the parsed
-  // values are never logged. Live backend shape: details = { card_number,
-  // expiry_date }; cvv = { cvv } (occasionally a bare string) — handled below.
-  async revealCardDetails(params: {
-    wallet: string;
-    cardId: string;
-    credentialId?: string | null;
-  }): Promise<WirexCardDetailsResult> {
-    const { wallet, cardId, credentialId } = params;
-    console.log(`${LOG_TAG} revealCardDetails: starting`, { cardId });
-
-    // 1) Begin the reveal → approval_url to sign.
-    const start = await this.post<CardDetailsStartData>(wirexConfig.routes.cardDetailsStart, {
-      wallet,
-      card_id: cardId,
-      ...(credentialId ? { credential_id: credentialId } : {}),
+  // ── Public: credentials for Wirex's PCI card SDK ─────────────────────
+  // The SDK draws card number, expiry and CVV inside Wirex-owned rows and
+  // fetches them from Wirex itself, so the values never pass through our
+  // servers or this app (#2070). It needs the Wirex user token and a one-time
+  // GetCardDetails action token; the server mints both against the read
+  // session plus this device's signature of Wirex's GetCardDetails message
+  // (one sign, the same message the old reveal signed). Step-up like the old
+  // reveal (#1898): the user confirms the key right then, never the session
+  // cache.
+  // SECURITY: the tokens are never logged.
+  async getCardSdkCredentials(): Promise<CardSdkCredentials> {
+    const nonce = Math.floor(Date.now() / 1000);
+    const { address, signature } = await this.buildSigner({ stepUp: true })({
+      message: cardDetailsConfirmationMessage(nonce),
     });
-
-    // 2) Sign + submit the approval on-device.
-    await submitSignedApproval({
-      approvalUrl: start.approval_url,
-      sign: this.buildSigner(),
-      credentialIdB64u: credentialId ?? undefined,
-    });
-
-    // 3) Poll card/details/result until the payload is ready.
-    for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt++) {
-      const data = await this.get<CardDetailsResultData>(wirexConfig.routes.cardDetailsResult, {
-        session_id: start.session_id,
-      });
-      // Only an actual payload counts as success. A terminal status without
-      // payload means Wirex rejected the reveal — throw so the caller shows
-      // its retry state instead of an empty details modal.
-      if (data.details != null || data.cvv != null) {
-        return { cardId, ...parseWirexCardDetails(data) };
-      }
-      if (data.status != null && data.status !== "pending" && data.status !== "waiting") {
-        throw new Error(`${LOG_TAG} card/details/result terminal status "${data.status}"`);
-      }
-      await sleep(POLL_INTERVAL_MS);
-    }
-    throw new Error(
-      `${LOG_TAG} card/details/result still pending after ${POLL_MAX_ATTEMPTS} attempts`,
+    const data = await this.postAuthorized<CardSdkCredentialsData>(
+      wirexConfig.routes.cardSdkCredentials,
+      { nonce, signature },
+      { expectedWallet: address },
     );
+    if (!data.access_token || !data.action_token) {
+      throw new Error(`${LOG_TAG} card sdk credentials incomplete`);
+    }
+    const expiresAt =
+      typeof data.expires_at === "number" && data.expires_at > 0 ? data.expires_at : null;
+    return {
+      wallet: address,
+      accessToken: data.access_token,
+      expiresAt,
+      actionToken: data.action_token,
+    };
   }
 
   // ── Public: the account's user record (read-session gated) ──
@@ -2203,3 +3112,50 @@ function parseSumsubClientId(kycUrl: string): string | null {
 }
 
 export const wirexService = new WirexService();
+
+function toUkPayee(raw: unknown): WirexUkPayee[] {
+  const p = raw as {
+    payee_id?: unknown;
+    name?: unknown;
+    sort_code?: unknown;
+    account_number?: unknown;
+  } | null;
+  if (
+    !p ||
+    typeof p.payee_id !== "string" ||
+    typeof p.sort_code !== "string" ||
+    !/^\d{6}$/.test(p.sort_code) ||
+    typeof p.account_number !== "string" ||
+    !/^\d{8}$/.test(p.account_number)
+  ) {
+    return [];
+  }
+  return [
+    {
+      payeeId: p.payee_id,
+      name: typeof p.name === "string" ? p.name : "",
+      sortCode: p.sort_code,
+      accountNumber: p.account_number,
+    },
+  ];
+}
+
+function toPayoutCard(raw: unknown): WirexPayoutCard[] {
+  const c = raw as {
+    recipient_id?: unknown;
+    name?: unknown;
+    last4?: unknown;
+    currencies?: unknown;
+  } | null;
+  if (!c || typeof c.recipient_id !== "string" || typeof c.last4 !== "string") return [];
+  return [
+    {
+      recipientId: c.recipient_id,
+      name: typeof c.name === "string" ? c.name : "",
+      last4: c.last4,
+      currencies: Array.isArray(c.currencies)
+        ? c.currencies.filter((x): x is string => typeof x === "string")
+        : [],
+    },
+  ];
+}

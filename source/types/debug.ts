@@ -94,6 +94,8 @@ export type PrfOutput = {
   credIdLen: number;
 };
 
+type ScanAnswer = string | undefined | typeof import("../components/qrScanHold").SCAN_STAYS_OPEN;
+
 export type QrScannerProps = {
   visible: boolean;
   onClose: () => void;
@@ -102,15 +104,22 @@ export type QrScannerProps = {
   acceptTypes?: import("../lib/qr/types").QrParseResult["type"][];
   /** Called with the full parsed result when acceptTypes is set and the type matches.
    *  Return a string to show as an error message on the scanner (scanner stays open).
-   *  Return undefined/void to close the scanner and proceed. */
-  onParsedResult?: (result: import("../lib/qr/types").QrParseResult) => string | undefined;
+   *  Return undefined/void to close the scanner and proceed, or SCAN_STAYS_OPEN
+   *  when the caller's own sheet now sits over it. */
+  onParsedResult?: (
+    result: import("../lib/qr/types").QrParseResult,
+  ) => ScanAnswer | Promise<ScanAnswer>;
   /** Last chance for raw formats parseQr does not model (chain-prefixed URIs,
    * ENS, bare base58). Return null/undefined = handled (modal closes); a string
    * = reject with the invalid toast. Async resolution is supported. */
-  onUnknown?: (raw: string) => string | null | undefined | Promise<string | null | undefined>;
+  onUnknown?: (raw: string) => ScanAnswer | null | Promise<ScanAnswer | null>;
+  /** A sheet of the caller's sits over the scanner: the camera reads nothing until it is gone. */
+  paused?: boolean;
   title?: string;
   pasteLabel?: string;
   /** When set, an empty/unusable clipboard on the paste button falls back to
-   *  this (open manual recipient entry) instead of showing an error message. */
-  onManualEntry?: () => void;
+   *  this (open manual recipient entry) instead of showing an error message.
+   *  `prefill` is the pasted text the scanner could not route itself (e.g. a
+   *  Nuri username): the recipient field starts with it, for review (#1705). */
+  onManualEntry?: (prefill?: string) => void;
 };

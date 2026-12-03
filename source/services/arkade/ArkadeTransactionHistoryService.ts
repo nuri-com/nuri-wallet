@@ -1,7 +1,11 @@
-import { ensureSettlementMinExpiryGapMs } from "./ArkadeApiService";
 import { readArkadePendingLnurlSwapsCache } from "./ArkadeReceiveOrchestrator";
+import {
+  arkadeCounterparties,
+  arkAddressForScript,
+  arkAddressScript,
+  type Counterparty,
+} from "./arkadeCounterparty";
 import { getOrCreateWallet } from "./internal/walletCache";
-import { partitionVtxosBySettleability } from "./internal/vtxoSettleability";
 import type { ArkadePendingLnurlSwap } from "./types/lnurl";
 
 export type ArkadeRawTransaction = {
@@ -11,6 +15,15 @@ export type ArkadeRawTransaction = {
   type?: string;
   amount?: number | string;
   settled?: boolean;
+  /** An on-chain deposit into Arkade (the SDK's `key.boardingTxid`). */
+  boarding?: boolean;
+  /** That deposit's onchain txid. */
+  boardingTxid?: string;
+  /** The offchain transaction (the SDK's `key.arkTxid`). */
+  arkTxid?: string;
+  /** A send out of Arkade to a Bitcoin address: the onchain transaction that
+   * paid it (the SDK's `key.commitmentTxid` on an "exit" row). */
+  exitTxid?: string;
   kind?: "offchain" | "boarding" | "exit" | "batch" | "lightning_receive" | "lightning_send";
 };
 
@@ -23,7 +36,20 @@ export type UnifiedTransaction = {
   source: "legacy" | "arkade" | "lightning";
   kind?: "offchain" | "boarding" | "exit" | "batch" | "lightning_receive" | "lightning_send";
   txid?: string;
+  /** The Arkade payment's own id (the SDK's `key.arkTxid`), for its explorer link. */
+  arkTxid?: string;
+  /** A send out of Arkade to a Bitcoin address: its onchain transaction. */
+  exitTxid?: string;
   isMigrationTx?: boolean;
+  /** The other party's output scripts (hex), for naming a saved contact. */
+  counterpartyScripts?: string[];
+  /** The same as Ark addresses, for the Nuri names lookup (#1782). */
+  counterpartyAddresses?: string[];
+  /** An onchain deposit into Arkade (the SDK's `key.boardingTxid`). The SDK
+   * tags it, it sets no `kind`, so this is what says boarding. */
+  boarding?: true;
+  /** That deposit's onchain txid: the one onchain receive this row is. */
+  boardingTxid?: string;
 };
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -45,6 +71,23 @@ function coerceRawTx(v: unknown): ArkadeRawTransaction {
     type: typeof r.type === "string" ? r.type : undefined,
     amount: typeof r.amount === "number" || typeof r.amount === "string" ? r.amount : undefined,
     settled: typeof r.settled === "boolean" ? r.settled : undefined,
+    boarding:
+      isRecord(r.key) && typeof r.key.boardingTxid === "string" && r.key.boardingTxid !== "",
+    boardingTxid:
+      isRecord(r.key) && typeof r.key.boardingTxid === "string" && r.key.boardingTxid
+        ? r.key.boardingTxid.toLowerCase()
+        : undefined,
+    arkTxid:
+      isRecord(r.key) && typeof r.key.arkTxid === "string" && r.key.arkTxid
+        ? r.key.arkTxid
+        : undefined,
+    exitTxid:
+      r.tag === "exit" &&
+      isRecord(r.key) &&
+      typeof r.key.commitmentTxid === "string" &&
+      r.key.commitmentTxid
+        ? r.key.commitmentTxid.toLowerCase()
+        : undefined,
     kind: typeof r.kind === "string" ? (r.kind as ArkadeRawTransaction["kind"]) : undefined,
   };
 }
@@ -87,32 +130,54 @@ export async function getArkadeHistoryTxidSet(options?: {
   return set;
 }
 
+/** Whether the Ark indexer has this offchain transaction; null when unreadable. */
+export async function isArkadeVirtualTxKnown(txid: string): Promise<boolean | null> {
+  try {
+    const wallet = (await getOrCreateWallet()) as unknown as {
+      indexerProvider?: { getVirtualTxs(txids: string[]): Promise<{ txs?: unknown[] }> };
+    };
+    if (!wallet.indexerProvider) return null;
+    const { txs } = await wallet.indexerProvider.getVirtualTxs([txid]);
+    return Array.isArray(txs) && txs.length > 0;
+  } catch {
+    return null;
+  }
+}
+
 export function getArkadePendingLnurlSwapsSnapshot(): ArkadePendingLnurlSwap[] {
   return readArkadePendingLnurlSwapsCache().map((row) => ({ ...row }));
 }
 
 /**
- * The txids of receives whose VTXO is settled but still inside the server's min
- * expiry gap — the money arrived and finalized, yet an offboard cannot spend it
- * for about another day. Those rows read as pending rather than confirmed, so
- * the list matches the balance, which already leaves them out.
+ * Both sides of each offchain payment, keyed by arkTxid, and the wallet's own
+ * Ark address (to write the other side's scripts as addresses); empty on any
+ * failure.
  */
-async function tooFreshReceiveTxids(): Promise<Set<string>> {
-  const txids = new Set<string>();
+async function counterpartiesOf(
+  history: ArkadeRawTransaction[],
+): Promise<{ parties: Map<string, Counterparty>; ownAddress: string }> {
+  const none = { parties: new Map<string, Counterparty>(), ownAddress: "" };
+  const txids = history.flatMap((tx) => (tx.arkTxid ? [tx.arkTxid] : []));
+  if (txids.length === 0) return none;
   try {
-    if ((await ensureSettlementMinExpiryGapMs()) === null) return txids;
     const wallet = await getOrCreateWallet();
-    const { tooFresh } = partitionVtxosBySettleability(await wallet.getVtxos());
-    for (const vtxo of tooFresh) {
-      const txid = String((vtxo as { txid?: unknown }).txid || "")
-        .trim()
-        .toLowerCase();
-      if (txid) txids.add(txid);
-    }
+    const ownAddress = String((await wallet.getAddress()) || "");
+    const own = arkAddressScript(ownAddress);
+    if (!own) return none;
+    const parties = await arkadeCounterparties(wallet.indexerProvider, txids, new Set([own]));
+    return { parties, ownAddress };
   } catch {
-    // Unknown gap or unreadable wallet — leave every row as it was.
+    return none;
   }
-  return txids;
+}
+
+function counterpartyFor(
+  tx: ArkadeRawTransaction,
+  parties: Map<string, Counterparty>,
+): string[] | undefined {
+  const party = tx.arkTxid ? parties.get(tx.arkTxid.toLowerCase()) : undefined;
+  if (!party) return undefined;
+  return String(tx.type).toLowerCase() === "sent" ? party.paidTo : party.paidFrom;
 }
 
 export async function getUnifiedTransactionHistory(opts: {
@@ -120,11 +185,15 @@ export async function getUnifiedTransactionHistory(opts: {
 }): Promise<UnifiedTransaction[]> {
   const results: UnifiedTransaction[] = [];
 
-  const tooFreshTxids = await tooFreshReceiveTxids();
-
   try {
     const arkHistory = await getArkadeTransactionHistory();
+    const { parties, ownAddress } = await counterpartiesOf(arkHistory);
     for (const [index, tx] of arkHistory.entries()) {
+      const scripts = counterpartyFor(tx, parties);
+      const addresses = (scripts ?? []).flatMap((script) => {
+        const address = arkAddressForScript(script, ownAddress);
+        return address ? [address] : [];
+      });
       results.push({
         // The index keeps the fallback unique. `ark-${createdAt}` alone collides
         // whenever two Arkade rows share a timestamp — seen live as a duplicate
@@ -140,19 +209,24 @@ export async function getUnifiedTransactionHistory(opts: {
             : typeof tx.createdAt === "number"
               ? tx.createdAt
               : Date.parse(String(tx.createdAt)) || Date.now(),
+        // A received Arkade payment is in the wallet the moment it lands,
+        // preconfirmed or not; an onchain deposit still waiting to board is
+        // not. A send stays pending until it settles.
         status:
-          tx.settled &&
-          !tooFreshTxids.has(
-            String(tx.txid || "")
-              .trim()
-              .toLowerCase(),
-          )
+          tx.settled || (String(tx.type).toLowerCase() !== "sent" && !tx.boarding)
             ? "confirmed"
             : "pending",
         source: "arkade",
         kind: tx.kind || "offchain",
         txid: tx.txid,
+        ...(tx.arkTxid ? { arkTxid: tx.arkTxid } : {}),
+        ...(tx.exitTxid ? { exitTxid: tx.exitTxid } : {}),
         isMigrationTx: false,
+        // A receive is named by who paid, a send by who got paid.
+        ...(tx.boarding ? { boarding: true as const } : {}),
+        ...(tx.boardingTxid ? { boardingTxid: tx.boardingTxid } : {}),
+        counterpartyScripts: scripts,
+        ...(addresses.length > 0 ? { counterpartyAddresses: addresses } : {}),
       });
     }
   } catch {}

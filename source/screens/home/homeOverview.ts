@@ -1,11 +1,11 @@
-import { formatFiat, sumKnown } from "../../lib/currency/displayFiat";
+import { formatFiat, sumAvailable } from "../../lib/currency/displayFiat";
 import type { FiatCode } from "../../lib/tokens";
 
-export const HOME_RAIL_ORDER = ["onchain", "arkade", "wallet", "dollar", "visa", "iban"] as const;
-
-export function orderHomeRails<T extends { key: string }>(rails: readonly T[]): T[] {
-  return HOME_RAIL_ORDER.flatMap((key) => rails.filter((rail) => rail.key === key));
-}
+// The home shows three cards. Each is named by the rail key that already stood
+// for it on the overview: Bitcoin (onchain + Lightning), Cash (euro + dollar)
+// and Visa & Banking (card + bank account, one Wirex balance).
+export const HOME_GROUP_KEYS = ["onchain", "wallet", "visa"] as const;
+export type HomeGroupKey = (typeof HOME_GROUP_KEYS)[number];
 
 /** An overview group's figure, in the display currency. Unknown → "—". */
 export function overviewFigure(value: number | null, home: FiatCode): string {
@@ -25,7 +25,10 @@ export function homeOverviewGroups(balances: {
     {
       key: "cash",
       rail: "wallet",
-      amountHome: sumKnown([balances.walletHome, balances.dollarHome]),
+      // Euro and dollar are two pockets of one card. A pocket that could not be
+      // read is left out, so the cash figure (and the total built on it) still
+      // shows the pocket that was read.
+      amountHome: sumAvailable([balances.walletHome, balances.dollarHome]),
     },
     { key: "banking", rail: "visa", amountHome: balances.wirexHome },
   ] as const;

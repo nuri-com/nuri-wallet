@@ -18,7 +18,9 @@ export function applyVerifiedHomeHandle(
   if (!handle) return current;
   return {
     handle,
-    username: handle.charAt(0).toUpperCase() + handle.slice(1),
+    // Shown as it is typed to pay: lowercase everywhere (#2051, replaces the
+    // capitalized greeting of #1066).
+    username: handle,
     ensName: `${handle}.${ensParentDomain}`,
   };
 }

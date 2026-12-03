@@ -1,28 +1,23 @@
 // @screen wirex.sepa-confirm
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { startSepaInFlight } from "../../../services/money/announce";
+// How much goes to a bank account (SEPA): the one send amount screen
+// (operation.html boards 1 and 2). Review asks the account for its price, the
+// review sheet states what leaves (Wirex debits the amount plus its fee) and
+// what arrives, and its Send signs that exact price.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import {
-  Button,
-  Footer,
-  Header,
-  IconAvatar,
-  IconButton,
-  Scroll,
-  Text,
-  Topbar,
-  TopbarTitle,
-  TopbarTrailing,
-  View,
-} from "@ds";
-
-import AmountKeypad from "../../../components/AmountKeypad";
-import DsSheetHost from "../../../components/DsSheetHost";
-import { formatIbanForDisplay } from "../../../lib/ibanFormat";
+import { clampCentsInput } from "../../../lib/amounts";
+import PayoutAmountScreen from "../../../components/send/PayoutAmountScreen";
 import { t } from "../../../lib/i18n";
-
+import { VISA_LOGO } from "../../../lib/railMarks";
+import { pickSepaDebitToken, sepaEstimateDebit } from "../../../lib/wirex/sepa";
+import {
+  PAYOUT_PRICE_FRESH_MS,
+  payoutReview,
+  samePayoutDebit,
+} from "../../../lib/wirex/payoutReview";
+import { startSepaInFlight } from "../../../services/money/announce";
+import { startMovePill } from "../../../services/wallet/CardTransferPill";
 import { wirexService } from "../../../services/wirex/WirexService";
-import { pickSepaDebitToken } from "../../../lib/wirex/sepa";
 
 type DebitToken = { tokenAddress: string; tokenSymbol: string; balance: number };
 
@@ -39,8 +34,24 @@ type Props = {
   onSuccess: () => void;
 };
 
+/** A price the review states: its id, what it debits, when it was asked. */
+type Priced = {
+  estimationId: string;
+  debit: { amount: number; currency: string } | null;
+  at: number;
+};
+
 const CURRENCY_CODE = "EUR";
-const EUR_FLAG = require("../../../assets/flags/eur.png");
+
+// The fee is debit - amount. A euro token debits 1:1, so the largest amount
+// that fits is the balance minus that fee; other tokens convert at a rate, so
+// only the plain hint applies there.
+function feeShortfallHint(balance: number, debit: number, amount: number, symbol: string): string {
+  const max = Math.floor((balance - (debit - amount)) * 100) / 100;
+  if (!/EUR/i.test(symbol) || !(max > 0)) return t("screen.SepaAmountConfirmationModal.feeHint");
+  return t("screen.SepaAmountConfirmationModal.feeHintWithMax", { amount: max.toFixed(2) });
+}
+
 const SepaAmountConfirmationModal: React.FC<Props> = ({
   visible,
   onClose,
@@ -54,130 +65,143 @@ const SepaAmountConfirmationModal: React.FC<Props> = ({
   onSuccess,
 }) => {
   const [amount, setAmount] = useState<string>("");
+  // null while the balance is read, undefined once read with nothing to pay.
+  const [debitToken, setDebitToken] = useState<DebitToken | null | undefined>(null);
+  // Bumped on every open and close: an answer that arrives for an earlier
+  // opening never signs, and never closes or speaks for the sheet now open.
+  const opening = useRef(0);
+  const [pricing, setPricing] = useState(false);
+  const [priced, setPriced] = useState<Priced | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [debitToken, setDebitToken] = useState<DebitToken | null>(null);
-  const amountEditable = !submitting;
+  // Why the last attempt did not go out, under the From line; the screen stays
+  // so the user can correct the amount instead of guessing (#1536).
+  const [sendError, setSendError] = useState<string | null>(null);
 
-  const recipientLabel = useMemo(() => {
-    return [firstName, lastName]
-      .map((s) => (s || "").trim())
-      .filter(Boolean)
-      .join(" ");
-  }, [firstName, lastName]);
+  const recipientName = useMemo(
+    () =>
+      [firstName, lastName]
+        .map((s) => (s || "").trim())
+        .filter(Boolean)
+        .join(" "),
+    [firstName, lastName],
+  );
 
-  // Reset amount when the sheet opens/closes
   useEffect(() => {
-    if (!visible) {
-      setDebitToken(null);
-      return;
-    }
-    setAmount("");
-  }, [visible]);
-
-  // Load the wallet and pick a debit token when the sheet opens
-  useEffect(() => {
+    opening.current += 1;
     if (!visible) return;
+    setAmount("");
+    setSendError(null);
+    setSubmitting(false);
+    setPricing(false);
+    setPriced(null);
+    setDebitToken(null);
     let cancelled = false;
-    (async () => {
-      try {
-        const result = await wirexService.getWallet(wallet);
-        const token = pickSepaDebitToken(result.balances);
-        if (!cancelled) setDebitToken(token);
-      } catch (err) {
-        if (!cancelled) {
-          setDebitToken(null);
-          console.warn("[SepaAmountConfirmationModal] failed to load wallet balances", err);
-        }
-      }
-    })();
+    wirexService
+      .getWallet(wallet)
+      .then((result) => {
+        if (!cancelled) setDebitToken(pickSepaDebitToken(result.balances) ?? undefined);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setDebitToken(undefined);
+        console.warn("[SepaAmountConfirmationModal] failed to load wallet balances", err);
+      });
     return () => {
       cancelled = true;
     };
   }, [visible, wallet]);
 
-  const clampAmountString = useCallback((raw: string): string => {
-    if (!raw) return "";
-    const s = String(raw).replace(/,/g, ".");
-    const trailingDot = s.endsWith(".") && !s.includes("..");
-    const match = s.match(/^(\d+)(?:\.(\d*))?/);
-    if (!match) return "";
-    const intPart = match[1] || "0";
-    let decRaw = match[2] || "";
-    decRaw = decRaw.replace(/[^0-9]/g, "");
-    decRaw = decRaw.slice(0, 2);
-    if (trailingDot && decRaw.length === 0) {
-      return `${intPart}.`;
-    }
-    return decRaw.length > 0 ? `${intPart}.${decRaw}` : intPart;
-  }, []);
+  const typed = amount || "0";
+  const value = Number(typed);
+  const balance = debitToken ? Math.max(0, Number(debitToken.balance)) : null;
+  const exceeds = balance != null && Number.isFinite(value) && value > balance;
+  const block =
+    debitToken === undefined
+      ? t("screen.SepaAmountConfirmationModal.noTokenHint")
+      : exceeds
+        ? t("screen.SepaAmountConfirmationModal.insufficientHint")
+        : null;
 
-  const handleChangeText = (text: string) => {
-    setAmount(clampAmountString(text));
+  const edit = (next: string) => {
+    if (submitting || pricing) return;
+    setSendError(null);
+    setPriced(null);
+    setAmount(clampCentsInput(next));
   };
 
-  // DS keypad handlers — same entry semantics the other send flows use.
-  const handleDigit = (digit: string) => {
-    if (!amountEditable) return;
-    handleChangeText(amount + digit);
-  };
-  const handleDecimal = () => {
-    if (!amountEditable) return;
-    handleChangeText(`${amount || "0"}.`);
-  };
-  const handleDelete = () => {
-    if (!amountEditable) return;
-    handleChangeText(amount.slice(0, -1));
-  };
+  const cleanIban = iban.replace(/\s+/g, "").toUpperCase();
+  const cleanBic = bic.trim().toUpperCase();
+  const cleanReference = (reference ?? "").trim();
 
-  const displayAmount = useMemo(() => clampAmountString(amount), [amount, clampAmountString]);
-  const labelAmount = displayAmount && displayAmount.length > 0 ? displayAmount : "0";
-  const amountNumber = useMemo(() => Number(labelAmount || "0"), [labelAmount]);
-  const maxAvailable = useMemo(() => {
-    if (!debitToken) return null;
-    if (!Number.isFinite(debitToken.balance)) return null;
-    return Math.max(0, Number(debitToken.balance));
-  }, [debitToken]);
-  const hasKnownBalance = maxAvailable != null;
-  const exceedsBalance = useMemo(() => {
-    if (maxAvailable == null) return false;
-    return Number.isFinite(amountNumber) && amountNumber > maxAvailable;
-  }, [amountNumber, maxAvailable]);
-  const isSendDisabled =
-    submitting ||
-    !debitToken ||
-    !Number.isFinite(amountNumber) ||
-    amountNumber <= 0 ||
-    !hasKnownBalance ||
-    exceedsBalance;
-
-  const handleSend = useCallback(async () => {
-    if (submitting) return;
-    if (!debitToken) return;
-    const amt = Number(labelAmount || "0");
-    if (maxAvailable == null) return;
-    if (!Number.isFinite(amt) || amt <= 0) return;
-    if (amt > maxAvailable) return;
-
-    setSubmitting(true);
-    try {
-      const cleanIban = iban.replace(/\s+/g, "").toUpperCase();
-      const cleanBic = bic.trim().toUpperCase();
-      const recipientName = [firstName, lastName]
-        .map((s) => (s || "").trim())
-        .filter(Boolean)
-        .join(" ");
-      const cleanReference = (reference ?? "").trim();
+  // One price for this amount from this token; null when Wirex gave no id.
+  const estimate = useCallback(
+    async (token: DebitToken): Promise<Priced | null> => {
       const est = await wirexService.sepaEstimate({
         wallet,
         accountId,
-        amount: labelAmount,
+        amount: typed,
         iban: cleanIban,
         bic: cleanBic,
         recipientName,
-        tokenAddress: debitToken.tokenAddress,
+        tokenAddress: token.tokenAddress,
         reference: cleanReference || undefined,
       });
-      if (!est.estimationId) throw new Error("wirex_sepa_estimation_id_missing");
+      if (!est.estimationId) return null;
+      const debit = sepaEstimateDebit(est.raw, token.tokenAddress);
+      return {
+        estimationId: est.estimationId,
+        debit: debit != null ? { amount: debit, currency: token.tokenSymbol } : null,
+        at: Date.now(),
+      };
+    },
+    [wallet, accountId, typed, cleanIban, cleanBic, recipientName, cleanReference],
+  );
+
+  // Review: Wirex debits amount + fee from the token. A price that does not
+  // fit is refused here, before anything is signed, instead of letting Wirex
+  // fail `insufficient_funds`.
+  const price = useCallback(async () => {
+    if (!debitToken || balance == null || !(value > 0) || block) return;
+    const mine = opening.current;
+    const current = () => opening.current === mine;
+    setPricing(true);
+    try {
+      const found = await estimate(debitToken);
+      if (!current()) return;
+      if (!found) throw new Error("wirex_sepa_estimation_id_missing");
+      if (found.debit && found.debit.amount > balance) {
+        setSendError(feeShortfallHint(balance, found.debit.amount, value, debitToken.tokenSymbol));
+        return;
+      }
+      setPriced(found);
+    } catch {
+      // Do NOT log any PII.
+      console.warn("[SepaAmountConfirmationModal] price failed");
+      if (current()) setSendError(t("screen.SepaAmountConfirmationModal.sendFailedHint"));
+    } finally {
+      if (current()) setPricing(false);
+    }
+  }, [debitToken, balance, value, block, estimate]);
+
+  // The review's Send: signs the price the review states. One that has run
+  // out is asked again first; a changed figure is shown, never signed unseen.
+  const send = useCallback(async () => {
+    if (!debitToken || !priced || submitting) return;
+    const mine = opening.current;
+    const current = () => opening.current === mine;
+    setSubmitting(true);
+    try {
+      let shown = priced;
+      if (Date.now() - priced.at > PAYOUT_PRICE_FRESH_MS) {
+        const fresh = await estimate(debitToken);
+        if (!current()) return;
+        if (!fresh) throw new Error("wirex_sepa_estimation_id_missing");
+        if (!samePayoutDebit(priced.debit, fresh.debit)) {
+          setPriced(fresh);
+          return;
+        }
+        shown = fresh;
+      }
       const transfer = await wirexService.sepaTransfer({
         wallet,
         accountId,
@@ -185,160 +209,91 @@ const SepaAmountConfirmationModal: React.FC<Props> = ({
         iban: cleanIban,
         bic: cleanBic,
         recipientName,
-        amount: labelAmount,
+        amount: typed,
         reference: cleanReference || undefined,
-        estimationId: est.estimationId,
+        estimationId: shown.estimationId,
       });
       // A 200 envelope can still carry { ok: false } (provider rejected). Only
-      // show completion on a real success, else keep the modal open like a throw.
+      // show completion on a real success, else keep the screen like a throw.
       if (!transfer.ok) throw new Error("wirex_sepa_transfer_rejected");
       if (transfer.transferId) {
         void startSepaInFlight({
           transferId: transfer.transferId,
-          amount: Number(labelAmount),
+          amount: value,
           fiat: /usd/i.test(debitToken.tokenSymbol) ? "USD" : "EUR",
         }).catch(() => {});
       }
-      onSuccess();
+      // The same status pill as every other move: Processing while the bank
+      // transfer is pending, then Completed or failed as the bank feed says.
+      // Without a transfer id there is nothing to follow, and no pill claims
+      // an outcome it cannot know.
+      if (transfer.transferId) startMovePill().settleByRows(transfer.transferId);
+      if (current()) onSuccess();
     } catch {
-      // No error UI exists for SEPA (no design). Do NOT log any PII. Fall back
-      // to the send screen so the user can retry, rather than stranding them on
-      // a confirmation with a silently re-enabled button.
+      // Back on the amount, saying why. Closing silently made a rejected
+      // transfer look like nothing happened (#1536). Do NOT log any PII.
       console.warn("[SepaAmountConfirmationModal] send failed");
-      onClose();
+      if (current()) {
+        setPriced(null);
+        setSendError(t("screen.SepaAmountConfirmationModal.sendFailedHint"));
+      }
     } finally {
-      setSubmitting(false);
+      if (current()) setSubmitting(false);
     }
   }, [
-    submitting,
     debitToken,
-    labelAmount,
-    maxAvailable,
-    iban,
-    bic,
+    priced,
+    submitting,
+    estimate,
     wallet,
     accountId,
-    firstName,
-    lastName,
-    reference,
+    cleanIban,
+    cleanBic,
+    recipientName,
+    typed,
+    cleanReference,
+    value,
     onSuccess,
-    onClose,
   ]);
 
-  // Only actionable failures stay near the amount. The available balance is in
-  // the header, matching the other send screens.
-  const amountHint = !debitToken
-    ? t("screen.SepaAmountConfirmationModal.noTokenHint")
-    : exceedsBalance
-      ? t("screen.SepaAmountConfirmationModal.insufficientHint")
-      : null;
-  const headerTitle =
-    maxAvailable == null
-      ? t("screen.SepaAmountConfirmationModal.headerTitle")
-      : t("screen.SepaAmountConfirmationModal.headerTitleWithBalance", {
-          amount: maxAvailable.toFixed(2),
-        });
+  // Written as the recipient step writes a bank row ("IBAN ···4521").
+  const ibanDetail = cleanIban ? `IBAN \u00b7\u00b7\u00b7${cleanIban.slice(-4)}` : null;
 
   return (
-    <DsSheetHost visible={visible} onClose={onClose} mode="full">
-      <Header safeAreaTop chrome="canvas">
-        <Topbar surface="transparent" layout="fluid">
-          <TopbarTitle>{headerTitle}</TopbarTitle>
-          <TopbarTrailing>
-            <IconButton
-              icon="cross"
-              variant="soft"
-              accessibilityLabel={t("common.close")}
-              onPress={onClose}
-            />
-          </TopbarTrailing>
-        </Topbar>
-      </Header>
-
-      <Scroll>
-        <View
-          direction="column"
-          align="stretch"
-          justify="between"
-          gap="sm"
-          paddingX="lg"
-          paddingBottom="lg"
-          fill="grow"
-        >
-          <View direction="column" align="stretch" justify="start" gap="xl">
-            <View
-              variant="soft"
-              radius="md"
-              padding="lg"
-              direction="column"
-              align="stretch"
-              gap="xs"
-            >
-              <Text size="md" emphasis>
-                {recipientLabel}
-              </Text>
-              <Text size="md" muted>
-                {formatIbanForDisplay(iban)}
-              </Text>
-            </View>
-          </View>
-
-          <View direction="column" align="center" justify="center" gap="sm" fill="grow">
-            <View direction="row" align="center" justify="center" gap="sm">
-              <IconAvatar size="sm" source={EUR_FLAG} />
-              <Text
-                size="3xl"
-                align="center"
-                accessibilityLabel={t("screen.SepaAmountConfirmationModal.amountA11yLabel", {
-                  currency: CURRENCY_CODE,
-                })}
-              >
-                {displayAmount || "0"}
-              </Text>
-            </View>
-            {amountHint ? (
-              <Text size="md" muted align="center">
-                {amountHint}
-              </Text>
-            ) : null}
-          </View>
-
-          <View direction="column" align="stretch" justify="end" gap="lg">
-            <AmountKeypad onDigit={handleDigit} onDecimal={handleDecimal} onDelete={handleDelete} />
-          </View>
-        </View>
-      </Scroll>
-
-      <Footer
-        safeAreaBottom
-        chrome="canvas"
-        direction="column"
-        align="stretch"
-        paddingBottom="sm"
-        paddingX="lg"
-      >
-        <Button
-          size="lg"
-          variant="solid"
-          accent="lilac"
-          onPress={handleSend}
-          disabled={isSendDisabled}
-          accessibilityLabel={t("screen.SepaAmountConfirmationModal.sendA11yLabel")}
-        >
-          {amountNumber > 0
-            ? t("screen.SepaAmountConfirmationModal.sendCtaLabel", {
-                amount: labelAmount,
-                currency: CURRENCY_CODE,
-                name: firstName,
-              })
-            : // No "Send 0 EUR" — the amount joins the label once one is typed.
-              t("screen.SepaAmountConfirmationModal.sendCtaLabelNoAmount", {
-                currency: CURRENCY_CODE,
-                name: firstName,
-              })}
-        </Button>
-      </Footer>
-    </DsSheetHost>
+    <PayoutAmountScreen
+      visible={visible}
+      onClose={onClose}
+      header={{ title: "send-to", name: recipientName || null, detail: ibanDetail }}
+      figure={`\u20ac ${amount || "0.00"}`}
+      figureA11y={`${amount || "0"} ${CURRENCY_CODE}`}
+      from={{
+        label: t("screen.MoveSheet.from"),
+        value: t("screen.HomeScreen.bankAndCard"),
+        image: VISA_LOGO,
+      }}
+      message={sendError ? { text: sendError, tone: "alert" } : null}
+      onDigit={(d) => edit(amount + d)}
+      onDecimal={() => edit(`${amount || "0"}.`)}
+      onDelete={() => edit(amount.slice(0, -1))}
+      block={block}
+      disabled={!debitToken || !(value > 0)}
+      pricing={pricing}
+      onReview={() => void price()}
+      review={
+        priced
+          ? payoutReview({
+              name: recipientName || null,
+              detail: ibanDetail,
+              amount: value,
+              currency: CURRENCY_CODE,
+              debit: priced.debit,
+            })
+          : null
+      }
+      onCloseReview={() => setPriced(null)}
+      sending={submitting}
+      onSend={() => void send()}
+    />
   );
 };
 

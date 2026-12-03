@@ -1,4 +1,10 @@
+import type { SaveContactOffer } from "../lib/send/sendSaveSlot";
+import type { SendSuccessReport } from "../lib/send/sendSuccessReport";
+import type { SendBalanceOption } from "../components/send/SendFromRow";
+import type { SendBalance } from "../lib/send/sendRouting";
 // Centralized types for bitcoin domain — extracted from screen files
+import type { ZapRemitDestination } from "../lib/remit/zapremitForm";
+
 export type BitcoinTransactionsProps = {
   visible: boolean;
   onClose: () => void;
@@ -15,9 +21,10 @@ export type BitcoinTransactionsProps = {
    * Which bitcoin rail's activity this is. The two rails are separate accounts —
    * the arkade wallet and the MuSig2 on-chain one — and the fetch returns both,
    * so without this each rail's list showed the other's transactions as well.
-   * Omitted = both, which is what the app did before the rails were separate.
+   * "bitcoin" is the one history the Bitcoin screen opens: both rails in one
+   * timeline, each transaction once. Omitted = both as well, without the merge.
    */
-  rail?: "arkade" | "onchain";
+  rail?: "arkade" | "onchain" | "bitcoin";
 };
 
 export type TxInput = {
@@ -52,10 +59,34 @@ export type AddressTx = {
 export type BitcoinSendProps = {
   visible: boolean;
   presetAddress?: string;
+  /** A payout destination picked elsewhere (a scanned TanQR merchant). */
+  presetPayout?: ZapRemitDestination;
   presetAmountSats?: string;
   allowAmountEdit?: boolean;
   /** Which wallet the sats leave from, chosen in BitcoinSendSourceModal. */
   sendSource?: "arkade" | "onchain";
   onClose: () => void;
-  onSendSuccess?: (payload: { txId: string }) => void;
+  /** Back to the recipient step (the step before); absent = the screen keeps its Close. */
+  onBack?: () => void;
+  /** `saveToken`: the "Save as contact" attempt the send was confirmed with (SaveContactOffer). */
+  /**
+   * `afterClose`: the screen already closed (a Lightning send closes once it
+   * is submitted) and this only reports the success, for saving the recipient;
+   * the host must not touch the screens open now.
+   */
+  onSendSuccess?: (payload: SendSuccessReport) => void;
+  /** The recipient as a person (contact, Nuri user): shown by name, not address. */
+  person?: { name: string; nuriUsername?: string } | null;
+  /** Every balance that can pay this recipient, for the "From" picker. */
+  balanceOptions?: SendBalanceOption[];
+  /** Another balance picked: the host opens the screen that pays from it. */
+  onPickBalance?: (key: SendBalance) => void;
+  /** A recipient the user named on the way in: saved as a contact once this send went out. */
+  saveContact?: SaveContactOffer | null;
+  /** A scanned invoice that states its amount: only the review shows, over the scanner (operation.html 9). */
+  reviewOverScanner?: boolean;
+  /** That review was closed: back to the camera. */
+  onReviewDismiss?: () => void;
+  /** The amount screen came up after all (something the review cannot say): the scanner can go. */
+  onLeaveScanner?: () => void;
 };

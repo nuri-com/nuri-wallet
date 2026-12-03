@@ -4,12 +4,7 @@
 // helpers do that translation once so no commit path has to reason about rails,
 // and so every producer lands in the SAME store - which is the whole point of
 // having one.
-import {
-  MoneyInFlightStore,
-  type MoneyInFlight,
-  type MoneyRail,
-  type MoneyUnit,
-} from "./MoneyInFlightStore";
+import { MoneyInFlightStore, type MoneyRail, type MoneyUnit } from "./MoneyInFlightStore";
 import { assetRail, destinationRail, type OwnDestinations } from "./assetRails";
 
 const unitForRail = (rail: MoneyRail): MoneyUnit =>
@@ -75,24 +70,6 @@ export async function startSendInFlight(args: {
     from: { rail: args.rail, amount: args.amount, unit },
     to: args.toRail ? { rail: args.toRail, amount: args.amount, unit } : null,
     kind: "send",
-    createdAt: new Date().toISOString(),
-  });
-}
-
-/** Money arriving from outside the app (a purchase): credits only. */
-export async function startIncomingInFlight(args: {
-  id: string;
-  rail: MoneyRail;
-  amount: number;
-  unit?: MoneyUnit;
-  kind?: MoneyInFlight["kind"];
-}): Promise<void> {
-  if (!(args.amount > 0)) return;
-  await MoneyInFlightStore.start({
-    id: args.id,
-    from: null,
-    to: { rail: args.rail, amount: args.amount, unit: args.unit ?? unitForRail(args.rail) },
-    kind: args.kind ?? "purchase",
     createdAt: new Date().toISOString(),
   });
 }

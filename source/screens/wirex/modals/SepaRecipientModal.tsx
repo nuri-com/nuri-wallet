@@ -1,11 +1,10 @@
 // @screen wirex.sepa-recipient
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Keyboard } from "react-native";
+import { Keyboard, Platform } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import {
   Button,
   ButtonText,
-  Footer,
   Header,
   IconButton,
   Scroll,
@@ -24,6 +23,7 @@ import { normalizeIbanInput } from "../../../lib/ibanFormat";
 import { t } from "../../../lib/i18n";
 import { isValidIban } from "../../../lib/validation";
 import { wirexService } from "../../../services/wirex/WirexService";
+import AppFooter from "../../../components/AppFooter";
 
 export type SepaRecipientData = {
   iban: string;
@@ -62,6 +62,7 @@ const SepaRecipientModal: React.FC<Props> = ({
   const [reference, setReference] = useState("");
   const [clipboardIban, setClipboardIban] = useState<string | null>(null);
   const ibanFieldRef = useRef<TextFieldHandle>(null);
+  const nameFieldRef = useRef<TextFieldHandle>(null);
   // IBAN lookup (server /iban/lookup): bank-name confirmation + validation message.
   const [bankName, setBankName] = useState<string | null>(null);
   const [lookupMsg, setLookupMsg] = useState<string | null>(null);
@@ -128,6 +129,9 @@ const SepaRecipientModal: React.FC<Props> = ({
     }
     // Don't check if already prefilled from scanner
     if (prefilledIban) return;
+    // On web, iOS shows its Paste/Speak callout for every clipboard read that
+    // is not a direct tap on paste, so the PWA skips this unprompted read.
+    if (Platform.OS === "web") return;
     (async () => {
       try {
         const text = await Clipboard.getStringAsync();
@@ -245,7 +249,7 @@ const SepaRecipientModal: React.FC<Props> = ({
       visible={visible}
       onClose={onClose}
       mode="full"
-      onOpenComplete={() => ibanFieldRef.current?.focus()}
+      onOpenComplete={() => nameFieldRef.current?.focus()}
     >
       <Header safeAreaTop chrome="canvas">
         <Topbar surface="transparent" layout="fluid">
@@ -296,6 +300,44 @@ const SepaRecipientModal: React.FC<Props> = ({
           </View>
 
           <View direction="column" align="stretch" justify="start" gap="lg">
+            {/* Who first: typing a name searches the address book; a pick
+                fills the name, IBAN and BIC. */}
+            {isCompany ? (
+              <TextField
+                ref={nameFieldRef}
+                value={firstName}
+                onChangeText={setFirstName}
+                placeholder={t("screen.SepaRecipientModal.companyPlaceholder")}
+                autoCapitalize="words"
+              >
+                <TextFieldLabel>{t("screen.SepaRecipientModal.companyLabel")}</TextFieldLabel>
+              </TextField>
+            ) : (
+              <View direction="row" align="stretch" justify="start" gap="md">
+                <View fill="even">
+                  <TextField
+                    ref={nameFieldRef}
+                    value={firstName}
+                    onChangeText={setFirstName}
+                    placeholder={t("screen.SepaRecipientModal.firstNamePlaceholder")}
+                    autoCapitalize="words"
+                  >
+                    <TextFieldLabel>{t("screen.SepaRecipientModal.firstNameLabel")}</TextFieldLabel>
+                  </TextField>
+                </View>
+                <View fill="even">
+                  <TextField
+                    value={lastName}
+                    onChangeText={setLastName}
+                    placeholder={t("screen.SepaRecipientModal.lastNamePlaceholder")}
+                    autoCapitalize="words"
+                  >
+                    <TextFieldLabel>{t("screen.SepaRecipientModal.lastNameLabel")}</TextFieldLabel>
+                  </TextField>
+                </View>
+              </View>
+            )}
+
             <TextField
               ref={ibanFieldRef}
               value={iban}
@@ -324,6 +366,24 @@ const SepaRecipientModal: React.FC<Props> = ({
               </TextFieldButton>
             </TextField>
 
+            {clipboardIban && !iban ? (
+              <Button
+                variant="soft"
+                size="sm"
+                accessibilityLabel={t("screen.SepaRecipientModal.pasteIbanA11yLabel")}
+                onPress={() => {
+                  setIban(clipboardIban);
+                  setClipboardIban(null);
+                  setBic("");
+                  void runIbanLookup(clipboardIban);
+                }}
+              >
+                <ButtonText>
+                  {t("screen.SepaRecipientModal.pasteIbanLabel", { iban: clipboardIban })}
+                </ButtonText>
+              </Button>
+            ) : null}
+
             <TextField
               value={bic}
               onChangeText={(text) => setBic(text.replace(/\s+/g, "").toUpperCase())}
@@ -350,79 +410,12 @@ const SepaRecipientModal: React.FC<Props> = ({
               </Text>
             ) : null}
 
-            {isCompany ? (
-              <>
-                <TextField
-                  value={firstName}
-                  onChangeText={setFirstName}
-                  placeholder={t("screen.SepaRecipientModal.companyPlaceholder")}
-                  autoCapitalize="words"
-                >
-                  <TextFieldLabel>{t("screen.SepaRecipientModal.companyLabel")}</TextFieldLabel>
-                </TextField>
-                {referenceNode}
-              </>
-            ) : (
-              <>
-                <View direction="row" align="stretch" justify="start" gap="md">
-                  <View fill="even">
-                    <TextField
-                      value={firstName}
-                      onChangeText={setFirstName}
-                      placeholder={t("screen.SepaRecipientModal.firstNamePlaceholder")}
-                      autoCapitalize="words"
-                    >
-                      <TextFieldLabel>
-                        {t("screen.SepaRecipientModal.firstNameLabel")}
-                      </TextFieldLabel>
-                    </TextField>
-                  </View>
-                  <View fill="even">
-                    <TextField
-                      value={lastName}
-                      onChangeText={setLastName}
-                      placeholder={t("screen.SepaRecipientModal.lastNamePlaceholder")}
-                      autoCapitalize="words"
-                    >
-                      <TextFieldLabel>
-                        {t("screen.SepaRecipientModal.lastNameLabel")}
-                      </TextFieldLabel>
-                    </TextField>
-                  </View>
-                </View>
-                {referenceNode}
-              </>
-            )}
-
-            {clipboardIban && !iban ? (
-              <Button
-                variant="soft"
-                size="sm"
-                accessibilityLabel={t("screen.SepaRecipientModal.pasteIbanA11yLabel")}
-                onPress={() => {
-                  setIban(clipboardIban);
-                  setClipboardIban(null);
-                  setBic("");
-                  void runIbanLookup(clipboardIban);
-                }}
-              >
-                <ButtonText>
-                  {t("screen.SepaRecipientModal.pasteIbanLabel", { iban: clipboardIban })}
-                </ButtonText>
-              </Button>
-            ) : null}
+            {referenceNode}
           </View>
         </View>
       </Scroll>
 
-      <Footer
-        safeAreaBottom
-        chrome="canvas"
-        direction="column"
-        align="stretch"
-        paddingBottom="sm"
-        paddingX="lg"
-      >
+      <AppFooter canvas>
         <Button
           size="lg"
           variant="solid"
@@ -432,7 +425,7 @@ const SepaRecipientModal: React.FC<Props> = ({
         >
           <ButtonText>{t("screen.SepaRecipientModal.continueLabel")}</ButtonText>
         </Button>
-      </Footer>
+      </AppFooter>
     </DsSheetHost>
   );
 };

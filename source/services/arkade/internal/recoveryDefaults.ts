@@ -15,6 +15,7 @@ import {
   type ArkadeClientRecoveryContractParams,
 } from "../ArkadeClientRecoveryContract";
 import { getArkadeContractDiagnosticsSummary, type ArkadeContractDiagnostic } from "./diagnostics";
+import { type ExitCaptureWallet, exitCaptureHooks } from "./exitCaptureHooks";
 import { emitTrace, logArkadeWalletErrorTrace, logArkadeWalletSignTrace } from "./logging";
 import { getArkadeStorageAdapter, type ArkadeStorageAdapterBundle } from "./storageAdapter";
 import { hexToBytesLocal, truncateForLog } from "./utils";
@@ -40,6 +41,8 @@ export type ArkadeRecoveryDefaultWallet = {
   notifyIncomingFunds?: (cb: (funds: IncomingFunds) => void) => Promise<() => void>;
   _contractManager?: unknown;
   _contractManagerInitializing?: unknown;
+  virtualTxRepository?: ExitCaptureWallet["virtualTxRepository"];
+  exitDataCapture?: ExitCaptureWallet["exitDataCapture"];
 };
 
 type ArkadeRecoveryDefaultScripts = {
@@ -538,13 +541,15 @@ export async function installArkadeRecoveryDefaultWallet(
       indexerProvider: wallet.indexerProvider as Parameters<
         typeof ContractManager.create
       >[0]["indexerProvider"],
-      contractRepository: storage.contractRepository as unknown as Parameters<
-        typeof ContractManager.create
-      >[0]["contractRepository"],
+      contractRepository: storage.contractRepository,
       walletRepository: storage.walletRepository,
       watcherConfig: wallet.watcherConfig as Parameters<
         typeof ContractManager.create
       >[0]["watcherConfig"],
+      // The SDK's own initializer passes these when storage has a
+      // virtualTxRepository (#1652 T1); replacing it must keep them, or no
+      // recovery-contract coin ever gets its exit branch captured or pruned.
+      ...exitCaptureHooks(wallet),
     });
     await registerArkadeRecoveryDefaultContract(manager, scripts, "contract_manager_init");
     return manager;

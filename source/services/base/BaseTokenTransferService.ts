@@ -86,7 +86,9 @@ async function loadBaseAccount(): Promise<ReturnType<typeof privateKeyToAccount>
 export type BaseGasReadiness = "sufficient" | "insufficient" | "unknown";
 
 // Relay refusals that mean "this wallet does not need a drip", not "this wallet
-// cannot pay". The faucet README requires clients to continue on both.
+// cannot pay". The faucet README requires clients to continue on both, so the
+// balance is polled until the relay's view arrives; only a wallet still empty
+// after that is refused.
 const PROCEEDABLE_REFUSALS = new Set(["already_claimed", "has_gas"]);
 
 // The drip tx can be mined a beat before the balance reads back; poll instead
@@ -165,9 +167,8 @@ export async function ensureBaseMainnetGas(
     });
     const drip = await dripBaseGas(address);
     if (!drip.sent || !drip.txHash) {
-      log("[BaseTokenTransfer] Faucet drip not sent", { reason: drip.reason });
-      // `nativeBalance` above is stale the moment the relay answers, and two
-      // kinds of non-sent response are not proof the wallet cannot pay:
+      // `nativeBalance` above is stale the moment the relay answers, and no
+      // non-sent response is proof the wallet cannot pay:
       //   - has_gas / already_claimed: the relay says the wallet is covered. A
       //     retried request makes this concrete — attempt one can submit the
       //     drip and time out, so attempt two sees already_claimed for a wallet
@@ -177,18 +178,26 @@ export async function ensureBaseMainnetGas(
       //     of the ETH it already holds — this gate's floor is 200k × 2× price,
       //     far above what an ERC20 transfer actually costs.
       // Re-read before refusing.
-      const proceedable = drip.transient === true || PROCEEDABLE_REFUSALS.has(drip.reason ?? "");
-      // Poll only for already_claimed — that is the one case with a drip
-      // plausibly still in flight. Nothing else has anything to wait for.
-      const balance =
-        drip.reason === "already_claimed"
-          ? await waitForGasBalance(publicClient, address, minGasWei)
-          : await publicClient.getBalance({ address });
-      if (balance >= minGasWei) return "sufficient";
-      // Still short: the faucet is out of our hands, but the wallet may cover
-      // the real (much smaller) gas cost, so let the send try. Only a chosen,
-      // definitive refusal over an empty wallet is a dead end.
-      return proceedable ? "unknown" : shortfallVerdict(balance);
+      // Poll for a relay that says the wallet is covered: a drip may still be in
+      // flight (already_claimed), or the relay's node may be ahead of ours
+      // (has_gas). Nothing else has anything to wait for.
+      const balance = PROCEEDABLE_REFUSALS.has(drip.reason ?? "")
+        ? await waitForGasBalance(publicClient, address, minGasWei)
+        : await publicClient.getBalance({ address });
+      // Still short: the faucet is out of our hands, but a wallet holding some
+      // ETH may cover the real (much smaller) gas cost, so let the send try.
+      // A wallet that re-reads as EMPTY cannot pay any gas whatever the relay
+      // said: estimateGas would only fail with a raw "allowance (0)" (#1457),
+      // so that is "insufficient" for every refusal, transient ones included.
+      const verdict: BaseGasReadiness =
+        balance >= minGasWei ? "sufficient" : shortfallVerdict(balance);
+      log("[BaseTokenTransfer] Faucet drip not sent", {
+        reason: drip.reason,
+        transient: drip.transient === true,
+        balance: balance.toString(),
+        verdict,
+      });
+      return verdict;
     }
     if (!awaitConfirmation) {
       log("[BaseTokenTransfer] Faucet drip submitted (not awaiting)", { txHash: drip.txHash });
@@ -370,19 +379,27 @@ export async function sendTokenOnBase({
 
   // 2) Clients
   const rpcUrl = getRpcUrl();
-  const publicClient = createPublicClient({
-    chain,
-    transport: getTransport({
+  // ONE transport for both clients, locked to a single provider: the balance,
+  // gas and nonce reads and the broadcast all hit the same RPC. If Alchemy
+  // answered and then dies mid-send, the send fails (retryable) instead of
+  // broadcasting an Alchemy-prepared tx through the public node.
+  const transport = getTransport(
+    {
       // Be polite to public RPCs: small retry budget and a sane timeout
       retryCount: 2,
       timeout: 10_000,
-    }),
+    },
+    { singleProvider: true },
+  );
+  const publicClient = createPublicClient({
+    chain,
+    transport,
     pollingInterval: 7_000,
   });
   log("[BaseTokenTransfer] RPC", { url: maskRpcUrl(rpcUrl) });
   const walletClient = createWalletClient({
     chain,
-    transport: getTransport(),
+    transport,
     account,
   });
 
@@ -394,7 +411,44 @@ export async function sendTokenOnBase({
     args: [toAddress, value],
   });
 
-  // 4) Gas drip: an EOA holding tokens but no ETH cannot pass estimateGas
+  // 4) Prove the source EOA can fund this exact token transfer before doing
+  // any gas work. The amount shown by a screen can be stale or can come from a
+  // different pocket (for example, the card balance); only balanceOf for this
+  // account and contract is authoritative at the transfer boundary.
+  let tokenBalance: bigint;
+  try {
+    const result = await publicClient.call({
+      to: tokenAddress,
+      data: encodeFunctionData({
+        abi: ERC20_ABI,
+        functionName: "balanceOf",
+        args: [account.address],
+      }),
+    });
+    if (!result.data) throw new Error("empty balanceOf response");
+    tokenBalance = BigInt(result.data);
+  } catch (cause) {
+    const err = new Error("Source wallet balance is unavailable. Retry in a moment.") as Error & {
+      code?: string;
+      cause?: unknown;
+    };
+    err.code = "TOKEN_BALANCE_UNAVAILABLE";
+    err.cause = cause;
+    throw err;
+  }
+  if (value > tokenBalance) {
+    const err = new Error("Source wallet balance is too low for this transfer.") as Error & {
+      code?: string;
+      available?: bigint;
+      requested?: bigint;
+    };
+    err.code = "INSUFFICIENT_TOKEN_BALANCE";
+    err.available = tokenBalance;
+    err.requested = value;
+    throw err;
+  }
+
+  // 5) Gas drip: an EOA holding tokens but no ETH cannot pass estimateGas
   // below, so users would be stuck with unswappable funds. Only mainnet has an
   // in-app faucet. A KNOWN-empty wallet fails here with a typed error instead of
   // falling through to estimateGas, whose raw RPC rejection says nothing a user
@@ -411,7 +465,7 @@ export async function sendTokenOnBase({
     }
   }
 
-  // 5) Estimate gas then send.
+  // 6) Estimate gas then send.
   // `gas` upper bound is required: viem fills in maxFeePerGas/PriorityFee
   // when an account is passed, and the RPC's eth_estimateGas then runs a
   // conservative safety check `sender_balance >= maxFeePerGas × gas`.
@@ -441,7 +495,7 @@ export async function sendTokenOnBase({
   } as unknown as Parameters<typeof walletClient.sendTransaction>[0]);
   log("[BaseTokenTransfer] Submitted tx", { hash });
 
-  // 6) When awaitReceipt is true (the default), verify the tx confirmed.
+  // 7) When awaitReceipt is true (the default), verify the tx confirmed.
   // Confirmed revert → throw. Receipt-poll timeout / RPC error → return
   // unconfirmed so callers can show pending UI without applying success
   // semantics. The tx is already broadcast with its nonce, so the form

@@ -1,50 +1,40 @@
 // @screen app.settings
-// Settings — opened from the home's bottom-right button (the slot support held).
-// Every row is a thin caller of a capability that already exists; nothing here
-// is a second implementation:
-//
-//   Profile       username, the public pay link, the account email — each row
-//                 only when the account actually has it.
-//   Verification  the Wirex status; when not verified, a tap starts (or
-//                 resumes) the SAME onboarding the home's VISA/IBAN rows run.
-//   Notifications on/off for the push registration the debug tools used to own.
-//   Language      overrides the device language; the flag dropdown lists every
-//                 shipped language.
-//   Currency      the display (home) currency, EUR or USD, for every converted
-//                 figure in the app.
-//   Export        one CSV of every transaction across every account.
-//   Support       the support chat, with its unread count.
-//   The version of the running bundle closes the page as plain text.
+// Settings: the DS profile page (rn/v0.1.0-alpha.15, playground pages/profile.html),
+// built 1:1 from it. Opened from the home's bottom-right button; every row is a
+// thin caller of a capability that already exists. While the account is not
+// verified and a tap can move verification forward, the Bank and Cards card takes
+// the place of the first hairline (the design's second board); once verified the
+// handle carries the check badge (its first board).
 //
 // Rendered as its own Layer so the home stays mounted behind it, like the
 // asset screen. Pickers are ChoiceSheets stacked above it.
-import type * as React from "react";
+import * as React from "react";
 import { useCallback, useEffect, useState } from "react";
-import { Linking, Platform } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Platform } from "react-native";
 import {
+  Dock,
   Header,
   IconButton,
   List,
   ListAction,
   ListActionText,
+  ListActionTextMuted,
   ListActionTrailIcon,
-  ListActionTrailingText,
-  NuriSafeAreaProvider,
+  ListSeparator,
+  ListSwitch,
+  ListSwitchText,
+  NuriIcon,
   Screen,
   Scroll,
-  SelectField,
-  SelectFieldAvatar,
-  SelectFieldChevron,
-  SelectFieldLabel,
-  SelectFieldValue,
+  Separator,
   Text,
   Topbar,
-  TopbarTitle,
   TopbarTrailing,
   View,
 } from "@ds";
+import BankCardsCard from "../../components/BankCardsCard";
 import ChoiceSheet from "../../components/ChoiceSheet";
+import PayLinkCreateSheet from "../../components/PayLinkCreateSheet";
 import { Layer } from "../../components/LayerHost";
 import { PAY_LINK_ORIGIN } from "../../config/endpoints";
 import { copyToClipboard } from "../../lib/copyToClipboard";
@@ -53,17 +43,18 @@ import {
   type DisplayCurrency,
   homeCurrencyService,
 } from "../../lib/currency/HomeCurrencyService";
+import { balanceUnitService, useBalanceInBitcoin } from "../../lib/currency/balanceUnit";
 import { useHomeCurrency } from "../../lib/currency/useHomeCurrency";
+import { BTC_LOGO } from "../../lib/railMarks";
+import { useHeldCurrency } from "../../lib/currency/useHeldCurrency";
 import { type AppLocale, SUPPORTED_LOCALES, t } from "../../lib/i18n";
 import { LANGUAGE_OPTIONS } from "../../lib/i18n/languages";
 import { useAppLocale } from "../../lib/i18n/useAppLocale";
 import { getAppVersion } from "../../lib/loadedAppVersion";
-import { useSupportUnreadCount } from "../../lib/nostr/useSupportUnreadCount";
 import { payLinkUrl } from "../../lib/pay/payLinkPath";
+import { inviteLinkUrl } from "../../lib/referral/inviteLink";
 import { setLanguagePreference } from "../../services/app/LanguagePreferenceService";
 import { EventBus } from "../../services/events/AppEventBusService";
-import { exportAllTransactionsCsv } from "../../services/export/AllTransactionsExport";
-import type { ExportAccount } from "../../services/export/allTransactionsRows";
 import {
   getActiveNotificationCategories,
   getNotificationPreferences,
@@ -75,7 +66,9 @@ import {
   type NotificationPreferences,
 } from "../../services/notifications/notificationPreferences";
 import { getPermission } from "../../services/notifications/NotificationService";
-import type { VerificationRowState } from "./settingsModel";
+import ArkadeExitScreen from "./ArkadeExitScreen";
+import { type NavigationRow, navigationRows, type VerificationRowState } from "./settingsModel";
+import { useInvitees } from "./useInvitees";
 
 const K = "screen.Settings";
 
@@ -88,9 +81,17 @@ type Props = {
   visible: boolean;
   onClose: () => void;
   username: string | null;
-  email: string | null;
   verification: { state: VerificationRowState; action: "start" | "resume" | null };
   onVerify: () => void;
+  onOpenAddressBook: () => void;
+  onOpenEsim: () => void;
+  /** Logs out right away. */
+  onLogout: () => void;
+  /**
+   * Another cash currency picked: the home shows what the swap into it does
+   * and switches once it went out (nothing changes until then).
+   */
+  onPickCashCurrency: (currency: DisplayCurrency) => void;
 };
 
 // What the notification rows show: the stored choice per category, which of
@@ -119,53 +120,53 @@ function categoryOn(view: NonNullable<NotificationsView>, category: Notification
   return view.blocked ? view.preferences[category] : view.active[category];
 }
 
-// What a tap asks for. Always derived from the stored choice, so a category
-// the user switched off can never be left opted in. The one exception: chosen
-// but not reaching the device (Face ID cancelled, server unreachable) — a tap
-// on that "Off" row retries turning it on.
-function categoryTarget(
-  view: NonNullable<NotificationsView>,
-  category: NotificationCategory,
-): boolean {
-  if (!view.preferences[category]) return true;
-  return !view.blocked && !view.active[category];
-}
-type ExportState =
-  | { kind: "idle" | "busy" | "empty" | "failed" }
-  | { kind: "incomplete"; missing: ExportAccount[] };
-
-const Section: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
-  <View direction="column" align="stretch" gap="sm">
-    <View paddingX="lg">
-      <Text size="sm" emphasis muted>
+const Heading: React.FC<{ title: string; hairline?: boolean }> = ({ title, hairline = true }) => (
+  <>
+    {hairline ? (
+      <View paddingX="lg">
+        <Separator ySpace="none" />
+      </View>
+    ) : null}
+    <View paddingX="lg" paddingTop="xl">
+      <Text size="lg" emphasis>
         {title}
       </Text>
     </View>
-    <List>{children}</List>
-  </View>
+  </>
 );
 
 const SettingsScreen: React.FC<Props> = ({
   visible,
   onClose,
   username,
-  email,
   verification,
   onVerify,
+  onOpenAddressBook,
+  onOpenEsim,
+  onLogout,
+  onPickCashCurrency,
 }) => {
-  const insets = useSafeAreaInsets();
   const locale = useAppLocale();
   const currency = useHomeCurrency();
-  const supportUnread = useSupportUnreadCount();
-  const [picker, setPicker] = useState<"language" | "currency" | null>(null);
+  // Bitcoin sits in the display currency list but is its own flag: prices and
+  // conversions keep the fiat currency picked last (balanceUnitStore.ts).
+  const inBitcoin = useBalanceInBitcoin();
+  const shownCurrency: DisplayCurrency | "BTC" = inBitcoin ? "BTC" : currency;
+  const cashCurrency = useHeldCurrency();
+  const [picker, setPicker] = useState<"language" | "currency" | "cash" | null>(null);
+  const [creatingPayLink, setCreatingPayLink] = useState(false);
+  const [inviting, setInviting] = useState(false);
+  const [exiting, setExiting] = useState(false);
   const [notifications, setNotifications] = useState<NotificationsView>(null);
-  const [exportState, setExportState] = useState<ExportState>({ kind: "idle" });
+  const invitees = useInvitees(visible);
 
   // Read fresh on every open: the OS permission can change while away.
   useEffect(() => {
     if (!visible) {
       setPicker(null);
-      setExportState({ kind: "idle" });
+      setCreatingPayLink(false);
+      setInviting(false);
+      setExiting(false);
       return;
     }
     let cancelled = false;
@@ -178,10 +179,18 @@ const SettingsScreen: React.FC<Props> = ({
     };
   }, [visible]);
 
-  const toggleCategory = useCallback(
-    (category: NotificationCategory) => {
+  const chooseCategory = useCallback(
+    (category: NotificationCategory, enabled: boolean) => {
       if (!notifications || notifications.busy) return;
-      const enabled = categoryTarget(notifications, category);
+      // Nothing to do only when both the stored choice and what the row shows
+      // already match. Switching on a row that is chosen but not reaching the
+      // device retries turning it on; switching it off still stores the opt-out.
+      if (
+        enabled === categoryOn(notifications, category) &&
+        enabled === notifications.preferences[category]
+      ) {
+        return;
+      }
       setNotifications({ ...notifications, busy: category });
       void (async () => {
         await setNotificationCategory(category, enabled);
@@ -190,17 +199,6 @@ const SettingsScreen: React.FC<Props> = ({
     },
     [notifications],
   );
-
-  const runExport = useCallback(() => {
-    if (exportState.kind === "busy") return;
-    setExportState({ kind: "busy" });
-    void exportAllTransactionsCsv().then((result) => {
-      if (result.ok === true) setExportState({ kind: "idle" });
-      else if (result.reason === "incomplete") {
-        setExportState({ kind: "incomplete", missing: result.missing });
-      } else setExportState({ kind: result.reason });
-    });
-  }, [exportState]);
 
   const openSupport = useCallback(() => {
     try {
@@ -212,33 +210,29 @@ const SettingsScreen: React.FC<Props> = ({
     Platform.OS === "web" && typeof window !== "undefined" && window.location?.origin
       ? window.location.origin
       : PAY_LINK_ORIGIN;
-  const payLink = payLinkUrl(origin, username);
-  const hasProfile = Boolean(username || email);
-
-  const exportLabel =
-    exportState.kind === "busy"
-      ? t(`${K}.exportBusy`)
-      : exportState.kind === "empty"
-        ? t(`${K}.exportEmpty`)
-        : exportState.kind === "failed"
-          ? t(`${K}.exportFailed`)
-          : exportState.kind === "incomplete"
-            ? t(`${K}.exportIncomplete`, {
-                accounts: exportState.missing.map((a) => t(`${K}.exportAccount_${a}`)).join(", "),
-              })
-            : null;
+  const payLink = payLinkUrl(PAY_LINK_ORIGIN, username);
+  const inviteLink = inviteLinkUrl(origin, username);
+  const navigationPress: Record<NavigationRow, () => void> = {
+    payLink: () => setCreatingPayLink(true),
+    invite: () => setInviting(true),
+    addressBook: onOpenAddressBook,
+    support: openSupport,
+  };
+  const verified = verification.state === "verified";
+  const showBankCards = verification.action !== null;
 
   return (
     <>
       <Layer visible={visible} onRequestClose={onClose}>
-        {/* A Layer renders outside DsOverlayRoot's NuriSafeAreaProvider, so DS
-            `safeArea*` would see inset 0 without this. */}
-        <NuriSafeAreaProvider top={insets.top} bottom={insets.bottom}>
+        {/* The Layer's host is transparent and the home stays mounted behind
+              it: this canvas keeps the home from showing through. */}
+        <View chrome="canvas" direction="column" align="stretch" fill="grow-shrink">
           <Screen>
-            <View chrome="canvas" direction="column" align="stretch" fill="grow-shrink">
-              <Header safeAreaTop chrome="canvas">
-                <Topbar layout="fluid" surface="transparent">
-                  <TopbarTitle>{t(`${K}.title`)}</TopbarTitle>
+            {/* The bar pins above the scroll and the content passes behind it;
+                the Scroll's dock inset starts the handle at the bar's edge. */}
+            <Dock edge="top">
+              <Header safeAreaTop chrome="transparent" safeAreaChrome="canvas">
+                <Topbar surface="transparent">
                   <TopbarTrailing>
                     <IconButton
                       icon="cross"
@@ -249,141 +243,173 @@ const SettingsScreen: React.FC<Props> = ({
                   </TopbarTrailing>
                 </Topbar>
               </Header>
+            </Dock>
 
-              <Scroll safeAreaBottom>
-                <View direction="column" align="stretch" gap="xl" paddingY="md">
-                  {hasProfile ? (
-                    <Section title={t(`${K}.profile`)}>
-                      {username ? (
-                        <ListAction accessibilityLabel={`@${username}`}>
-                          <ListActionText>{`@${username}`}</ListActionText>
-                        </ListAction>
-                      ) : null}
-                      {payLink ? (
-                        <ListAction
-                          accessibilityLabel={t(`${K}.payLinkA11yLabel`)}
-                          onPress={() => void copyToClipboard(payLink)}
-                        >
-                          <ListActionText>{payLink.replace(/^https?:\/\//, "")}</ListActionText>
-                          <ListActionTrailIcon name="copy" />
-                        </ListAction>
-                      ) : null}
-                      {email ? (
-                        <ListAction accessibilityLabel={email}>
-                          <ListActionText>{email}</ListActionText>
-                        </ListAction>
-                      ) : null}
-                    </Section>
-                  ) : null}
+            <Scroll safeAreaBottom insetTop="dock">
+              <View
+                direction="column"
+                align="stretch"
+                justify="start"
+                gap="md"
+                paddingBottom="xl"
+                fill="grow"
+              >
+                {username ? (
+                  <View direction="row" align="center" gap="sm" paddingX="lg" paddingTop="md">
+                    <Text size="lg" emphasis>{`@${username}`}</Text>
+                    {verified ? <NuriIcon name="check-circle" /> : null}
+                  </View>
+                ) : null}
 
-                  <Section title={t(`${K}.verification`)}>
-                    <ListAction
-                      accessibilityLabel={`${t(`${K}.verificationRow`)}, ${t(`${K}.verification_${verification.state}`)}`}
-                      onPress={verification.action ? onVerify : undefined}
-                    >
-                      <ListActionText>{t(`${K}.verificationRow`)}</ListActionText>
-                      <ListActionTrailingText>
-                        {t(`${K}.verification_${verification.state}`)}
-                      </ListActionTrailingText>
-                      {verification.state === "verified" ? (
-                        <ListActionTrailIcon name="check-circle" />
-                      ) : verification.action ? (
-                        <ListActionTrailIcon name="chevron-right" />
-                      ) : null}
-                    </ListAction>
-                  </Section>
-
-                  <Section title={t(`${K}.notifications`)}>
-                    {notifications?.blocked ? (
-                      // The OS refuses the prompt once it was declined; only its
-                      // settings can allow notifications again.
+                {/* Rows that are hidden leave no separator behind: the
+                    separator sits between the rows that are actually shown. */}
+                <List>
+                  {navigationRows({
+                    payLink: Boolean(payLink && username),
+                    invite: Boolean(inviteLink),
+                  }).map((row, index) => (
+                    <React.Fragment key={row}>
+                      {index > 0 ? <ListSeparator /> : null}
                       <ListAction
-                        accessibilityLabel={t(`${K}.notificationsBlocked`)}
-                        onPress={
-                          Platform.OS === "web" ? undefined : () => void Linking.openSettings()
-                        }
+                        accessibilityLabel={t(`${K}.${row}`)}
+                        onPress={navigationPress[row]}
                       >
-                        <ListActionText>{t(`${K}.notificationsBlocked`)}</ListActionText>
-                        {Platform.OS === "web" ? null : (
-                          <ListActionTrailIcon name="chevron-right" />
-                        )}
+                        <ListActionText>{t(`${K}.${row}`)}</ListActionText>
+                        <ListActionTrailIcon name="chevron-right" />
                       </ListAction>
-                    ) : null}
-                    {NOTIFICATION_CATEGORIES.map((category) => {
-                      const on = notifications ? categoryOn(notifications, category) : false;
-                      const status =
-                        !notifications || notifications.busy === category
-                          ? t("common.loading")
-                          : t(on ? `${K}.notificationsOn` : `${K}.notificationsOff`);
-                      return (
-                        <ListAction
-                          key={category}
-                          accessibilityLabel={`${t(`${K}.notify_${category}`)}, ${status}`}
-                          onPress={() => toggleCategory(category)}
+                    </React.Fragment>
+                  ))}
+                </List>
+
+                {showBankCards ? (
+                  // The activation card takes the hairline's place.
+                  <View paddingX="lg" paddingTop="md">
+                    <BankCardsCard
+                      title={t(`${K}.bankCards`)}
+                      body={t(`${K}.bankCardsBody`)}
+                      action={t(`${K}.activate`)}
+                      onPress={onVerify}
+                    />
+                  </View>
+                ) : null}
+
+                <Heading title={t(`${K}.notifications`)} hairline={!showBankCards} />
+                <List>
+                  {NOTIFICATION_CATEGORIES.map((category, index) => {
+                    const on = notifications ? categoryOn(notifications, category) : false;
+                    return (
+                      <React.Fragment key={category}>
+                        {index > 0 ? <ListSeparator /> : null}
+                        <ListSwitch
+                          accent="lilac"
+                          checked={on}
+                          onPress={() => chooseCategory(category, !on)}
                         >
-                          <ListActionText>{t(`${K}.notify_${category}`)}</ListActionText>
-                          <ListActionTrailingText>{status}</ListActionTrailingText>
-                        </ListAction>
-                      );
-                    })}
-                  </Section>
+                          <ListSwitchText>{t(`${K}.notify_${category}`)}</ListSwitchText>
+                        </ListSwitch>
+                      </React.Fragment>
+                    );
+                  })}
+                </List>
 
-                  <View direction="column" align="stretch" gap="lg" paddingX="lg">
-                    <SelectField
-                      onPress={() => setPicker("language")}
-                      accessibilityLabel={t(`${K}.language`)}
-                      accessibilityValue={LANGUAGE_OPTIONS[locale].label}
-                    >
-                      <SelectFieldLabel>{t(`${K}.language`)}</SelectFieldLabel>
-                      <SelectFieldAvatar source={LANGUAGE_OPTIONS[locale].flag} />
-                      <SelectFieldValue>{LANGUAGE_OPTIONS[locale].label}</SelectFieldValue>
-                      <SelectFieldChevron name="caret-down" />
-                    </SelectField>
-                    <SelectField
-                      onPress={() => setPicker("currency")}
-                      accessibilityLabel={t(`${K}.currency`)}
-                      accessibilityValue={t(`${K}.currency_${currency}`)}
-                    >
-                      <SelectFieldLabel>{t(`${K}.currency`)}</SelectFieldLabel>
-                      <SelectFieldAvatar source={CURRENCY_FLAGS[currency]} />
-                      <SelectFieldValue>{t(`${K}.currency_${currency}`)}</SelectFieldValue>
-                      <SelectFieldChevron name="caret-down" />
-                    </SelectField>
-                  </View>
+                <Heading title={t(`${K}.settings`)} />
+                <List>
+                  <ListAction
+                    accessibilityLabel={`${t(`${K}.language`)}, ${LANGUAGE_OPTIONS[locale].label}`}
+                    onPress={() => setPicker("language")}
+                  >
+                    <ListActionText>{t(`${K}.language`)}</ListActionText>
+                    <ListActionTextMuted>{LANGUAGE_OPTIONS[locale].label}</ListActionTextMuted>
+                    <ListActionTrailIcon name="chevron-right" />
+                  </ListAction>
+                  <ListSeparator />
+                  <ListAction
+                    accessibilityLabel={`${t(`${K}.currency`)}, ${t(`${K}.currency_${shownCurrency}`)}`}
+                    onPress={() => setPicker("currency")}
+                  >
+                    <ListActionText>{t(`${K}.currency`)}</ListActionText>
+                    <ListActionTextMuted>{t(`${K}.currency_${shownCurrency}`)}</ListActionTextMuted>
+                    <ListActionTrailIcon name="chevron-right" />
+                  </ListAction>
+                  <ListSeparator />
+                  <ListAction
+                    accessibilityLabel={`${t(`${K}.cashCurrency`)}, ${t(`${K}.currency_${cashCurrency}`)}`}
+                    onPress={() => setPicker("cash")}
+                  >
+                    <ListActionText>{t(`${K}.cashCurrency`)}</ListActionText>
+                    <ListActionTextMuted>{t(`${K}.currency_${cashCurrency}`)}</ListActionTextMuted>
+                    <ListActionTrailIcon name="chevron-right" />
+                  </ListAction>
+                </List>
 
-                  <Section title={t(`${K}.data`)}>
-                    <ListAction accessibilityLabel={t(`${K}.export`)} onPress={runExport}>
-                      <ListActionText>{t(`${K}.export`)}</ListActionText>
-                      {exportLabel ? (
-                        <ListActionTrailingText>{exportLabel}</ListActionTrailingText>
-                      ) : null}
-                    </ListAction>
-                  </Section>
+                <Heading title={t(`${K}.shop`)} />
+                <List>
+                  <ListAction accessibilityLabel={t(`${K}.esim`)} onPress={onOpenEsim}>
+                    <ListActionText>{t(`${K}.esim`)}</ListActionText>
+                    <ListActionTrailIcon name="chevron-right" />
+                  </ListAction>
+                </List>
 
-                  <Section title={t(`${K}.help`)}>
-                    <ListAction accessibilityLabel={t(`${K}.support`)} onPress={openSupport}>
-                      <ListActionText>{t(`${K}.support`)}</ListActionText>
-                      {supportUnread > 0 ? (
-                        <ListActionTrailingText>
-                          {t(`${K}.supportUnread`, { count: supportUnread })}
-                        </ListActionTrailingText>
-                      ) : null}
-                      <ListActionTrailIcon name="chevron-right" />
-                    </ListAction>
-                  </Section>
+                <Heading title={t(`${K}.account`)} />
+                <List>
+                  <ListAction accessibilityLabel={t(`${K}.exit`)} onPress={() => setExiting(true)}>
+                    <ListActionText>{t(`${K}.exit`)}</ListActionText>
+                    <ListActionTrailIcon name="chevron-right" />
+                  </ListAction>
+                  <ListSeparator />
+                  <ListAction accessibilityLabel={t(`${K}.logout`)} onPress={onLogout}>
+                    <ListActionText>{t(`${K}.logout`)}</ListActionText>
+                    <ListActionTrailIcon name="chevron-right" />
+                  </ListAction>
+                </List>
 
-                  <View paddingX="lg">
-                    <Text size="sm" emphasis muted align="center">
-                      {t(`${K}.version`, { version: getAppVersion() })}
-                    </Text>
-                  </View>
+                <View paddingX="lg">
+                  <Separator ySpace="none" />
                 </View>
-              </Scroll>
-            </View>
+                <View paddingX="lg">
+                  <Text size="sm" muted>
+                    {t(`${K}.version`, { version: getAppVersion() })}
+                  </Text>
+                </View>
+              </View>
+            </Scroll>
           </Screen>
-        </NuriSafeAreaProvider>
+        </View>
       </Layer>
 
+      <ArkadeExitScreen visible={visible && exiting} onClose={() => setExiting(false)} />
+      {username ? (
+        <PayLinkCreateSheet
+          visible={visible && creatingPayLink}
+          onClose={() => setCreatingPayLink(false)}
+          origin={PAY_LINK_ORIGIN}
+          username={username}
+        />
+      ) : null}
+      {inviteLink ? (
+        // Your invite link and everyone who joined through it. A person opens
+        // the address book, where each of them is saved.
+        <ChoiceSheet<string>
+          visible={visible && inviting}
+          onClose={() => setInviting(false)}
+          mode="full"
+          title={t(`${K}.invite`)}
+          subtitle={inviteLink}
+          items={invitees.map((row) => ({
+            key: `user:${row.username}`,
+            label: `@${row.username}`,
+          }))}
+          footerAction={{ key: "copy", label: t(`${K}.inviteCopy`), icon: "copy" }}
+          onSelect={(key) => {
+            if (key === "copy") {
+              void copyToClipboard(inviteLink);
+              return;
+            }
+            setInviting(false);
+            onOpenAddressBook();
+          }}
+        />
+      ) : null}
       <ChoiceSheet<AppLocale>
         visible={visible && picker === "language"}
         onClose={() => setPicker(null)}
@@ -400,20 +426,39 @@ const SettingsScreen: React.FC<Props> = ({
         }}
       />
 
-      <ChoiceSheet<DisplayCurrency>
+      <ChoiceSheet<DisplayCurrency | "BTC">
         visible={visible && picker === "currency"}
         onClose={() => setPicker(null)}
         title={t(`${K}.currency`)}
         subtitle={t(`${K}.currencySubtitle`)}
+        items={[...DISPLAY_CURRENCIES, "BTC" as const].map((code) => ({
+          key: code,
+          label: t(`${K}.currency_${code}`),
+          image: code === "BTC" ? BTC_LOGO : CURRENCY_FLAGS[code],
+          ...(code === shownCurrency ? { sublabel: t(`${K}.selected`) } : {}),
+        }))}
+        onSelect={(code) => {
+          setPicker(null);
+          void balanceUnitService.setBitcoin(code === "BTC");
+          if (code !== "BTC") void homeCurrencyService.setHomeCurrency(code);
+        }}
+      />
+
+      {/* The stable the wallet holds: switching it swaps the cash into the other one. */}
+      <ChoiceSheet<DisplayCurrency>
+        visible={visible && picker === "cash"}
+        onClose={() => setPicker(null)}
+        title={t(`${K}.cashCurrency`)}
+        subtitle={t(`${K}.cashCurrencySubtitle`)}
         items={DISPLAY_CURRENCIES.map((code) => ({
           key: code,
           label: t(`${K}.currency_${code}`),
           image: CURRENCY_FLAGS[code],
-          ...(code === currency ? { sublabel: t(`${K}.selected`) } : {}),
+          ...(code === cashCurrency ? { sublabel: t(`${K}.selected`) } : {}),
         }))}
         onSelect={(code) => {
           setPicker(null);
-          void homeCurrencyService.setHomeCurrency(code);
+          if (code !== cashCurrency) onPickCashCurrency(code);
         }}
       />
     </>

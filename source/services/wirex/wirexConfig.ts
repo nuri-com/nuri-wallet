@@ -29,8 +29,9 @@ export const WIREX_ROUTES = {
   registerResult: "/register/result",
   status: "/status",
   wallet: "/wallet",
-  cardDetailsStart: "/card/details/start",
-  cardDetailsResult: "/card/details/result",
+  // Wirex user token + GetCardDetails action token for the PCI card SDK
+  // (read session + a fresh GetCardDetails signature; never card data).
+  cardSdkCredentials: "/card/sdk/credentials",
   // PIN reveal (bridge-signed, same start→sign→poll pattern as card details)
   // Issue an ADDITIONAL virtual card for an existing account. Read-session
   // gated only — no bridge/passkey approval (MCP tool: wirex_card_issue_virtual).
@@ -50,6 +51,9 @@ export const WIREX_ROUTES = {
   bankTransactions: "/bank/transactions",
   withdrawStart: "/withdraw/start",
   withdrawResult: "/withdraw/result",
+  // Swap between the card's euro and dollar balances (MCP 0.46.0 / 0.68.0).
+  fxStart: "/fx/start",
+  fxResult: "/fx/result",
   // The account's user record: the KYC'd profile (the only source of the holder
   // name) and the per-rail capabilities. Wirex serves it from what it calls the
   // physical-eligibility route; nothing about plastic is read from it.
@@ -63,6 +67,19 @@ export const WIREX_ROUTES = {
   ibanLookup: "/iban/lookup",
   sepaEstimate: "/sepa/estimate",
   sepaTransfer: "/sepa/transfer",
+  // Push to card: saved payout cards (read-session gated list + add), a quote
+  // (read-session gated), then the owner-signed transfer of that quote.
+  payoutCards: "/card/payout-cards",
+  cardTransferEstimate: "/card/transfer/estimate",
+  cardTransfer: "/card/transfer",
+  // UK bank account (sort code + account number) and sending to UK bank
+  // accounts: opening and the payee list are read-session gated, the quote too,
+  // then the owner-signed transfer of that quote.
+  ukAccountOpen: "/uk/account/open",
+  ukPayees: "/uk/payees",
+  ukTransferEstimate: "/uk/transfer/estimate",
+  ukTransfer: "/uk/transfer",
+  ukTransferPending: "/uk/transfer/pending",
 } as const;
 
 // ── Bridge callback ───────────────────────────────────────────────────

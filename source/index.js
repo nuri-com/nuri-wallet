@@ -1,9 +1,18 @@
-// Must be the very first import (react-native-gesture-handler requirement).
+// Hermes lacks String.prototype.isWellFormed, but the bundle calls it from the Bitcoin
+// signing library (Metro folds the library's presence check on the build machine). Install it
+// before any library loads. Side-effect only, so gesture-handler's first-import rule still holds.
+import "./lib/polyfills/stringIsWellFormed";
+// Must be the first library import (react-native-gesture-handler requirement).
 import "react-native-gesture-handler";
+// React Native 0.86 removed StyleSheet.absoluteFillObject, which the vendored
+// design system still reads at load. Restore it before App (and the DS) load.
+import "./lib/polyfills/styleSheetAbsoluteFillObject";
 // Web only (no-op on native): install Metro's async-bundle loader before the
 // rest of the graph evaluates, so a dependency's dynamic import() can fetch its
 // chunk instead of failing with "Requiring unknown module".
 import "./lib/web/installMetroAsyncRequire";
+// The whole app one notch larger (text and buttons); before any screen draws.
+import "./lib/ui/appScale";
 import { registerRootComponent } from "expo";
 import { getRandomBytes } from "expo-crypto";
 import "react-native-get-random-values";
@@ -14,6 +23,7 @@ import "text-encoding";
 import { installDebugLogBuffer } from "./services/logging/DebugLogBuffer";
 import { setLogLevel } from "./lib/log";
 import { installApiProxy } from "./lib/web/apiProxy";
+import { installTextFieldHints } from "./lib/web/textFieldHints";
 
 // Install early so we can ship a useful journey log via support dumps.
 installDebugLogBuffer({ maxEntries: 800, maxEntryChars: 720 });
@@ -31,6 +41,10 @@ globalThis.logLevel = setLogLevel;
 // Web (PWA) only: route backend calls through same-origin /api/* (no CORS).
 // No-op on native. Must run before any service can fire a request.
 installApiProxy();
+
+// Web (PWA) only: no contact AutoFill or autocorrect on data-entry fields.
+// No-op on native.
+installTextFieldHints();
 
 // Use require to ensure our log buffer is installed before App executes.
 const App = require("./App").default;

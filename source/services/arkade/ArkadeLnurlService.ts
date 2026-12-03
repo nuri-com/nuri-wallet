@@ -10,15 +10,22 @@
 // the Lightning receive address before Receive is opened. Public receive
 // metadata only — no secrets or assertion bytes.
 
-import { getAccountEmail } from "../../lib/accountEmail";
+import { consumePendingReferrer, getPendingReferrer } from "../../lib/referral/pendingReferrer";
+import { syncInviteContacts } from "../referral/inviteContactSync";
 import { getBitcoinAddress, getEthereumAddress } from "../../lib/secureKeyStorage";
 import { authStateManager } from "../auth/AuthStateService";
 import { EventBus } from "../events/AppEventBusService";
-import { arkadeLnurlRegister, arkadeLnurlSetProfile, arkadeLnurlStatus } from "./ArkadeApiService";
+import {
+  arkadeInfo,
+  arkadeLnurlRegister,
+  arkadeLnurlSetProfile,
+  arkadeLnurlStatus,
+} from "./ArkadeApiService";
 import {
   getArkadeWalletSummarySnapshot,
   getLastGoodArkadeWalletSummarySnapshot,
 } from "./ArkadeWalletService";
+import { receiveOwnerCredId, signEvmBindingIfUnlocked } from "./internal/evmBindingSignature";
 import { getArkadeLnurlAssertion, getOrCreateArkadeIdentity } from "./internal/identity";
 import { emitTrace } from "./internal/logging";
 import {
@@ -40,30 +47,26 @@ export {
 // Locally known payment-link profile addresses, all read without biometrics:
 // EVM + BTC from the public keychain slots, arkade from the in-memory wallet
 // summary snapshot (null until the wallet summary has loaded once).
+// Deliberately excludes partner/Wirex email so Arkade profiles stay pseudonymous.
 async function getLocalProfileAddresses(): Promise<{
   evmAddress: string | null;
   btcAddress: string | null;
   arkadeAddress: string | null;
-  email: string | null;
 }> {
   const [evmAddress, btcAddress] = await Promise.all([getEthereumAddress(), getBitcoinAddress()]);
   const summary = getArkadeWalletSummarySnapshot() || getLastGoodArkadeWalletSummarySnapshot();
-  // The account email is entered during Wirex onboarding; sync it onto the Nuri
-  // profile so it survives a reinstall/second device like the addresses do.
-  const email = evmAddress ? await getAccountEmail(evmAddress) : null;
   return {
     evmAddress,
     btcAddress,
     arkadeAddress: summary?.arkAddress ? String(summary.arkAddress).toLowerCase() : null,
-    email,
   };
 }
 
 type LnurlProfilePatch = {
   evm_address?: string;
+  evm_address_signature?: string;
   arkade_address?: string;
   btc_address?: string;
-  email?: string;
 };
 
 // The set-profile patch of locally known addresses the given status is missing
@@ -80,9 +83,6 @@ async function buildLnurlProfilePatch(status: ArkadeLnurlStatus): Promise<LnurlP
   }
   if (local.btcAddress && status.btcAddress?.toLowerCase() !== local.btcAddress) {
     patch.btc_address = local.btcAddress;
-  }
-  if (local.email && status.email?.toLowerCase() !== local.email.toLowerCase()) {
-    patch.email = local.email;
   }
   return patch;
 }
@@ -116,6 +116,63 @@ function persistVerifiedWalletUsername(status: ArkadeLnurlStatus | null | undefi
 }
 
 /**
+ * The username the server holds for this wallet now, adopted when it differs
+ * from the stored one (a server-side rename). The stored name and the cached
+ * receive status are otherwise only written at signup or on a live status read,
+ * so a renamed user would keep showing and sharing the old name. Asks the
+ * public owner lookup (credential + signer key), never a passkey. Returns the
+ * adopted username, or null when nothing changed or the lookup failed.
+ */
+export async function refreshWalletUsernameFromServer(): Promise<string | null> {
+  try {
+    const state = authStateManager.getState();
+    const keys = state.walletPublicKeys;
+    const credId = keys?.walletPasskeyCredIdB64u?.trim() || "";
+    const clientPk33 = keys?.userExternal?.trim() || "";
+    if (!credId || !clientPk33) return null;
+    const info = await arkadeInfo({
+      credIdB64u: credId,
+      credPubkeyB64u: keys?.walletPasskeyCredPubkeyB64u,
+      clientSignerPubkeyHex: clientPk33,
+    });
+    const serverName = normalizeLnurlUsername(info?.username || "");
+    const stored = normalizeLnurlUsername(state.walletUsername || "");
+    const cached = getArkadeLnurlStatusSnapshot() || (await readCachedLnurlStatus());
+    const oldName = normalizeLnurlUsername(cached?.username || "");
+    if (!serverName || (serverName === stored && (!oldName || oldName === serverName))) return null;
+    // A logout or account switch meanwhile must not get this wallet's name.
+    if (authStateManager.getState().walletPublicKeys?.walletPasskeyCredIdB64u !== credId)
+      return null;
+    if (cached && oldName && oldName !== serverName) {
+      const swapName = (value: string | null, from: string, to: string): string | null =>
+        value ? value.split(from).join(to) : value;
+      const renamed: ArkadeLnurlStatus = {
+        ...cached,
+        username: serverName,
+        lightningAddress: swapName(cached.lightningAddress, `${oldName}@`, `${serverName}@`),
+        lnurlpUrl: swapName(cached.lnurlpUrl, `/${oldName}`, `/${serverName}`),
+        callbackUrl: swapName(cached.callbackUrl, `/${oldName}`, `/${serverName}`),
+      };
+      writeCachedLnurlStatus(renamed);
+      emitLnurlStatus(renamed);
+    }
+    if (serverName !== stored) {
+      const saved = await authStateManager.setWalletUsername(serverName, credId);
+      if (!saved) return null;
+    }
+    emitTrace({
+      atMs: Date.now(),
+      op: "lnurl_status",
+      status: "username_renamed",
+      detail: `from=${stored || "n/a"} to=${serverName}`,
+    });
+    return serverName;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Like getArkadeLnurlStatusSnapshot but also tries the persisted AsyncStorage
  * cache when the in-memory singleton is empty (e.g. after process restart or
  * signOut+relogin). Use this when you want the username/address right after
@@ -137,6 +194,9 @@ export async function getArkadeLnurlStatus(
   const normalized = normalizeLnurlUsername(username || "");
   const allowPrompt = options?.allowPrompt === true;
   const reason = options?.reason || "lnurl_status";
+  // The account this read belongs to: invite contacts it finds are written only
+  // while that account is still the signed-in one.
+  const credId = authStateManager.getState().walletPublicKeys?.walletPasskeyCredIdB64u ?? null;
   const assertion = await getArkadeLnurlAssertion(reason, allowPrompt);
   if (!assertion) {
     const cached = await readCachedLnurlStatus();
@@ -159,7 +219,21 @@ export async function getArkadeLnurlStatus(
   if (status.registered && status.username) {
     // Backfill any locally known profile address the server doesn't have yet
     // (or has stale). Only fields in the patch are updated server-side.
-    const patch = await buildLnurlProfilePatch(status);
+    let patch = await buildLnurlProfilePatch(status);
+    if (patch.evm_address) {
+      // The server takes an EVM address only with its signature (#183);
+      // without an unlocked key it waits for a later sync.
+      const signature = await signEvmBindingIfUnlocked(
+        patch.evm_address,
+        receiveOwnerCredId(await getOrCreateArkadeIdentity()),
+      );
+      if (signature) {
+        patch.evm_address_signature = signature;
+      } else {
+        const { evm_address: _unsigned, ...rest } = patch;
+        patch = rest;
+      }
+    }
     if (Object.keys(patch).length > 0) {
       try {
         const profile = await arkadeLnurlSetProfile(assertion, {
@@ -173,9 +247,12 @@ export async function getArkadeLnurlStatus(
         status = {
           ...status,
           evmAddress: profile.evm_address ?? patch.evm_address ?? status.evmAddress,
+          // A new address is unproven until it is signed for.
+          evmAddressVerified:
+            profile.evm_address_verified ?? (patch.evm_address ? false : status.evmAddressVerified),
           arkadeAddress: profile.arkade_address ?? patch.arkade_address ?? status.arkadeAddress,
           btcAddress: profile.btc_address ?? patch.btc_address ?? status.btcAddress,
-          email: profile.email ?? patch.email ?? status.email,
+          email: profile.email ?? status.email,
         };
         emitTrace({
           atMs: Date.now(),
@@ -195,6 +272,12 @@ export async function getArkadeLnurlStatus(
   }
   writeCachedLnurlStatus(status);
   persistVerifiedWalletUsername(status);
+  syncInviteContacts(
+    status,
+    () =>
+      Boolean(credId) &&
+      authStateManager.getState().walletPublicKeys?.walletPasskeyCredIdB64u === credId,
+  );
   emitTrace({
     atMs: Date.now(),
     op: "lnurl_status",
@@ -262,13 +345,18 @@ export async function hydrateArkadeLnurlStatus(): Promise<void> {
   }
 }
 
+function isExpiredAuthError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("http_401") && message.includes("token expired");
+}
+
 export async function claimArkadeLnurlUsername(username: string): Promise<ArkadeLnurlStatus> {
   const normalized = normalizeLnurlUsername(username);
   if (!/^[a-z0-9](?:[a-z0-9._-]{1,30}[a-z0-9])?$/.test(normalized)) {
     throw new Error("username must be 3-32 chars [a-z0-9._-]");
   }
   const identity = await getOrCreateArkadeIdentity();
-  const [assertion, pubCtx, local] = await Promise.all([
+  const [assertion, pubCtx, local, referrer] = await Promise.all([
     identity.getPrfSigningAssertion(false, "lnurl_register"),
     identity.getSigningPublicContext(),
     // Public cached addresses (no biometrics); register the ENS/payment-link
@@ -276,6 +364,7 @@ export async function claimArkadeLnurlUsername(username: string): Promise<Arkade
     // as optional and they are backfilled via lnurl/set-profile on the next
     // status fetch once known locally.
     getLocalProfileAddresses(),
+    getPendingReferrer(),
   ]);
   emitTrace({
     atMs: Date.now(),
@@ -283,14 +372,39 @@ export async function claimArkadeLnurlUsername(username: string): Promise<Arkade
     status: "attempt",
     detail: `username=${normalized} evm=${local.evmAddress ? 1 : 0} ark=${local.arkadeAddress ? 1 : 0} btc=${local.btcAddress ? 1 : 0}`,
   });
-  await arkadeLnurlRegister(assertion, {
+  // The server takes an EVM address only with its signature (#183). Without
+  // an unlocked key the address is left out and the next profile sync adds it.
+  const evmAddressSignature = local.evmAddress
+    ? await signEvmBindingIfUnlocked(local.evmAddress, receiveOwnerCredId(identity))
+    : null;
+  const payload = {
     username: normalized,
     client_pk33: pubCtx.clientPk33,
     aggregated_pk33: pubCtx.aggregatedPk33,
-    ...(local.evmAddress ? { evm_address: local.evmAddress } : {}),
+    ...(local.evmAddress && evmAddressSignature
+      ? { evm_address: local.evmAddress, evm_address_signature: evmAddressSignature }
+      : {}),
     ...(local.arkadeAddress ? { arkade_address: local.arkadeAddress } : {}),
     ...(local.btcAddress ? { btc_address: local.btcAddress } : {}),
-  });
+    ...(referrer ? { referrer } : {}),
+  };
+  try {
+    await arkadeLnurlRegister(assertion, payload);
+  } catch (error) {
+    if (!isExpiredAuthError(error)) throw error;
+    // The reused passkey login expired on the server while the user sat on the
+    // claim screen: ask for one fresh passkey prompt and claim again (#1377).
+    emitTrace({
+      atMs: Date.now(),
+      op: "lnurl_register",
+      status: "retry",
+      detail: `username=${normalized} why=auth_expired`,
+    });
+    const fresh = await identity.getPrfSigningAssertion(true, "lnurl_register_auth_expired");
+    await arkadeLnurlRegister(fresh, payload);
+  }
+  // The invite was sent with this claim; the server kept or ignored it.
+  await consumePendingReferrer(referrer);
   emitTrace({
     atMs: Date.now(),
     op: "lnurl_register",

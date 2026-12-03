@@ -66,6 +66,11 @@ export type ArkadeRecoveryStatus = {
   backup_updated_at_ms: number;
   created_at_ms: number;
   updated_at_ms: number;
+  /**
+   * Whether the record is bound to exactly the supplied client signer key
+   * (server #173). Older servers omit it; the restore gate fails closed then.
+   */
+  client_match?: "match" | "mismatch" | "unregistered" | "unknown";
 };
 
 export type ArkadeEncryptedRecoveryBackup = {
@@ -246,6 +251,8 @@ export type ArkadeLnurlStatusResponse = {
   registered: boolean;
   lightning_address: string | null;
   evm_address?: string | null;
+  /** Whether `evm_address` is proven by its own signature (older servers omit it). */
+  evm_address_verified?: boolean;
   arkade_address?: string | null;
   btc_address?: string | null;
   email?: string | null;
@@ -255,15 +262,31 @@ export type ArkadeLnurlStatusResponse = {
   max_sendable_msat?: number;
   has_published_invoice?: boolean;
   invoice_expires_at_ms?: number;
+  /** Older servers omit both. */
+  invited_by?: string | null;
+  invitees?: Array<{ username: string; invited_at_ms: number }>;
 };
 
 export type ArkadeLnurlSetProfileResponse = {
   ok: boolean;
   username: string;
   evm_address: string | null;
+  evm_address_verified?: boolean;
   arkade_address?: string | null;
   btc_address?: string | null;
   email?: string | null;
+};
+
+export type ArkadeLnurlNamesResponse = {
+  ok: boolean;
+  /** Lowercase address -> username, null where no single user proved it. */
+  names: Record<string, string | null>;
+};
+
+export type ArkadeLnurlSearchResponse = {
+  ok: boolean;
+  /** Up to 8 usernames starting with the query, shortest first. */
+  usernames: string[];
 };
 
 export type ArkadeLnurlPendingSwap = {
@@ -853,8 +876,12 @@ export async function arkadeBootstrapClaimRegister(
     username: string;
     client_signer_pubkey: string;
     evm_address?: string;
+    /** Proves evm_address at signup (#183); see services/arkade/internal/evmBindingSignature.ts. */
+    evm_address_signature?: string;
     arkade_address?: string;
     btc_address?: string;
+    /** The inviter from an invite link; the server records it for a new user only. */
+    referrer?: string;
   },
 ): Promise<ArkadeLnurlRegisterResponse> {
   const res = await fetchWithTimeout(
@@ -876,8 +903,12 @@ export async function arkadeLnurlRegister(
     client_pk33?: string;
     aggregated_pk33?: string;
     evm_address?: string;
+    /** Proves evm_address at signup (#183); see services/arkade/internal/evmBindingSignature.ts. */
+    evm_address_signature?: string;
     arkade_address?: string;
     btc_address?: string;
+    /** The inviter from an invite link; the server records it for a new user only. */
+    referrer?: string;
   },
 ): Promise<ArkadeLnurlRegisterResponse> {
   const res = await fetchWithTimeout("lnurlRegister", buildSignerUrl("/arkade/lnurl/register"), {
@@ -909,6 +940,8 @@ export async function arkadeLnurlSetProfile(
   payload: {
     username: string;
     evm_address?: string;
+    /** personal_sign by evm_address of "nuri-evm-binding-v1:<credIdB64u>". */
+    evm_address_signature?: string;
     arkade_address?: string;
     btc_address?: string;
     email?: string;
@@ -924,6 +957,71 @@ export async function arkadeLnurlSetProfile(
     },
   );
   return parseJsonResponse<ArkadeLnurlSetProfileResponse>("lnurlSetProfile", res);
+}
+
+// Usernames for up to 100 EVM addresses, named only where one user proved the
+// address (see the server's /arkade/lnurl/names).
+export async function arkadeLnurlNames(
+  assertion: AssertionFields,
+  addresses: string[],
+): Promise<ArkadeLnurlNamesResponse> {
+  const res = await fetchWithTimeout("lnurlNames", buildSignerUrl("/arkade/lnurl/names"), {
+    method: "POST",
+    headers: buildHeaders(true),
+    body: JSON.stringify(toRequestBody(assertion, { addresses })),
+  });
+  return parseJsonResponse<ArkadeLnurlNamesResponse>("lnurlNames", res);
+}
+
+// Usernames starting with what the user typed (see the server's /arkade/lnurl/search).
+// No login: like the other by-name lookups, limited per address by the server.
+export type ArkadeLightningLimitsResponse = {
+  ok?: boolean;
+  send?: { min_sats?: number; max_sats?: number } | null;
+  receive?: { min_sats?: number; max_sats?: number } | null;
+};
+
+// The Lightning limits from the solver's live card (the server's
+// /arkade/lightning/limits). No login: they are the solver's public terms.
+export async function arkadeLightningLimits(): Promise<ArkadeLightningLimitsResponse> {
+  const res = await fetchWithTimeout(
+    "lightningLimits",
+    buildSignerUrl("/arkade/lightning/limits"),
+    {
+      method: "GET",
+      headers: buildHeaders(false),
+    },
+  );
+  return parseJsonResponse<ArkadeLightningLimitsResponse>("lightningLimits", res);
+}
+
+export type ArkadeReceiveTaggedResponse = {
+  ok: boolean;
+  receive?: { tag: string; claimed: boolean; amount_msat: number } | null;
+};
+
+// Whether the receive issued under this wallet's own tag (`name+tag@domain`)
+// has been claimed. One database read on the server, nothing else, so it can
+// be asked every few seconds.
+export async function arkadeReceiveTagged(
+  owner: ArkadeReceiveOwner,
+  tag: string,
+): Promise<ArkadeReceiveTaggedResponse> {
+  const res = await fetchWithTimeout("receiveTagged", buildSignerUrl("/arkade/receive/tagged"), {
+    method: "POST",
+    headers: buildHeaders(true),
+    body: JSON.stringify({ ...receiveOwnerBody(owner), tag }),
+  });
+  return parseJsonResponse<ArkadeReceiveTaggedResponse>("receiveTagged", res);
+}
+
+export async function arkadeLnurlSearch(query: string): Promise<ArkadeLnurlSearchResponse> {
+  const res = await fetchWithTimeout("lnurlSearch", buildSignerUrl("/arkade/lnurl/search"), {
+    method: "POST",
+    headers: buildHeaders(true),
+    body: JSON.stringify({ query }),
+  });
+  return parseJsonResponse<ArkadeLnurlSearchResponse>("lnurlSearch", res);
 }
 
 export async function arkadeLnurlPendingSwaps(

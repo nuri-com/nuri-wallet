@@ -1,4 +1,4 @@
-import { bech32 } from "bech32";
+import { bech32 } from "@scure/base";
 import { bytesToUtf8 } from "../../lib/crypto";
 import { lnurlFetchUrl } from "../../lib/web/apiProxy";
 import { log } from "../logging/LoggerService";
@@ -25,6 +25,23 @@ const lnurlResolveCache = new Map<string, { params: LnurlPayParams; expiresAt: n
 type NuriFetchInit = RequestInit & {
   __nuriSource?: string;
 };
+
+// The link answered, but not as a Lightning payment link: a web page (a bank
+// or shop payment QR is a plain web link too) or another LNURL kind. There is
+// nothing to pay there, so this is the user's input, not a fault.
+export class LnurlNotPaymentLinkError extends Error {
+  constructor(host: string | null) {
+    super(`Not a Lightning payment link${host ? ` (${host})` : ""}.`);
+    this.name = "LnurlNotPaymentLinkError";
+  }
+}
+
+export function isLnurlNotPaymentLinkError(error: unknown): error is LnurlNotPaymentLinkError {
+  return (error as { name?: unknown } | null)?.name === "LnurlNotPaymentLinkError";
+}
+
+// A 2xx body that is not JSON (an HTML page): a link that is no LNURL endpoint.
+const LNURL_NOT_JSON = "lnurl_not_json";
 
 export function normalizeLightningInput(raw: string): string {
   return String(raw || "")
@@ -57,9 +74,8 @@ export function isLnurlPaymentInput(raw: string): boolean {
 }
 
 function decodeLnurlToUrl(lnurl: string): string {
-  const decoded = bech32.decode(lnurl, 1500);
-  const bytes = bech32.fromWords(decoded.words);
-  return bytesToUtf8(Uint8Array.from(bytes));
+  const decoded = bech32.decode(lnurl as `${string}1${string}`, 1500);
+  return bytesToUtf8(bech32.fromWords(decoded.words));
 }
 
 function parseLnurlMetadata(metadata: string): { description: string | null } {
@@ -83,6 +99,20 @@ function getDomainFromUrl(url: string): string | null {
   return match?.[1] ? match[1] : null;
 }
 
+// The `reason` of an LNURL error body, or null when the body is not one
+// (HTML error page, empty, unreadable). Capped so a hostile host cannot
+// flood the log or the support dump.
+async function lnurlErrorReason(response: Response): Promise<string | null> {
+  try {
+    const json = (await response.json()) as { status?: unknown; reason?: unknown } | null;
+    if (json?.status !== "ERROR" || typeof json.reason !== "string") return null;
+    const reason = json.reason.trim();
+    return reason ? reason.slice(0, 200) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchLnurlJson(url: string): Promise<unknown> {
   // On web this becomes the same-origin /api/lnurl forwarder — the browser must
   // not connect to arbitrary LNURL hosts itself (see lib/web/apiProxy).
@@ -90,12 +120,31 @@ async function fetchLnurlJson(url: string): Promise<unknown> {
     __nuriSource: LNURL_FETCH_SOURCE,
   } as NuriFetchInit);
   if (!response.ok) {
+    // LUD-06 servers answer a refused callback (amount out of bounds, ...) with
+    // a non-2xx status AND a {status:"ERROR", reason} body. The reason is the
+    // only thing that says why, so read it before throwing (#1393).
+    const reason = await lnurlErrorReason(response);
     log(
-      `🌐 ERROR API_ERR grp=Network scope=LnurlService act=fetchLnurlJson status=${response.status} host=${getDomainFromUrl(url) || "unknown"} src=services/bitcoin/LnurlService.ts#fetchLnurlJson`,
+      `🌐 ERROR API_ERR grp=Network scope=LnurlService act=fetchLnurlJson status=${response.status} host=${getDomainFromUrl(url) || "unknown"}${reason ? ` reason=${reason.replace(/\s+/g, "_")}` : ""} src=services/bitcoin/LnurlService.ts#fetchLnurlJson`,
     );
-    throw new Error(`LNURL HTTP ${response.status}`);
+    throw new Error(
+      reason ? `LNURL HTTP ${response.status}: ${reason}` : `LNURL HTTP ${response.status}`,
+    );
   }
-  const json = await response.json();
+  let json: { status?: unknown; reason?: unknown } | null;
+  try {
+    json = await response.json();
+  } catch {
+    log(
+      `🌐 ERROR API_ERR grp=Network scope=LnurlService act=fetchLnurlJson status=not_json host=${getDomainFromUrl(url) || "unknown"} src=services/bitcoin/LnurlService.ts#fetchLnurlJson`,
+    );
+    throw Object.assign(
+      new Error(`LNURL answer from ${getDomainFromUrl(url) || "unknown"} is not JSON`),
+      {
+        code: LNURL_NOT_JSON,
+      },
+    );
+  }
   if (json?.status === "ERROR") {
     const reason = String(json?.reason || "LNURL error.");
     log(
@@ -134,9 +183,17 @@ export async function resolveLnurlPayRequest(raw: string): Promise<LnurlPayParam
     throw new Error("Invalid LNURL.");
   }
 
-  const data = (await fetchLnurlJson(url)) as Record<string, unknown> | null;
+  let data: Record<string, unknown> | null;
+  try {
+    data = (await fetchLnurlJson(url)) as Record<string, unknown> | null;
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === LNURL_NOT_JSON) {
+      throw new LnurlNotPaymentLinkError(getDomainFromUrl(url));
+    }
+    throw error;
+  }
   if (data?.tag !== "payRequest") {
-    throw new Error("Unsupported LNURL.");
+    throw new LnurlNotPaymentLinkError(getDomainFromUrl(url));
   }
 
   const minSendableMsats = Number(data?.minSendable);

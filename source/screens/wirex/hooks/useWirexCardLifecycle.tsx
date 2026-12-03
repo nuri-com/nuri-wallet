@@ -14,9 +14,9 @@
 // Wallet helper — so a screen gets one `closeAll()` for its reset path instead
 // of having to remember each of them.
 //
-// SECURITY: no card data is stored here. PAN / expiry / CVV / PIN stay inside
-// useWirexCardReveal / useWirexAppleWallet, in memory only while their sheet is
-// open, with the generation guards those hooks own. Nothing here is logged.
+// SECURITY: no card data exists in the app at all: card number, expiry and CVV
+// are drawn by Wirex's PCI SDK inside its own rows (#2070). Nothing here is
+// logged.
 //
 // .tsx rather than .ts: closing a card confirms itself with a DS Alert rendered
 // into the toast host — the sheet is gone by then and the card silently drops
@@ -24,8 +24,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, AlertIcon, useToast } from "@ds";
 import { t } from "../../../lib/i18n";
+import { mayRevealCardSecrets, withoutBlockedCardActions } from "../../../lib/wirex/accountBlocked";
 import { isWirexCardLast4 } from "../../../lib/wirex/cardActionMessage";
-import { isAwaitingReplacementCard, isWirexCardReady } from "../../../lib/wirex/cardState";
+import { isWirexCardReady, mayIssueNewCard } from "../../../lib/wirex/cardState";
 import { wirexAccountService } from "../../../services/wirex/WirexAccountService";
 import { type WirexAppleWalletState, useWirexAppleWallet } from "./useWirexAppleWallet";
 import { type WirexCardRevealState, useWirexCardReveal } from "./useWirexCardReveal";
@@ -69,18 +70,16 @@ export type WirexCardLifecycle = {
 export function useWirexCardLifecycle(snapshot: WirexCardState): WirexCardLifecycle {
   // Top-anchored, auto-dismissing DS toast (same runtime as the Copied toast).
   const toast = useToast();
-  // The details sheet's open/tab state and its card secrets, including the
-  // generation guards that keep a slow reveal from repopulating them after close.
+  // The details sheet's open/tab state and the card it shows.
   const reveal = useWirexCardReveal();
-  // Apple Wallet helper (manual add). SECURITY: PAN/expiry/CVV held in memory
-  // only while the sheet is open, cleared on close — same posture as the reveal.
+  // Apple Wallet helper (manual add), showing the card through the same SDK rows.
   const appleWallet = useWirexAppleWallet();
   // Close-attempt failure, shown only on the close confirm page. Kept here (not
   // in the service's actionError) so it can't leak into the freeze alert.
   const [closeError, setCloseError] = useState(false);
 
   const cardReady = isWirexCardReady(snapshot);
-  const awaitingReplacementCard = isAwaitingReplacementCard(snapshot);
+  const canIssueNewCard = mayIssueNewCard(snapshot);
 
   // The account's card. `cards` carries the per-card frozen flag, so prefer the
   // entry matching the service's own pick; a snapshot from an
@@ -110,21 +109,30 @@ export function useWirexCardLifecycle(snapshot: WirexCardState): WirexCardLifecy
 
   const revealCard = useCallback(async () => {
     if (!activeCard?.id || !snapshot.card?.id) return;
+    if (!mayRevealCardSecrets(snapshot.isAccountBlocked, activeCard.id)) return;
     void snapshot.silentRefetch();
     await reveal.reveal({ id: activeCard.id });
-  }, [activeCard, snapshot.card?.id, snapshot.silentRefetch, reveal.reveal]);
+  }, [
+    activeCard,
+    snapshot.card?.id,
+    snapshot.isAccountBlocked,
+    snapshot.silentRefetch,
+    reveal.reveal,
+  ]);
 
-  // Manual "Add to wallet": reveal the PAN (one biometric signing), auto-copy it
-  // so the paste is ready, and show the manual steps. Wirex has no in-app
-  // provisioning anywhere, so every platform does the same thing — copy the
-  // number and open the wallet app — and the row is offered wherever there is a
-  // usable card to add.
+  // Manual "Add to wallet": show the card in the SDK rows (one biometric
+  // signing), where the user copies the number, plus the manual steps. Wirex has
+  // no in-app provisioning anywhere, so every platform does the same thing
+  // (copy the number and open the wallet app), and the row is offered wherever
+  // there is a usable card to add.
   const openAppleWallet = useMemo<(() => void) | undefined>(() => {
     if (!cardReady) return undefined;
     const cardId = activeCard?.id;
     if (!cardId || !snapshot.card?.id) return undefined;
-    return () => void appleWallet.open(cardId);
-  }, [cardReady, activeCard?.id, snapshot.card?.id, appleWallet.open]);
+    // Adding to a wallet reveals the PAN: same gate as the reveal.
+    if (!mayRevealCardSecrets(snapshot.isAccountBlocked, cardId)) return undefined;
+    return () => appleWallet.open(cardId);
+  }, [cardReady, activeCard?.id, snapshot.card?.id, snapshot.isAccountBlocked, appleWallet.open]);
 
   const issueNewCard = useCallback(() => {
     void snapshot.issueVirtualCard().then((ok) => {
@@ -158,27 +166,30 @@ export function useWirexCardLifecycle(snapshot: WirexCardState): WirexCardLifecy
   }, [activeCard?.id, activeCard?.last4, snapshot.closeCard, reveal.close, toast]);
 
   const detailsProps = useMemo<WirexCardLifecycleDetailsProps>(
-    () => ({
-      issueBusy: snapshot.actionBusy,
-      onIssueNewCard:
-        // Withheld while an earlier issuance is unresolved: a retry signs a fresh
-        // request, and replay protection is per signature, so tapping again
-        // before the outcome is known can produce a second card.
-        (cardReady || awaitingReplacementCard) && !snapshot.issueUnresolved
-          ? issueNewCard
-          : undefined,
-      closeError,
-      onCloseCard:
-        // Offered only with the digits in hand: they are signed and verified
-        // server-side (format first — `last4_must_be_4_digits`), so a card whose
-        // last4 we can't show as four digits can't be closed.
-        activeCard?.id && isWirexCardLast4(activeCard.last4) ? closeActiveCard : undefined,
-    }),
+    () =>
+      withoutBlockedCardActions<WirexCardLifecycleDetailsProps>(
+        {
+          issueBusy: snapshot.actionBusy,
+          onIssueNewCard:
+            // Withheld while an earlier issuance is unresolved: a retry signs a fresh
+            // request, and replay protection is per signature, so tapping again
+            // before the outcome is known can produce a second card.
+            // Only with no open card left: a card next to a working one is never shown.
+            canIssueNewCard && !snapshot.issueUnresolved ? issueNewCard : undefined,
+          closeError,
+          onCloseCard:
+            // Offered only with the digits in hand: they are signed and verified
+            // server-side (format first — `last4_must_be_4_digits`), so a card whose
+            // last4 we can't show as four digits can't be closed.
+            activeCard?.id && isWirexCardLast4(activeCard.last4) ? closeActiveCard : undefined,
+        },
+        snapshot.isAccountBlocked,
+      ),
     [
+      snapshot.isAccountBlocked,
       snapshot.actionBusy,
       snapshot.issueUnresolved,
-      cardReady,
-      awaitingReplacementCard,
+      canIssueNewCard,
       closeError,
       activeCard?.id,
       activeCard?.last4,

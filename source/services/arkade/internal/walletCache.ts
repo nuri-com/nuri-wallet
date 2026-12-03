@@ -49,6 +49,7 @@ import {
   PrefetchedExpoArkProvider,
   type PatchableArkadeWallet,
 } from "./walletPatches";
+import { getArkadeExitCaptureStorage } from "./exitCapture";
 import { getArkadeStorageAdapter } from "./storageAdapter";
 import { truncateForLog, withTimeout } from "./utils";
 import type { ArkadeWallet } from "./types";
@@ -139,6 +140,7 @@ export function resetArkadeWalletCacheState(): void {
 }
 
 export async function getOrCreateWallet(): Promise<ArkadeWallet> {
+  await authStateManager.initialize();
   const configuredNodeUrl = arkadeServerConfigService.getArkadeNodeUrl().replace(/\/+$/, "");
   const walletIdentityKey = getCurrentArkadeWalletIdentityKey();
   const walletCacheKey = getCurrentArkadeWalletCacheKey(configuredNodeUrl);
@@ -259,7 +261,11 @@ export async function getOrCreateWallet(): Promise<ArkadeWallet> {
                 // per-IP 429 bursts) falls over per-call instead of pinning the
                 // wallet to a dead Esplora for its whole life.
                 onchainProvider: buildArkadeOnchainProvider(onchainEsploraUrl),
-                storage: storage as unknown as Parameters<typeof Wallet.create>[0]["storage"],
+                // Exit-branch capture (#1652 T1): every persisted VTXO keeps
+                // its unroll chain with PSBTs on this device, so an exit does
+                // not depend on the operator's indexer being up. Best-effort
+                // inside the SDK: a failed capture never fails a sync.
+                storage: { ...storage, ...getArkadeExitCaptureStorage() },
                 settlementConfig: false,
               }),
             );

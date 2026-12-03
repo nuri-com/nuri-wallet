@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from "react";
-import { InteractionManager, Keyboard, Platform } from "react-native";
+import { Keyboard, Platform } from "react-native";
+import { runWhenIdle } from "./runWhenIdle";
 
 // Anything focusable: RN TextInput or a DS TextFieldHandle. focusOnce only
 // touches focus/blur/setNativeProps, all optional-chained.
@@ -83,7 +84,7 @@ export const focusAndroidTextInput = (
 
   const interaction =
     delayMs === 0
-      ? InteractionManager.runAfterInteractions(() => {
+      ? runWhenIdle(() => {
           if (cancelled || keyboardShown) return;
           focusOnce();
           schedule(retryIntervalMs);
@@ -103,7 +104,7 @@ export const focusAndroidTextInput = (
     timers.forEach((t) => clearTimeout(t));
     keyboardSub?.remove?.();
     try {
-      interaction?.cancel?.();
+      interaction?.cancel();
     } catch {}
   };
 
