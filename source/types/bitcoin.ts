@@ -89,4 +89,6 @@ export type BitcoinSendProps = {
   onReviewDismiss?: () => void;
   /** The amount screen came up after all (something the review cannot say): the scanner can go. */
   onLeaveScanner?: () => void;
+  /** A USDC payout from Arkade has no route (swapkit #467): opens the Lightning to Onchain move. */
+  onMoveOnchainFirst?: () => void;
 };

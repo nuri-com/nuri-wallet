@@ -17,20 +17,16 @@ import { commitAndTrackV2Order } from "./SwapKitV2CommitFlow";
 import type { V2CommitConsent } from "./SwapKitV2CommitFlow";
 import { baseStableToken, type BaseStableAssetId } from "./SwapKitStableAssets";
 import { settleBindingForOrder } from "./SwapKitV2EvmRouteBinding";
-import {
-  standardEvmLoopOptions,
-  SWAPKIT_V2_EVM_DEPOSIT_CAPABILITIES,
-  SWAPKIT_V2_EVM_SOURCE_CAPABILITIES,
-} from "./SwapKitV2Executors";
-import { stableDepositFor } from "./SwapKitV2StableDeposit";
+import { standardEvmLoopOptions, SWAPKIT_V2_EVM_SOURCE_CAPABILITIES } from "./SwapKitV2Executors";
 
 const SOURCE = "services/swapkit/SwapKitV2StableToBtcService.ts";
 void SOURCE;
 
 /** The wallet's standard capability declaration for v2 quote/commit. */
 export const SWAPKIT_V2_WALLET_CAPABILITIES = SWAPKIT_V2_ACTION_KINDS.filter(
-  // Normal order flows never fund a server-named address themselves.
-  (kind) => kind !== "send_asset",
+  // Normal order flows never fund a server-named address themselves, and only
+  // the onchain BTC flow can sign a provider's Bitcoin deposit transaction.
+  (kind) => kind !== "send_asset" && kind !== "send_bitcoin_psbt",
 );
 
 export type V2StableToBtcQuote = {
@@ -69,12 +65,6 @@ function toV2Quote(option: SwapKitV2QuoteOption): V2StableToBtcQuote {
   };
 }
 
-/** send_asset is declared only by an order that installs the deposit funder. */
-const capabilitiesFor = (order: { from: string; to: string }) =>
-  stableDepositFor(order)
-    ? SWAPKIT_V2_EVM_DEPOSIT_CAPABILITIES
-    : SWAPKIT_V2_EVM_SOURCE_CAPABILITIES;
-
 /**
  * Quote the pair. The server prices ONLY options this wallet's declared
  * capabilities can finish; everything else arrives as structured unavailable.
@@ -99,7 +89,7 @@ export async function quoteV2StableToBtc(args: {
     owner,
     ...(args.settleTarget ? { settleTarget: args.settleTarget } : {}),
     refundAddress: args.refundAddress ?? owner,
-    capabilities: capabilitiesFor({ from, to: args.to }),
+    capabilities: SWAPKIT_V2_EVM_SOURCE_CAPABILITIES,
     signerClass: { evm: "eoa" },
   });
   return {
@@ -129,8 +119,6 @@ export type ExecuteV2StableToBtcArgs = {
   quotedReceive: number;
   owner: string;
   settleTarget: string;
-  /** The settle target is this wallet's own Lightning address (a move, not a send). */
-  ownLightningAddress?: boolean;
   refundAddress?: string;
   onStatus?: (text: string) => void;
   onOrderId?: (orderId: string) => void;
@@ -174,7 +162,7 @@ export async function executeV2StableToBtc(
       acceptedDeposit: String(args.quotedDeposit),
       acceptedDepositAmount: String(args.quotedDeposit),
       minimumSettleAmount: String(args.quotedReceive),
-      capabilities: capabilitiesFor({ from, to: args.to }),
+      capabilities: SWAPKIT_V2_EVM_SOURCE_CAPABILITIES,
       optionId: args.optionId,
       ...(args.quoteId ? { quoteId: args.quoteId } : {}),
       // Restart parity: persist the exact inputs the live approval ceiling is
@@ -197,7 +185,6 @@ export async function executeV2StableToBtc(
           to: args.to,
           settleTarget,
         }),
-        stableDepositFor({ from, to: args.to }),
       ),
       onOrderId: args.onOrderId,
       ...(args.consent ? { consent: args.consent } : {}),
@@ -212,7 +199,6 @@ export async function executeV2StableToBtc(
       own: {
         ...(await ownBitcoinDestinations()),
         evm: owner,
-        ...(args.ownLightningAddress ? { lightning: settleTarget } : {}),
       },
       // Pending-row surface: the wallet UI shows the in-flight spend immediately.
       pendingRow: (id) => ({

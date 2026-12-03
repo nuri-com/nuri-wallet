@@ -77,6 +77,8 @@ export function prepareDepositPsbt(params: {
   expectedRecipient: string;
   /** What the accepted funding instruction said this deposit costs the wallet, in sats. */
   acceptedDebitSats: number;
+  /** The most the funding output may carry: the deposit the user accepted. */
+  maxFundingSats?: number;
 }): PreparedDepositPsbt {
   const raw = String(params.psbt || "")
     .trim()
@@ -129,6 +131,11 @@ export function prepareDepositPsbt(params: {
   const fundingAmountSats = Number(tx.getOutput(0).amount ?? 0n);
   if (!Number.isFinite(fundingAmountSats) || fundingAmountSats <= 0) {
     throw new Error("deposit psbt has no positive funding output");
+  }
+  if (params.maxFundingSats !== undefined && fundingAmountSats > params.maxFundingSats) {
+    throw new Error(
+      `deposit psbt pays ${fundingAmountSats} sats to the deposit, more than the accepted ${params.maxFundingSats}`,
+    );
   }
 
   let totalOut = 0n;

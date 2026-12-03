@@ -111,11 +111,6 @@ export type PayTarget = {
    * after scanning.
    */
   expiresAtMs: number | null;
-  /**
-   * The SwapKit order behind a swap invoice (Lightning -> on-chain), polled so
-   * the page can say whether the money arrived. Null for a plain transfer.
-   */
-  trackOrderId?: string | null;
 };
 
 /**

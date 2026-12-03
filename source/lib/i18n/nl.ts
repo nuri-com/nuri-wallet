@@ -41,8 +41,6 @@ export const nl = {
       walletUnavailable: "Er is geen wallet geopend. Scan de QR-code of kopieer de betaalgegevens.",
       sendExactly: "Stuur precies %{amount}",
       continue: "Doorgaan",
-      orderWaiting: "Wachten op je betaling",
-      orderSettled: "Betaling ontvangen",
       anyTokenHint:
         "Stuur een geverifieerde token op Ethereum, Arbitrum, Optimism, Polygon of Gnosis naar dit adres. Bij aankomst wordt hij omgezet in euro of dollar.",
       wallet: {
@@ -1076,8 +1074,12 @@ export const nl = {
     pending: "In behandeling",
   },
   swap: {
+    // Arkade to EURC or USDC has no route for now (swapkit #467).
+    arkadeToStableUnavailable: "Verplaats eerst naar Bitcoin",
+    moveOnchainFirst: "Verplaats naar Bitcoin",
     route: {
       soon: "nog niet beschikbaar",
+      thirdParty: "Aangeboden door een externe swapaanbieder",
       showMore: "Meer tonen",
       showLess: "Minder tonen",
     },

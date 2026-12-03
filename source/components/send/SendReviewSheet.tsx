@@ -6,6 +6,7 @@
 import { View as RNView } from "react-native";
 import type { ReviewConsent, ReviewConsentState } from "../../services/auth/reviewConsent";
 import ReviewPasskeyOverlay from "./ReviewPasskeyOverlay";
+import SwapProviderNote from "./SwapProviderNote";
 import { Fragment } from "react";
 
 import {
@@ -63,6 +64,8 @@ type Props = {
   consent?: ReviewConsent | null;
   consentState?: ReviewConsentState | null;
   onConfirm: () => void;
+  /** Paid through a third-party swap: the review says who carries it out (#2115). */
+  viaSwap?: boolean;
 };
 
 export default function SendReviewSheet({
@@ -75,6 +78,7 @@ export default function SendReviewSheet({
   consent = null,
   consentState = null,
   onConfirm,
+  viaSwap = false,
 }: Props) {
   // An invoice is paid; everything else is sent (operator, 9 Nov).
   const verb = t(review.to.kind === "invoice" ? `${K}.pay` : `${K}.send`);
@@ -96,7 +100,7 @@ export default function SendReviewSheet({
         </Topbar>
       </Header>
       <Scroll>
-        <View direction="column" align="stretch" paddingTop="sm" paddingBottom="xl">
+        <View direction="column" align="stretch" gap="md" paddingTop="sm" paddingBottom="xl">
           <List>
             {rows.map((row, index) => (
               <Fragment key={row.key}>
@@ -127,6 +131,7 @@ export default function SendReviewSheet({
               </Fragment>
             ))}
           </List>
+          {viaSwap ? <SwapProviderNote /> : null}
         </View>
       </Scroll>
       <AppFooter canvas>

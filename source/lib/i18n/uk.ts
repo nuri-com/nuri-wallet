@@ -40,8 +40,6 @@ export const uk = {
       walletUnavailable: "Жоден гаманець не відкрився. Відскануй QR-код або скопіюй платіжні дані.",
       sendExactly: "Надішли рівно %{amount}",
       continue: "Продовжити",
-      orderWaiting: "Очікуємо на твій платіж",
-      orderSettled: "Платіж отримано",
       anyTokenHint:
         "Надішли на цю адресу будь-який перевірений токен в Ethereum, Arbitrum, Optimism, Polygon або Gnosis. Після надходження його буде конвертовано в євро або долари.",
       wallet: {
@@ -1063,8 +1061,12 @@ export const uk = {
     pending: "В очікуванні",
   },
   swap: {
+    // Arkade to EURC or USDC has no route for now (swapkit #467).
+    arkadeToStableUnavailable: "Спершу перемістіть у Bitcoin",
+    moveOnchainFirst: "Перемістити в Bitcoin",
     route: {
       soon: "поки недоступно",
+      thirdParty: "Надається стороннім сервісом обміну",
       showMore: "Показати більше",
       showLess: "Показати менше",
     },

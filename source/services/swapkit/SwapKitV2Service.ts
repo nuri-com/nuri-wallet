@@ -58,6 +58,11 @@ export const SWAPKIT_V2_ACTION_KINDS = [
   "arkade_intents_fund",
   "arkade_refund_material",
   "arkade_intents_refund",
+  // Contract 2.8.0: create the NEAR Intents order from the bound request.
+  "provider_order",
+  // Contract 2.8.0: sign and broadcast a provider-built Bitcoin deposit
+  // transaction unchanged (LI.FI's BTC-source rail, swapkit #466).
+  "send_bitcoin_psbt",
 ] as const;
 
 export type SwapKitV2ActionKind = (typeof SWAPKIT_V2_ACTION_KINDS)[number];

@@ -228,6 +228,8 @@ export async function sendBitcoinDepositPsbt(params: {
   /** What the accepted funding instruction said this deposit costs the wallet, in sats. The PSBT's
    * own arithmetic has to agree, and this is the figure the approval shows. */
   acceptedDebitSats: number;
+  /** The most the funding output may carry: the deposit the user accepted. */
+  maxFundingSats?: number;
   onStatus?: (status: OnchainSendStatus) => void;
   /**
    * Called with the signed transaction BEFORE it is broadcast, and awaited. The caller records it
@@ -247,6 +249,7 @@ export async function sendBitcoinDepositPsbt(params: {
       from,
       expectedRecipient: params.expectedRecipient,
       acceptedDebitSats: params.acceptedDebitSats,
+      maxFundingSats: params.maxFundingSats,
     });
 
     // The intent binds what the co-signer approves to the funding output the provider named, at the

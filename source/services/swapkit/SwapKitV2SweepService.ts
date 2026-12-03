@@ -59,8 +59,14 @@ const CLAIMABLE_SWEEP_CHAIN_IDS = SWAPKIT_SWEEP_CHAIN_IDS.filter(isSignableChain
  * normal flows): the sweep's deposit is the wallet moving its OWN detected
  * balance to the order's bound address, bounded below. */
 // The sweep offers every kind its providers use: deposit routes (1Click,
-// bitcoinvn, FixedFloat) via send_asset, LI.FI via execute_evm_call.
-const SWEEP_CAPABILITIES = ["send_asset", "execute_evm_call", "sign_typed_data"] as const;
+// FixedFloat) via send_asset, LI.FI via execute_evm_call.
+// provider_order: a NEAR Intents sweep route is created by the wallet.
+const SWEEP_CAPABILITIES = [
+  "send_asset",
+  "execute_evm_call",
+  "sign_typed_data",
+  "provider_order",
+] as const;
 
 export type SwapKitBaseCurrency = "EURC_BASE" | "USDC_BASE";
 

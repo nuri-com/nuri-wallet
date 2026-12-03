@@ -28,7 +28,7 @@ import {
 import { setV2FundingWarmup } from "./SwapKitV2FundingWarmup";
 import { getArkadeReceiveAddress } from "../arkade/ArkadeAddressService";
 import { deriveSwapKitHtlcMaterial } from "./SwapKitHtlcKeyService";
-import { approvalCeiling, decimalUnits } from "./SwapKitV2ApprovalBounds";
+import { approvalCeiling } from "./SwapKitV2ApprovalBounds";
 import { materializeSwapKitHtlcPreimage } from "./SwapKitHtlcSecretService";
 import { claimSwapKitArkadeVhtlc } from "./SwapKitArkadeVhtlcService";
 import type { SwapKitArkadeVhtlcParams } from "./SwapKitArkadeVhtlcService";
@@ -55,6 +55,11 @@ import { noteV2MoveStep } from "./SwapKitV2MoveStatus";
 import { setV2CommitRefundMaterialSource } from "./SwapKitV2CommitRefundMaterial";
 import { SwapKitV2Error } from "./SwapKitV2Service";
 import { cowSigningScheme, postCowOrder, wantsCowOrderPost } from "./SwapKitV2CowOrderPost";
+import {
+  ProviderOrderRefusedError,
+  createProviderOrder,
+  parseProviderOrderRequest,
+} from "./SwapKitV2ProviderOrder";
 
 /** Chains this wallet will EIP-712 sign on — Base (CoW) and Arbitrum. Mirrors
  * the v1 HTLC guardian's SUPPORTED_CHAIN_IDS so a bound sign_typed_data whose
@@ -184,68 +189,60 @@ export function makeV2SendAsset(options: {
   };
 }
 
-// ── send_asset (stable deposit to the provider) ─────────────────────
+// ── send_bitcoin_psbt (a provider-built Bitcoin deposit) ─────────────
 //
-// A Euro or Dollar order whose provider pays the recipient itself (a Lightning
-// address through BitcoinVN) is funded by one plain token transfer to the
-// provider's deposit address. The address is the server's, so everything else
-// is the order's own: only the order's source asset, never more than the
-// deposit the user accepted, and only through the injected sender, which moves
-// the source token and nothing a request names.
+// LI.FI's BTC-source deposit is LI.FI's own transaction: its solver matches the
+// deposit by that transaction (output order, OP_RETURN memo), so a payment the
+// wallet composes to the same address is never matched. The wallet signs it
+// with every output unchanged. Everything the server names is checked against
+// what the user accepted: the deposit is the accepted sats, the PSBT pays the
+// deposit address first and no more than that, spends only this wallet's coins,
+// and costs the wallet exactly the debit stated (shown at the approval).
 
-/** How an EVM-source order funds a provider deposit address. */
-export type SwapKitV2StableDeposit = {
-  /** The order's source asset id, e.g. "EURC_BASE". */
-  asset: string;
-  /** Transfer `amount` (decimal) of the source token to `to`; return the tx hash. */
-  send: (
-    to: `0x${string}`,
-    amount: string,
-    onBeforeBroadcast: () => Promise<void>,
-  ) => Promise<string>;
-};
-
-export function makeV2StableDepositFunder(options: {
-  deposit: SwapKitV2StableDeposit;
-  chainId: number;
-  sourceToken: `0x${string}`;
-  decimals: number;
-  /** The accepted deposit in base units: the most that may leave. */
-  ceiling: bigint;
+export function makeV2SendBitcoinPsbt(options: {
+  /** The exact sats the accepted quote bound. */
+  boundSats: number;
+  /** Validate the server-named deposit address (mainnet BTC). */
+  validateDestination: (address: string) => boolean;
+  /** Sign and broadcast `psbt` unchanged; return its txid. `onSigned` MUST be
+   * awaited before the broadcast (it records the action as STARTED). */
+  fund: (args: {
+    psbt: string;
+    to: string;
+    maxFundingSats: number;
+    debitSats: number;
+    onSigned: () => Promise<void>;
+  }) => Promise<string>;
 }) {
   return async (
     request: Record<string, unknown>,
     ctx: SwapKitV2ActionContext,
   ): Promise<{ txHash: string }> => {
-    const asset = String(request.asset || "").trim();
-    if (asset !== options.deposit.asset) {
+    if (String(request.asset || "").toUpperCase() !== "BTC") {
+      throw new SwapKitV2Error("v2 send_bitcoin_psbt is not a Bitcoin deposit");
+    }
+    const to = String(request.to || "");
+    if (!options.validateDestination(to)) {
+      throw new SwapKitV2Error("v2 send_bitcoin_psbt destination failed this flow's address check");
+    }
+    const sats = Number(request.amountBaseUnits);
+    if (!Number.isSafeInteger(sats) || sats !== options.boundSats) {
       throw new SwapKitV2Error(
-        `v2 send_asset asset ${asset || "(empty)"} is not this order's ${options.deposit.asset}`,
+        `v2 send_bitcoin_psbt binds ${String(request.amountBaseUnits)} sats; the accepted quote was ${options.boundSats}`,
       );
     }
-    const contract = String(request.tokenContract || "").trim();
-    if (contract && contract.toLowerCase() !== options.sourceToken.toLowerCase()) {
-      throw new SwapKitV2Error("v2 send_asset token is not this order's source token");
+    const debitSats = Number(request.psbtDebitSats);
+    if (!Number.isSafeInteger(debitSats) || debitSats <= 0) {
+      throw new SwapKitV2Error("v2 send_bitcoin_psbt states no wallet debit");
     }
-    if (request.chainId != null && String(request.chainId).trim() !== "") {
-      if (Number(request.chainId) !== options.chainId) {
-        throw new SwapKitV2Error("v2 send_asset chain is not this order's source chain");
-      }
-    }
-    const to = String(request.to || "").trim();
-    if (!/^0x[0-9a-fA-F]{40}$/.test(to) || /^0x0{40}$/.test(to)) {
-      throw new SwapKitV2Error("v2 send_asset deposit address is not an EVM address");
-    }
-    const amount = String(request.amount || "").trim();
-    const units = decimalUnits(amount, options.decimals);
-    if (units === null) throw new SwapKitV2Error("v2 send_asset amount is missing or not exact");
-    if (units > options.ceiling) {
-      throw new SwapKitV2Error("v2 send_asset exceeds the accepted deposit");
-    }
-    // STARTED at the broadcast boundary: a crash after the transfer left is
-    // never replayed as a second funding, a refusal before it stays retryable.
-    const txHash = await options.deposit.send(to as `0x${string}`, amount, async () => {
-      await ctx.markStarted?.();
+    const txHash = await options.fund({
+      psbt: String(request.psbt || ""),
+      to,
+      maxFundingSats: sats,
+      debitSats,
+      onSigned: async () => {
+        await ctx.markStarted?.();
+      },
     });
     return { txHash };
   };
@@ -852,6 +849,7 @@ const EVM_SOURCE_FORBIDDEN_KINDS = [
   "pay_lightning_invoice",
   "arkade_send",
   "arkade_intents_fund",
+  "send_bitcoin_psbt",
 ] as const;
 
 /** Capabilities an EVM-source order may advertise — exactly the kinds it can
@@ -862,19 +860,12 @@ export const SWAPKIT_V2_EVM_SOURCE_CAPABILITIES = SWAPKIT_V2_ACTION_KINDS.filter
     kind !== "send_asset" && !(EVM_SOURCE_FORBIDDEN_KINDS as readonly string[]).includes(kind),
 );
 
-/** The same, plus send_asset: for an order that installs the deposit funder. */
-export const SWAPKIT_V2_EVM_DEPOSIT_CAPABILITIES = SWAPKIT_V2_ACTION_KINDS.filter(
-  (kind) => !(EVM_SOURCE_FORBIDDEN_KINDS as readonly string[]).includes(kind),
-);
-
 export function standardEvmLoopOptions(
   chainId: number,
   acceptedDeposit: number,
   decimals: number,
   sourceToken: `0x${string}`,
   settle: SwapKitV2SettleBinding | null,
-  /** Set only for an order funded by a transfer to the provider's deposit address. */
-  deposit?: SwapKitV2StableDeposit,
 ): { executors: SwapKitV2Executors; allowedEvmChains: readonly number[] } {
   if (!/^0x[0-9a-fA-F]{40}$/.test(String(sourceToken || ""))) {
     // Without the source token nothing can be bound to the route; an unbound
@@ -891,15 +882,6 @@ export function standardEvmLoopOptions(
     route: { chainId, sourceToken, settle },
   });
   for (const kind of EVM_SOURCE_FORBIDDEN_KINDS) delete executors[kind];
-  if (deposit) {
-    executors.send_asset = makeV2StableDepositFunder({
-      deposit,
-      chainId,
-      sourceToken,
-      decimals,
-      ceiling: approvalCeiling(acceptedDeposit, decimals),
-    });
-  }
   return { executors, allowedEvmChains: [chainId] };
 }
 
@@ -918,6 +900,34 @@ export function makeRecoveryOnlyV2Executors(): SwapKitV2Executors {
     arkade_refund_material: executeV2ArkadeRefundMaterial,
     arkade_intents_refund: executeV2ArkadeIntentsRefund,
   };
+}
+
+/**
+ * provider_order (contract 2.8.0): create the NEAR Intents order
+ * from the request the server bound, so the server never places a user's
+ * order. Moves no money; the server reads the order back and binds it before it
+ * hands out the funding action. A provider refusal is final for this order.
+ */
+export async function executeV2ProviderOrder(
+  request: Record<string, unknown>,
+): Promise<{ providerOrderId: string }> {
+  let parsed: ReturnType<typeof parseProviderOrderRequest>;
+  try {
+    parsed = parseProviderOrderRequest(request);
+  } catch (error) {
+    throw new SwapKitV2Error(
+      `v2 provider_order refused: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  try {
+    return await createProviderOrder(parsed);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof ProviderOrderRefusedError) {
+      throw new SwapKitV2Error(message, { code: "provider_refused" });
+    }
+    throw new SwapKitV2Error(`v2 provider order failed: ${message}`, { retryable: true });
+  }
 }
 
 export function makeStandardV2Executors(options?: {
@@ -968,6 +978,8 @@ export function makeStandardV2Executors(options?: {
     // OWN funds home after a timelock, never funding a server-named address.
     arkade_refund_material: executeV2ArkadeRefundMaterial,
     arkade_intents_refund: executeV2ArkadeIntentsRefund,
+    // Creates the provider order the server built; moves no money.
+    provider_order: executeV2ProviderOrder,
   };
 }
 

@@ -18,6 +18,7 @@ import { paymentTimed, paymentTimingMark } from "../../lib/paymentTiming";
 import { getCacheValue, setCacheValue } from "../balance/TransactionCacheService";
 import { noteV2MovePaid } from "./SwapKitV2MoveStatus";
 import { backgroundTimeSupported, holdBackgroundTime } from "../../lib/backgroundTime";
+import { parseDepositReport, reportProviderDeposit } from "./SwapKitV2ProviderOrder";
 import {
   type SwapKitV2Action,
   type SwapKitV2OrderId,
@@ -51,6 +52,13 @@ export type SwapKitV2Executors = {
    * order flows must fail closed on send_asset (the wallet never sends funds
    * to a server-named address without a flow-owned funder). */
   send_asset?: (
+    request: Record<string, unknown>,
+    ctx: SwapKitV2ActionContext,
+  ) => Promise<{ txHash: string }>;
+  /** Sign and broadcast the provider's own Bitcoin deposit transaction with
+   * every output unchanged; return its txid. Only the onchain BTC flow
+   * provides this. */
+  send_bitcoin_psbt?: (
     request: Record<string, unknown>,
     ctx: SwapKitV2ActionContext,
   ) => Promise<{ txHash: string }>;
@@ -112,6 +120,13 @@ export type SwapKitV2Executors = {
     request: Record<string, unknown>,
     ctx: SwapKitV2ActionContext,
   ) => Promise<{ arkTxid: string }>;
+  /** Create the provider order from the bound request (contract 2.8.0) and
+   * return its id. No money moves; the server binds the order before it hands
+   * out the funding action. */
+  provider_order?: (
+    request: Record<string, unknown>,
+    ctx: SwapKitV2ActionContext,
+  ) => Promise<{ providerOrderId: string }>;
 };
 
 export type SwapKitV2ActionContext = {
@@ -393,6 +408,24 @@ export function validateSendAsset(request: Record<string, unknown>): void {
     throw new SwapKitV2Error("v2 send_asset has an invalid amount.");
   }
   if (!asString(request.to)) throw new SwapKitV2Error("v2 send_asset is missing its destination.");
+}
+
+/** send_bitcoin_psbt: the provider's PSBT, its deposit address and amount, and
+ * the wallet debit the PSBT is checked against. */
+export function validateSendBitcoinPsbt(request: Record<string, unknown>): void {
+  if (asString(request.asset).toUpperCase() !== "BTC") {
+    throw new SwapKitV2Error("v2 send_bitcoin_psbt is not a Bitcoin deposit.");
+  }
+  if (!/^[1-9]\d*$/.test(asString(request.amountBaseUnits))) {
+    throw new SwapKitV2Error("v2 send_bitcoin_psbt has an invalid amount.");
+  }
+  if (!asString(request.to))
+    throw new SwapKitV2Error("v2 send_bitcoin_psbt is missing its destination.");
+  if (!asString(request.psbt))
+    throw new SwapKitV2Error("v2 send_bitcoin_psbt is missing its PSBT.");
+  if (!/^[1-9]\d*$/.test(asString(request.psbtDebitSats))) {
+    throw new SwapKitV2Error("v2 send_bitcoin_psbt states no wallet debit.");
+  }
 }
 
 // ── Evidence journal (replay safety) ────────────────────────────────
@@ -826,6 +859,16 @@ async function executeV2Action(
       if (!executors.send_asset) throw missing();
       validateSendAsset(request);
       const { txHash } = await executors.send_asset(request, ctx);
+      // The wallet tells the provider about its own deposit (contract 2.8.0).
+      // Best effort and not awaited: the provider also finds it by itself.
+      const report = parseDepositReport(request);
+      if (report) void reportProviderDeposit(report, txHash);
+      return { txHash, result: { actionId: ctx.actionId, txHash } };
+    }
+    case "send_bitcoin_psbt": {
+      if (!executors.send_bitcoin_psbt) throw missing();
+      validateSendBitcoinPsbt(request);
+      const { txHash } = await executors.send_bitcoin_psbt(request, ctx);
       return { txHash, result: { actionId: ctx.actionId, txHash } };
     }
     case "execute_evm_call": {
@@ -888,6 +931,11 @@ async function executeV2Action(
       validateArkadeIntentsRefund(request);
       const { arkTxid } = await executors.arkade_intents_refund(request, ctx);
       return { txHash: arkTxid, result: { actionId: ctx.actionId, arkTxid } };
+    }
+    case "provider_order": {
+      if (!executors.provider_order) throw missing();
+      const { providerOrderId } = await executors.provider_order(request, ctx);
+      return { result: { actionId: ctx.actionId, providerOrderId } };
     }
     default:
       // A kind we do not recognise is a genuinely new signing primitive.

@@ -41,8 +41,6 @@ export const it = {
       walletUnavailable: "Nessun wallet si è aperto. Scansiona il QR o copia i dati di pagamento.",
       sendExactly: "Invia esattamente %{amount}",
       continue: "Continua",
-      orderWaiting: "In attesa del tuo pagamento",
-      orderSettled: "Pagamento ricevuto",
       anyTokenHint:
         "Invia a questo indirizzo qualsiasi token verificato su Ethereum, Arbitrum, Optimism, Polygon o Gnosis. All'arrivo viene convertito in euro o dollari.",
       wallet: {
@@ -1073,8 +1071,12 @@ export const it = {
     pending: "In attesa",
   },
   swap: {
+    // Arkade to EURC or USDC has no route for now (swapkit #467).
+    arkadeToStableUnavailable: "Prima sposta su Bitcoin",
+    moveOnchainFirst: "Sposta su Bitcoin",
     route: {
       soon: "non ancora disponibile",
+      thirdParty: "Fornito da un servizio di swap di terze parti",
       showMore: "Mostra altro",
       showLess: "Mostra meno",
     },

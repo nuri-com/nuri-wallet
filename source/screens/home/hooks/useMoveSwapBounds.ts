@@ -13,10 +13,8 @@ export function useMoveSwapBounds(pair: {
   from?: SwapAssetId | undefined;
   to?: SwapAssetId | undefined;
   sendSource?: "arkade" | "onchain" | undefined;
-  /** The recipient's other Bitcoin rail: the move is possible if either takes it. */
-  alternativeTo?: SwapAssetId | undefined;
 }): SwapAmountBounds | null {
-  const { from, to, sendSource, alternativeTo } = pair;
+  const { from, to, sendSource } = pair;
   const [bounds, setBounds] = useState<SwapAmountBounds | null>(null);
   useEffect(() => {
     setBounds(null);
@@ -26,7 +24,6 @@ export function useMoveSwapBounds(pair: {
       from,
       to,
       ...(sendSource ? { sendSource } : {}),
-      ...(alternativeTo ? { alternative: { to: alternativeTo } } : {}),
     })
       .then((next) => {
         if (live) setBounds(next);
@@ -35,6 +32,6 @@ export function useMoveSwapBounds(pair: {
     return () => {
       live = false;
     };
-  }, [from, to, sendSource, alternativeTo]);
+  }, [from, to, sendSource]);
   return bounds;
 }

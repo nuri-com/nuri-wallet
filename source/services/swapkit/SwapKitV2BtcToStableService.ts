@@ -27,6 +27,7 @@ import { wirexService } from "../wirex/WirexService";
 // on-chain funding leg would throw "Requiring unknown module" on the PWA.
 import {
   preflightOnchainSendFromMusig2,
+  sendBitcoinDepositPsbt,
   sendBitcoinOnchainFromMusig2,
 } from "../bitcoin/OnchainSendService";
 import {
@@ -36,7 +37,11 @@ import {
   type SwapKitV2QuoteResponse,
   quoteSwapKitV2,
 } from "./SwapKitV2Service";
-import { makeStandardV2Executors, makeV2SendAsset } from "./SwapKitV2Executors";
+import {
+  makeStandardV2Executors,
+  makeV2SendAsset,
+  makeV2SendBitcoinPsbt,
+} from "./SwapKitV2Executors";
 import type { SwapKitV2Executors } from "./SwapKitV2ActionService";
 import { commitAndTrackV2Order } from "./SwapKitV2CommitFlow";
 import type { V2CommitConsent } from "./SwapKitV2CommitFlow";
@@ -71,9 +76,15 @@ export type BtcSendSource = "arkade" | "onchain";
 // Nor execute_evm_call: no BTC→stable order can reconstruct an exact EVM
 // route, and an unbound raw call is refused rather than signed. Every live
 // corridor funds with send_asset, pay_lightning_invoice or Arkade Intents.
-const BTC_TO_STABLE_CAPABILITIES = SWAPKIT_V2_ACTION_KINDS.filter(
-  (kind) => kind !== "sign_typed_data" && kind !== "execute_evm_call",
-);
+// send_bitcoin_psbt only for the onchain rail: it is the one wallet that can
+// sign a provider's Bitcoin deposit transaction (LI.FI, swapkit #466).
+const btcToStableCapabilities = (rail: string) =>
+  SWAPKIT_V2_ACTION_KINDS.filter(
+    (kind) =>
+      kind !== "sign_typed_data" &&
+      kind !== "execute_evm_call" &&
+      (kind !== "send_bitcoin_psbt" || rail === BTC_ONCHAIN_ASSET),
+  );
 
 export type V2BtcToStableQuote = {
   optionId: string;
@@ -204,7 +215,7 @@ export async function quoteV2BtcToStable(args: {
     owner,
     settleTarget,
     refundAddress: args.refundAddress,
-    capabilities: BTC_TO_STABLE_CAPABILITIES,
+    capabilities: btcToStableCapabilities(args.rail),
     signerClass: btcToStableSignerClass(args.rail),
   });
   return {
@@ -317,7 +328,7 @@ export async function executeV2BtcToStable(
       // and never overwrites them with a later execution value.
       acceptedDepositAmount: String(amountBtc),
       minimumSettleAmount: args.settleExact ?? String(args.quotedReceiveStable),
-      capabilities: BTC_TO_STABLE_CAPABILITIES,
+      capabilities: btcToStableCapabilities(args.rail),
       optionId: args.optionId,
       ...(args.quoteId ? { quoteId: args.quoteId } : {}),
       ...(args.destination === "external" ? {} : { destination: args.destination }),
@@ -398,7 +409,7 @@ export function buildBtcToStableExecutorsFromSpec(spec: {
   sendSource?: "arkade" | "onchain" | null;
 }): SwapKitV2Executors {
   // No EVM authority: nothing here can bind a raw call to an exact route, so
-  // the set carries none (see BTC_TO_STABLE_CAPABILITIES). `expectedUsdc`
+  // the set carries none (see btcToStableCapabilities). `expectedUsdc`
   // stays in the persisted spec for older rows; it no longer arms anything.
   void spec.expectedUsdc;
   const executors = makeStandardV2Executors({});
@@ -432,6 +443,26 @@ export function buildBtcToStableExecutorsFromSpec(spec: {
           toAddress: address,
           amountSats: sats,
           onBeforeBroadcast,
+        });
+        return String(payment.txid || "");
+      },
+    });
+    // LI.FI's deposit is its own transaction: signed with every output
+    // unchanged, from the same MuSig2 wallet, behind the same passkey approval
+    // (which states the full debit). STARTED is written once it is signed and
+    // before it is broadcast.
+    executors.send_bitcoin_psbt = makeV2SendBitcoinPsbt({
+      boundSats,
+      validateDestination: (address) => isValidBitcoinAddressMainnet(address),
+      fund: async ({ psbt, to, maxFundingSats, debitSats, onSigned }) => {
+        const payment = await sendBitcoinDepositPsbt({
+          psbt,
+          expectedRecipient: to,
+          acceptedDebitSats: debitSats,
+          maxFundingSats,
+          onSigned: async () => {
+            await onSigned();
+          },
         });
         return String(payment.txid || "");
       },

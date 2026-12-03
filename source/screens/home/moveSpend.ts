@@ -4,52 +4,22 @@
 // that has to fit, fees included. An UNPRICED move normally spends exactly the
 // typed amount, because the two rails are one asset and the transfer is plain.
 //
-// arkade → onchain is the exception, and it is unpriced. Above the Lightning
-// ceiling it is a collaborative exit, which costs the operator's exit fees.
-// Between the corridor floor and that ceiling it runs over bitcoinvn: the provider charges its spread on top of what
-// the recipient gets, and paying that invoice funds an Arkade Intents lockup
-// which charges again. Gating on the typed amount let a Max move pass the
-// sheet and fail after the user had confirmed. Below the floor the corridor
-// does not serve the move at all, and `moveTransferBounds` refuses it there.
-//
-// The send screen reserves the same headroom for a Bitcoin-address recipient.
-// Both entry points have to agree, or one accepts an amount the other refuses.
-//
-// The spread and fee constants are duplicated rather than imported: their
-// modules pull in the Arkade SDK and React Native sources, which cannot be
-// loaded in a unit test. `moveSpend.contract.test.ts` imports the real ones and
-// asserts these still match, so the copies cannot drift unnoticed. The floor is
-// read live from its dependency-free store, because it moves with the BTC price.
+// arkade -> onchain is the exception, and it is unpriced: it is a collaborative
+// exit (offboard) for every amount (swapkit #467), which costs the operator's
+// exit fees on top. The send screen reserves the same for a Bitcoin-address
+// recipient; both entry points have to agree.
 
-import { maxAmountForSpend } from "../../lib/bitcoin/maxAmountForSpend";
-import { getArkadeLightningLimits } from "../../services/arkade/internal/lightningLimitsStore";
-import { getLightningToBitcoinMinSats } from "../../services/swapkit/LightningToBitcoinLimits";
 import type { SwapAmountBounds } from "../../services/swapkit/SwapAmountBounds";
-
-/** Mirror of LIGHTNING_TO_BITCOIN_SPREAD_MULTIPLIER. */
-export const MOVE_CORRIDOR_SPREAD_MULTIPLIER = 1.025;
-/** Mirror of the Arkade Intents fee: 30 bps, minimum 5 sats. */
-const INTENTS_FEE_BPS = 30;
-const INTENTS_FEE_MIN_SATS = 5;
-
-function withIntentsFee(sats: number): number {
-  return sats + Math.max(INTENTS_FEE_MIN_SATS, Math.ceil((sats * INTENTS_FEE_BPS) / 10_000));
-}
 
 export type MoveSpendInput = {
   /** Sats the user typed, expressed on the source side. */
   sourceAmount: number;
   /** The accepted quote's spend, when this move has a price. */
   quotedSendAmount?: number | null;
-  /** Rail keys, so only the corridor pair reserves corridor headroom. */
+  /** Rail keys, so only arkade -> onchain reserves the exit's fees. */
   fromKey?: string | null;
   toKey?: string | null;
-  /** The corridor floor in sats; the live store's figure when omitted. */
-  corridorMinSats?: number;
-  /** The corridor ceiling (the live Lightning send maximum). Above it the move
-   * leaves Arkade by a collaborative exit; the live store's figure when omitted. */
-  lightningMaxSats?: number;
-  /** What that exit takes out of Arkade for an amount, or null while its cost
+  /** What the exit takes out of Arkade for an amount, or null while its cost
    * is unknown (the exit re-checks before the passkey). */
   exitSpend?: ((sats: number) => number) | null;
 };
@@ -73,31 +43,23 @@ export function moveSourceAmount(input: {
   return Math.round(typed * scale) === Math.round(available * scale) ? available : typed;
 }
 
-/** Whether an arkade -> onchain move of `sats` leaves by a collaborative exit:
- * above the Lightning ceiling the corridor cannot carry it. */
-export function moveExits(
-  sats: number,
-  fromKey?: string | null,
-  toKey?: string | null,
-  lightningMaxSats: number = getArkadeLightningLimits().send.maxSats,
-): boolean {
-  return fromKey === "arkade" && toKey === "onchain" && sats > lightningMaxSats;
+/** Whether a move leaves Arkade by a collaborative exit: every arkade -> onchain move. */
+export function moveExits(fromKey?: string | null, toKey?: string | null): boolean {
+  return fromKey === "arkade" && toKey === "onchain";
 }
 
 /**
- * The bounds of a move that has no quote to state them. arkade -> onchain is
- * paid over the Lightning corridor up to the Arkade Lightning ceiling and by a
- * collaborative exit above it, so only the corridor's floor binds it. Without
- * it a figure below the floor passed the sheet and failed only after the order
- * was committed. Any other unpriced pair states no band.
+ * The bounds of a move that has no quote to state them. arkade -> onchain is a
+ * collaborative exit, bound below by the operator's offboard floor
+ * (`offboardMinSats`, read live). Any other unpriced pair states no band.
  */
 export function moveTransferBounds(
-  fromKey?: string | null,
-  toKey?: string | null,
-  corridorMinSats: number = getLightningToBitcoinMinSats(),
+  fromKey: string | null | undefined,
+  toKey: string | null | undefined,
+  offboardMinSats: number,
 ): SwapAmountBounds | null {
-  if (fromKey !== "arkade" || toKey !== "onchain") return null;
-  return { min: corridorMinSats, max: null };
+  if (!moveExits(fromKey, toKey)) return null;
+  return { min: offboardMinSats, max: null };
 }
 
 /**
@@ -115,8 +77,8 @@ export function moveReservesOnchainFee(fromKey?: string | null, toKey?: string |
 
 /**
  * Whether the Move sheet must state the Arkade source less the node's VTXO
- * floor. Every move out of Arkade is an offchain send (the swap's deposit, or
- * the corridor's lockup) whose change has to stay at or above that floor, so
+ * floor. Every move out of Arkade spends VTXOs (the swap's deposit, or the
+ * collaborative exit) whose change has to stay at or above that floor, so
  * the whole balance minus less than the floor cannot go out. Stating the raw
  * balance let a move pass the sheet and be refused with "Max N available"
  * after the order was open (#1709). Same figure the send screen states.
@@ -154,28 +116,20 @@ export function startMoveArkFloorRead(input: {
 
 /**
  * The largest amount the source can be TYPED for, given what it may spend.
- * arkade -> onchain spends the corridor's spread plus the lockup fee on top
- * of the typed figure, so the most that can be typed is below the balance.
- * Above the Lightning ceiling it exits, and the exit's maximum is stated (the
- * whole balance net of its fees, no change to reserve): it wins whenever it is
- * above the ceiling. Every other move spends what was typed (or what its quote
- * states).
+ * arkade -> onchain exits, and the exit's maximum is stated (the whole balance
+ * net of its fees, no change to reserve). Every other move spends what was
+ * typed (or what its quote states).
  */
 export function moveSourceCeiling(input: {
   available: number | null | undefined;
   fromKey?: string | null;
   toKey?: string | null;
-  lightningMaxSats?: number;
   exitMaxSats?: number | null;
 }): number | null {
   const { available, fromKey, toKey, exitMaxSats } = input;
   if (available == null) return null;
-  if (fromKey !== "arkade" || toKey !== "onchain") return available;
-  const lightningMaxSats = input.lightningMaxSats ?? getArkadeLightningLimits().send.maxSats;
-  if (exitMaxSats != null && exitMaxSats > lightningMaxSats) return exitMaxSats;
-  return maxAmountForSpend(available, (sats) =>
-    withIntentsFee(Math.ceil(sats * MOVE_CORRIDOR_SPREAD_MULTIPLIER)),
-  );
+  if (!moveExits(fromKey, toKey)) return available;
+  return exitMaxSats ?? available;
 }
 
 /**
@@ -186,12 +140,6 @@ export function moveSpendAmount(input: MoveSpendInput): number {
   const quoted = Number(input.quotedSendAmount);
   // A price on the table always wins: it is the real cost, already grossed.
   if (Number.isFinite(quoted) && quoted > 0) return quoted;
-  if (input.fromKey !== "arkade" || input.toKey !== "onchain") return typed;
-  // Above the Lightning ceiling the move exits: the exit's fees, not the corridor's.
-  if (moveExits(typed, input.fromKey, input.toKey, input.lightningMaxSats)) {
-    return input.exitSpend ? input.exitSpend(typed) : typed;
-  }
-  // Below the floor the corridor is not offered, so no corridor fee applies.
-  if (typed < (input.corridorMinSats ?? getLightningToBitcoinMinSats())) return typed;
-  return withIntentsFee(Math.ceil(typed * MOVE_CORRIDOR_SPREAD_MULTIPLIER));
+  if (!moveExits(input.fromKey, input.toKey)) return typed;
+  return input.exitSpend ? input.exitSpend(typed) : typed;
 }

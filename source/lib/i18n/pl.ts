@@ -42,8 +42,6 @@ export const pl = {
         "Nie otworzył się żaden portfel. Zeskanuj kod QR albo skopiuj dane płatności.",
       sendExactly: "Wyślij dokładnie %{amount}",
       continue: "Dalej",
-      orderWaiting: "Czekamy na twoją płatność",
-      orderSettled: "Płatność otrzymana",
       anyTokenHint:
         "Wyślij na ten adres dowolny zweryfikowany token z Ethereum, Arbitrum, Optimism, Polygon lub Gnosis. Po dotarciu zostanie zamieniony na euro lub dolary.",
       wallet: {
@@ -1074,8 +1072,12 @@ export const pl = {
     pending: "W toku",
   },
   swap: {
+    // Arkade to EURC or USDC has no route for now (swapkit #467).
+    arkadeToStableUnavailable: "Najpierw przenieś na Bitcoin",
+    moveOnchainFirst: "Przenieś na Bitcoin",
     route: {
       soon: "jeszcze niedostępne",
+      thirdParty: "Realizowane przez zewnętrznego dostawcę wymiany",
       showMore: "Pokaż więcej",
       showLess: "Pokaż mniej",
     },

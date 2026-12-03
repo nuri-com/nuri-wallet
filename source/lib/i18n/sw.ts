@@ -36,8 +36,6 @@ export const sw = {
       walletUnavailable: "Hakuna pochi iliyofunguka. Changanua QR au nakili maelezo ya malipo.",
       sendExactly: "Tuma %{amount} kamili",
       continue: "Endelea",
-      orderWaiting: "Tunasubiri malipo yako",
-      orderSettled: "Malipo yamepokelewa",
       anyTokenHint:
         "Tuma tokeni yoyote iliyothibitishwa kwenye Ethereum, Arbitrum, Optimism, Polygon au Gnosis kwenda anwani hii. Itabadilishwa kuwa euro au dola ikifika.",
       wallet: {
@@ -1069,8 +1067,12 @@ export const sw = {
     pending: "Inasubiri",
   },
   swap: {
+    // Arkade to EURC or USDC has no route for now (swapkit #467).
+    arkadeToStableUnavailable: "Hamisha kwenda Bitcoin kwanza",
+    moveOnchainFirst: "Hamisha kwenda Bitcoin",
     route: {
       soon: "bado haipatikani",
+      thirdParty: "Inatolewa na mtoa huduma wa kubadilisha wa nje",
       showMore: "Onyesha zaidi",
       showLess: "Onyesha kidogo",
     },

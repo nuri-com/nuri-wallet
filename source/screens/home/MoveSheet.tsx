@@ -40,6 +40,7 @@ import {
   Topbar,
   TopbarTitle,
   TopbarTrailing,
+  Text,
   View,
 } from "@ds";
 import AmountKeypad from "../../components/AmountKeypad";
@@ -80,11 +81,13 @@ import {
 } from "../../services/auth/reviewConsent";
 import { usePreparedReview } from "../../components/send/usePreparedReview";
 import ReviewPasskeyOverlay from "../../components/send/ReviewPasskeyOverlay";
+import SwapProviderNote from "../../components/send/SwapProviderNote";
+import SwapRouteChoices from "../../components/SwapRouteChoices";
+import { swapRouteCardDetail } from "../../lib/formatting";
 import type { SwapQuote } from "../../services/swapkit/SwapContract";
 import { useMoveSwapBounds } from "./hooks/useMoveSwapBounds";
-import { useLightningToBitcoinMinSats } from "./hooks/useLightningToBitcoinMinSats";
+import { useArkadeOffboardMinSats } from "./hooks/useArkadeOffboardMinSats";
 import { swapBoundBlock } from "../../services/swapkit/SwapAmountBounds";
-import { useArkadeLightningLimits } from "../../services/arkade/lightningLimits";
 import { useArkadeExitCost } from "../../services/arkade/arkadeExitCost";
 import { exitMaxSats, exitSpendSats } from "../../services/arkade/internal/exitCost";
 import AppFooter from "../../components/AppFooter";
@@ -138,8 +141,6 @@ export type SwapRail = {
    * to — the other one.
    */
   settleAddress?: string;
-  /** The same recipient's address on another Bitcoin rail, priced alongside. */
-  settleAlternative?: { asset: SwapAssetId; address: string };
   /**
    * Which of the app's own balances this rail IS, for a swap that settles on it.
    * The address alone tells the durable order nothing about whose figure needs
@@ -247,6 +248,8 @@ type Props = {
   presetAmount?: number;
   /** A send to someone the user named on the way in: saved as a contact once it went out. */
   saveContact?: SaveContactOffer | null;
+  /** Arkade to EURC or USDC has no route (swapkit #467): opens the Lightning to Onchain move. */
+  onMoveOnchainFirst?: () => void;
 };
 
 const MoveSheet: React.FC<Props> = ({
@@ -277,6 +280,7 @@ const MoveSheet: React.FC<Props> = ({
   exactReceive,
   presetAmount,
   saveContact,
+  onMoveOnchainFirst,
 }) => {
   // Which side the keypad is typing into. The other side shows its value small
   // in its own row.
@@ -506,23 +510,19 @@ const MoveSheet: React.FC<Props> = ({
   // dust, and no "1 > 0.995018" refusal of the figure the sheet itself showed.
   const typedSourceAmount =
     focus === "from" ? parsedAmount : (counterValue(parsedAmount, focus) ?? 0);
-  // arkade -> onchain runs over the corridor up to the live Lightning send
-  // ceiling, re-read each time the sheet opens, and exits above it at the
-  // operator's live exit fees.
-  const lightningMaxSats = useArkadeLightningLimits(visible).send.maxSats;
+  // arkade -> onchain is a collaborative exit at the operator's live exit fees.
   const exitCost = useArkadeExitCost(visible && from?.key === "arkade" && to?.key === "onchain");
   const exitAddress = to?.key === "onchain" ? to.settleAddress : undefined;
   const exitSpend =
     exitCost && exitAddress ? (sats: number) => exitSpendSats(sats, exitAddress, exitCost) : null;
   const exitMax = exitCost && exitAddress ? exitMaxSats(exitAddress, exitCost) : null;
   // The most the source can be typed for. arkade -> on-chain carries the
-  // corridor's spread and the lockup fee on top (or the exit's fees above the
-  // ceiling), so it states that figure and not the balance it spends from (#1709).
+  // exit's fees on top, so it states the exit's maximum and not the balance it
+  // spends from (#1709).
   const sourceCeiling = moveSourceCeiling({
     available: from?.available,
     fromKey: from?.key,
     toKey: to?.key,
-    lightningMaxSats,
     exitMaxSats: exitMax,
   });
   const sourceAmount =
@@ -530,31 +530,27 @@ const MoveSheet: React.FC<Props> = ({
       ? moveSourceAmount({ typed: typedSourceAmount, available: sourceCeiling, whole: from.whole })
       : typedSourceAmount;
   const hasAmount = sourceAmount > 0;
-  // The Lightning corridor's floor follows the BTC price: re-read on each open.
-  const corridorMinSats = useLightningToBitcoinMinSats(visible);
+  // The operator's offboard floor, re-read on each open.
+  const offboardMinSats = useArkadeOffboardMinSats(visible && from?.key === "arkade");
   // Measured on the SOURCE side whichever side was typed in: the figure the
   // keypad holds may be the destination's, and it is the source balance that
   // has to cover the move. It reads the rail's spendable balance — settled,
   // too-fresh and preconfirmed alike — so a freshly settled wallet is no longer
   // reported as empty here, which is why this gate is safe to state again.
   // What the move actually SPENDS, which is not always what was typed: a
-  // corridor that funds a lockup carries a fee on top, and its quote states
-  // that figure. arkade → on-chain has no quote at all yet still runs over the
-  // corridor above its floor, so the reservation is worked out in `moveSpend`
-  // — the same headroom the send screen reserves for a Bitcoin recipient.
+  // quote states its own figure, and arkade -> on-chain (no quote) carries the
+  // exit's fees, worked out in `moveSpend`, as the send screen does.
   const spendAmount = moveSpendAmount({
     sourceAmount,
     quotedSendAmount: swap.selectedQuote?.sendAmount,
     fromKey: from?.key,
     toKey: to?.key,
-    corridorMinSats,
-    lightningMaxSats,
     exitSpend,
   });
   // An exit is bounded by what it can deliver (the whole balance net of its
   // fees, spending everything so no change floor applies), not by the source
   // figure, which holds that floor back.
-  const exitsNow = moveExits(sourceAmount, from?.key, to?.key, lightningMaxSats);
+  const exitsNow = moveExits(from?.key, to?.key);
   const overBalance =
     exitsNow && exitSpend
       ? !Number.isFinite(spendAmount) || (exitMax !== null && sourceAmount > exitMax)
@@ -564,6 +560,10 @@ const MoveSheet: React.FC<Props> = ({
   // rail may not hold, so the CTA waits for the read instead of guessing.
   const unknownBalance = from != null && from.available == null;
   const pairChosen = !!from && !!to && from.key !== to.key && pairOpen(from.key, to.key);
+  // Arkade to EURC or USDC (the wallet, the card or someone's address) has no
+  // route for now (swapkit #467): the note stands instead of a quote.
+  const arkadeToStable =
+    from?.key === "arkade" && !!to?.asset && !["BTC", "BTC_LN", "BTC_ARKADE"].includes(to.asset);
   // The pair's route bounds, known BEFORE any price: an amount below every
   // route's minimum (or above every maximum) says so on the button instead of
   // pricing a move nothing will take. Transfers and unknown bounds: no block.
@@ -573,19 +573,19 @@ const MoveSheet: React.FC<Props> = ({
     from: priced ? from?.asset : undefined,
     to: priced ? to?.asset : undefined,
     sendSource: from?.sendSource,
-    alternativeTo: priced ? to?.settleAlternative?.asset : undefined,
   });
-  // A transfer has no quote, but arkade -> onchain still carries the corridor's
-  // floor (above the ceiling it exits, so no maximum binds it).
+  // A transfer has no quote, but arkade -> onchain carries the offboard floor.
   const boundBlock = swapBoundBlock(
     sourceAmount,
-    priced ? bounds : moveTransferBounds(from?.key, to?.key, corridorMinSats),
+    priced ? bounds : moveTransferBounds(from?.key, to?.key, offboardMinSats),
   );
   // Prices are on the table: the keypad steps aside for them, and the button
   // means "run this one" instead of "price it".
   const quoting = swap.quotes !== null;
 
-  // The best runnable price is the one reviewed: no route to pick.
+  // The best runnable price is preselected; with more than one runnable route
+  // the review offers the rest behind "Show more", and the pick is what is
+  // prepared and committed (#2115).
   const selectedQuote = swap.selectedQuote;
   // Confirmed and running: the review's button is its pending circle until the
   // passkey and the order (or the transfer) are done; then the screen closes.
@@ -765,7 +765,16 @@ const MoveSheet: React.FC<Props> = ({
   };
 
   const next = () => {
-    if (!from || !to || !pairChosen || !hasAmount || overBalance || unknownBalance || boundBlock)
+    if (
+      !from ||
+      !to ||
+      !pairChosen ||
+      !hasAmount ||
+      overBalance ||
+      unknownBalance ||
+      boundBlock ||
+      arkadeToStable
+    )
       return;
     // No exchange, no price: the ends that no swap engine names are transfers,
     // and the caller moves those. The two bitcoin wallets share ONE asset, so
@@ -785,14 +794,6 @@ const MoveSheet: React.FC<Props> = ({
       ...(exactReceive !== undefined ? { exactReceive } : {}),
       ...(from.sendSource ? { sendSource: from.sendSource } : {}),
       ...(to.settleAddress ? { settleTarget: to.settleAddress } : {}),
-      ...(to.settleAlternative
-        ? {
-            alternative: {
-              to: to.settleAlternative.asset,
-              settleTarget: to.settleAlternative.address,
-            },
-          }
-        : {}),
       ...(to.settleKind ? { destination: to.settleKind } : {}),
     });
   };
@@ -813,17 +814,19 @@ const MoveSheet: React.FC<Props> = ({
 
   // A named bound replaces the generic line: "Minimum 10 000 sats" tells the
   // user what to change, "No route right now" does not.
-  const ctaLabel = swap.noRoute
-    ? swap.noRouteReason || t("screen.MoveSheet.noRoute")
-    : from && to && !pairOpen(from.key, to.key)
-      ? t("screen.MoveSheet.pairUnavailable", { from: from.label, to: to.label })
-      : boundBlock && from
-        ? t(boundBlock.kind === "min" ? "swap.cta.minimum" : "swap.cta.maximum", {
-            value: railAmount(boundBlock.value, from.key),
-          })
-        : overBalance
-          ? t("screen.SepaAmountConfirmationModal.insufficientHint")
-          : t("component.SendReviewSheet.review");
+  const ctaLabel = arkadeToStable
+    ? t(onMoveOnchainFirst ? "swap.moveOnchainFirst" : "swap.arkadeToStableUnavailable")
+    : swap.noRoute
+      ? swap.noRouteReason || t("screen.MoveSheet.noRoute")
+      : from && to && !pairOpen(from.key, to.key)
+        ? t("screen.MoveSheet.pairUnavailable", { from: from.label, to: to.label })
+        : boundBlock && from
+          ? t(boundBlock.kind === "min" ? "swap.cta.minimum" : "swap.cta.maximum", {
+              value: railAmount(boundBlock.value, from.key),
+            })
+          : overBalance
+            ? t("screen.SepaAmountConfirmationModal.insufficientHint")
+            : t("component.SendReviewSheet.review");
   const ctaDisabled =
     !pairChosen ||
     !hasAmount ||
@@ -832,6 +835,7 @@ const MoveSheet: React.FC<Props> = ({
     // returns immediately on an over-balance amount, so the CTA has to say so.
     overBalance ||
     boundBlock !== null ||
+    arkadeToStable ||
     swap.noRoute;
 
   // The review is open while prices are on the table or a transfer is held.
@@ -858,8 +862,11 @@ const MoveSheet: React.FC<Props> = ({
       live = false;
     };
   }, [btcSubject]);
+  // An exit is prepared only once the review states its cost: it is bound to
+  // exactly that debit, never sent unpriced.
+  const btcPriced = !moveExits(from?.key, to?.key) || btcCost !== null;
   const preparedBtc = usePreparedReview({
-    active: visible && btcTransfer,
+    active: visible && btcTransfer && btcPriced,
     subject: btcSubject,
     start: (armed) => runTransfer(armed),
     onGiveUp: () => setTransferReview(false),
@@ -909,6 +916,29 @@ const MoveSheet: React.FC<Props> = ({
       ? `${exactReceive === undefined && to.whole ? "\u2248 " : ""}${railAmount(gotValue, to.key)}`
       : null;
   const gotTail = to && gotValue !== null ? homeValue(gotValue, to.key) : null;
+  // Only runnable routes are offered: a route that cannot run is no choice.
+  const routeChoices = (swap.quotes ?? [])
+    .filter((quote) => quote.executable)
+    .map((quote) => ({
+      id: quote.id,
+      // A payment request receives the same everywhere; what differs is the cost.
+      label:
+        exactReceive !== undefined && from
+          ? railAmount(quote.sendAmount, from.key)
+          : to
+            ? railAmount(quote.receiveAmount, to.key)
+            : "",
+      sublabel: swapRouteCardDetail({
+        path: quote.path,
+        providers: quote.providers,
+        etaSeconds: quote.etaSeconds,
+      }),
+    }));
+  // Carried out by a third-party swap: every priced move, and Arkade to
+  // Onchain below the exit ceiling (the Lightning corridor). The exit and
+  // Onchain to Arkade are no swap.
+  const viaSwap =
+    reviewPriced || (btcTransfer && from?.key === "arkade" && to?.key === "onchain" && !exitsNow);
   const reviewRows: { key: string; label: string; text: string; suffix?: string | null }[] = [
     ...(reviewTo && (reviewTo.name || reviewTo.detail)
       ? [
@@ -926,9 +956,8 @@ const MoveSheet: React.FC<Props> = ({
           {
             key: "get",
             label: t("screen.MoveSheet.youGet"),
-            // Lightning to Onchain is quoted by the swap service: about. An
-            // exit above the Lightning ceiling delivers the amount exactly.
-            text: `${from.key === "arkade" && !moveExits(sourceAmount, from.key, to.key, lightningMaxSats) ? "\u2248 " : ""}${railAmount(btcCost.receiveSats, to.key)}`,
+            // The exit delivers the amount exactly.
+            text: railAmount(btcCost.receiveSats, to.key),
             suffix: homeValue(btcCost.receiveSats, to.key),
           },
           {
@@ -1037,13 +1066,20 @@ const MoveSheet: React.FC<Props> = ({
         </View>
       </Scroll>
       <AppFooter>
+        {arkadeToStable ? (
+          <Text size="sm" muted align="center">
+            {t("swap.arkadeToStableUnavailable")}
+          </Text>
+        ) : null}
         {/* Pricing: the button waits with its pending circle; the review rises once the price is in. */}
         <Button
           size="lg"
           variant="solid"
           accent="lilac"
-          disabled={ctaDisabled || swap.busy !== null}
-          onPress={next}
+          disabled={
+            arkadeToStable && onMoveOnchainFirst ? false : ctaDisabled || swap.busy !== null
+          }
+          onPress={arkadeToStable && onMoveOnchainFirst ? onMoveOnchainFirst : next}
         >
           {swap.busy !== null ? <ButtonIcon name="spinner" /> : null}
           <ButtonText>
@@ -1086,6 +1122,17 @@ const MoveSheet: React.FC<Props> = ({
                 </Fragment>
               ))}
             </List>
+            {viaSwap ? <SwapProviderNote /> : null}
+            {quoting && routeChoices.length > 1 ? (
+              <SwapRouteChoices
+                options={routeChoices}
+                selectedId={swap.selectedId}
+                // Confirmed: the reviewed route is the one running.
+                onSelect={(id) => {
+                  if (!pending) swap.selectQuote(id);
+                }}
+              />
+            ) : null}
           </View>
         </Scroll>
         <AppFooter canvas>
@@ -1097,7 +1144,7 @@ const MoveSheet: React.FC<Props> = ({
               disabled={
                 pending ||
                 preparing ||
-                (btcTransfer && preparedBtc.preparing) ||
+                (btcTransfer && (!btcPriced || preparedBtc.preparing)) ||
                 (quoting ? !swap.selectedQuote?.executable : false)
               }
               accessibilityLabel={verb}
@@ -1119,12 +1166,12 @@ const MoveSheet: React.FC<Props> = ({
               }}
             >
               {/* Being prepared says so; confirmed is the bare pending circle. */}
-              {pending || preparing || (btcTransfer && preparedBtc.preparing) ? (
+              {pending || preparing || (btcTransfer && (!btcPriced || preparedBtc.preparing)) ? (
                 <ButtonIcon name="spinner" />
               ) : null}
               {pending ? null : (
                 <ButtonText>
-                  {preparing || (btcTransfer && preparedBtc.preparing)
+                  {preparing || (btcTransfer && (!btcPriced || preparedBtc.preparing))
                     ? t("component.SendReviewSheet.preparing")
                     : verb}
                 </ButtonText>

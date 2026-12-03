@@ -68,7 +68,6 @@ import { createArkadeLightningInvoice } from "../../services/arkade/ArkadeLightn
 import { groupCount } from "../../lib/formatting";
 import type { SwapAssetId } from "../../services/swapkit/SwapContract";
 import {
-  BTC_LIGHTNING_ASSET,
   BTC_ONCHAIN_ASSET,
   EURC_BASE_TOKEN,
   USDC_BASE_TOKEN,
@@ -104,7 +103,6 @@ import { BASE_CHAIN_ID, BASE_EURC, BASE_USDC } from "../../config/network";
 // and each network's own logo for the rest. All eight are 512px RGBA circles
 // bleeding to the edge, so one row cannot sit differently from the next. PNG
 // because the DS avatar takes an image source, and RN's Image cannot render SVG.
-const LIGHTNING_LOGO = require("../../assets/rails/lightning.png");
 // The card's two faces have a logo each — the same Visa mark over the currency's
 // own flag. The plain mark stays on the board row, where the card is one thing.
 const SEPA_LOGO = require("../../assets/rails/sepa.png");
@@ -135,12 +133,7 @@ import {
 import { exitSpendSats } from "../../services/arkade/internal/exitCost";
 import { moveExits } from "./moveSpend";
 import { arkadeSendableSats } from "../../services/arkade/internal/sendMinimums";
-import {
-  prefetchArkadeToBitcoinQuote,
-  sendArkadeToBitcoinViaLightning,
-} from "../../services/swapkit/SwapKitV2ArkadeToBtcService";
 import { estimateOnchainSendFeeSats } from "../../services/bitcoin/OnchainSendService";
-import { whenV2MovePaid } from "../../services/swapkit/SwapKitV2MoveStatus";
 import type { ReviewConsent } from "../../services/auth/reviewConsent";
 import { EventBus } from "../../services/events/AppEventBusService";
 import { useWirexCard } from "../wirex/hooks/useWirexCard";
@@ -360,8 +353,6 @@ type SendSwapTarget = {
   address: string;
   fiat: "EUR" | "USD" | null;
   asset: SwapAssetId;
-  /** The recipient's Lightning address, priced beside their onchain one. */
-  alternative?: { asset: SwapAssetId; address: string };
   /** A payment request: exactly this arrives (sats for Bitcoin). */
   exactReceive?: number;
 };
@@ -1218,8 +1209,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       return true;
     }
     // Paid in a currency the recipient has no address for: swapped on the way,
-    // into Bitcoin (to an onchain or a Lightning address), or into the stable
-    // they asked for (else the main currency).
+    // into Bitcoin (to an onchain address), or into the stable they asked for
+    // (else the main currency).
     // An address on another network is paid in that network's stable (#1783).
     const settleAsset = route.kind === "swap-to-stable" ? route.settleAsset : undefined;
     const fiat: "EUR" | "USD" | null =
@@ -1241,13 +1232,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       fiat,
       asset:
         fiat === null
-          ? route.kind === "swap-to-lightning"
-            ? BTC_LIGHTNING_ASSET
-            : BTC_ONCHAIN_ASSET
+          ? BTC_ONCHAIN_ASSET
           : (settleAsset ?? (fiat === "USD" ? USDC_BASE_TOKEN.asset : EURC_BASE_TOKEN.asset)),
-      ...(route.kind === "swap-to-bitcoin" && route.lightningAddress
-        ? { alternative: { asset: BTC_LIGHTNING_ASSET, address: route.lightningAddress } }
-        : {}),
     });
     setMoveLock("to");
     setMoveSources(null);
@@ -2263,32 +2249,22 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       if (!(amount > 0)) return null;
       if (swapFrom === "arkade" && swapTo === "onchain") {
         const toAddress = addressSnapshot.musig2Address.trim();
-        // Above the Lightning ceiling the move is a collaborative exit: the
-        // amount arrives exactly and the operator's exit fees come on top.
-        if (toAddress && moveExits(amount, swapFrom, swapTo)) {
-          reviewedExitRef.current = null;
-          const exitCost = await readArkadeExitCost();
-          const debitSats = exitCost ? exitSpendSats(amount, toAddress, exitCost) : Number.NaN;
-          if (!Number.isFinite(debitSats)) return null;
-          reviewedExitRef.current = { sats: amount, debitSats };
-          return { receiveSats: amount, feeSats: debitSats - amount };
-        }
-        const owner = (evmAddress || "").trim();
-        if (!toAddress || !owner) return null;
-        const cost = await prefetchArkadeToBitcoinQuote({ toAddress, sats: amount, owner });
-        return cost
-          ? {
-              receiveSats: cost.receiveSats,
-              feeSats: Math.max(0, cost.sendSats - cost.receiveSats),
-            }
-          : null;
+        // A collaborative exit: the amount arrives exactly and the operator's
+        // exit fees come on top.
+        reviewedExitRef.current = null;
+        if (!toAddress) return null;
+        const exitCost = await readArkadeExitCost();
+        const debitSats = exitCost ? exitSpendSats(amount, toAddress, exitCost) : Number.NaN;
+        if (!Number.isFinite(debitSats)) return null;
+        reviewedExitRef.current = { sats: amount, debitSats };
+        return { receiveSats: amount, feeSats: debitSats - amount };
       }
       if (swapFrom === "onchain" && swapTo === "arkade") {
         return { receiveSats: amount, feeSats: await estimateOnchainSendFeeSats() };
       }
       return null;
     },
-    [swapFrom, swapTo, addressSnapshot.musig2Address, evmAddress],
+    [swapFrom, swapTo, addressSnapshot.musig2Address],
   );
 
   const confirmSwap = useCallback(
@@ -2321,25 +2297,25 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
           onSafeToLeave,
         ).then(() => "transferred" as const);
       }
-      // Bitcoin ↔ Bitcoin is not a swap — the two rails share one asset. Moving
+      // Bitcoin ↔ Bitcoin is not a swap: the two rails share one asset. Moving
       // arkade → on-chain is the SAME operation as sending arkade to an external
       // Bitcoin address, only the destination is this wallet's own MuSig2
-      // address: route it Lightning→Bitcoin up to the live Lightning send
-      // ceiling, and above it by a collaborative exit (the operator charges a
-      // fee for fresh coins instead of refusing them). The reverse direction
-      // still boards straight to the arkade boarding address.
-      if (swapFrom === "arkade" && swapTo === "onchain") {
+      // address: a collaborative exit (swapkit #467; the operator charges a fee
+      // for fresh coins instead of refusing them). The reverse direction still
+      // boards straight to the arkade boarding address.
+      if (moveExits(swapFrom, swapTo)) {
         const sats = Math.max(0, Math.trunc(sourceAmount));
         const toAddress = addressSnapshot.musig2Address.trim();
-        if (sats > 0 && toAddress && moveExits(sats, swapFrom, swapTo)) {
+        // No more than the review's total for exactly this amount, and never
+        // an exit the review did not price.
+        const reviewed = reviewedExitRef.current;
+        if (sats > 0 && toAddress && reviewed?.sats === sats) {
           return withCardTransferPill(
             () =>
               offboardArkadeToOnchain({
                 toAddress,
                 amountSats: sats,
-                // No more than the review's total for exactly this amount.
-                maxDebitSats:
-                  reviewedExitRef.current?.sats === sats ? reviewedExitRef.current.debitSats : null,
+                maxDebitSats: reviewed.debitSats,
                 ...(consent ? { onBeforeBroadcast: () => consent.whenConfirmed() } : {}),
               }),
             null,
@@ -2352,33 +2328,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
             },
           ).then(() => "transferred" as const);
         }
-        const owner = (evmAddress || "").trim();
-        if (!(sats > 0) || !toAddress || !owner) return "unhandled";
-        if (consent) {
-          // Prepared under the review: the order exists but shows and holds
-          // nothing, and its funding waits for the tap. The order's own pill
-          // carries it after that; the review lets go once the wallet's part
-          // is out (or after the cap), as a Bitcoin send's does.
-          const { orderId } = await sendArkadeToBitcoinViaLightning({
-            toAddress,
-            sats,
-            owner,
-            consent: { given: consent.given },
-          });
-          await consent.whenConfirmed();
-          await Promise.race([
-            whenV2MovePaid(orderId),
-            new Promise<void>((resolve) => setTimeout(resolve, 180_000)),
-          ]);
-          return "transferred";
-        }
-        // Up to the ceiling, route Lightning→Bitcoin. runTransfer closes the sheet snappy
-        // and owns failure recovery; this resolves once the order is committed.
-        return withCardTransferPill(
-          () => sendArkadeToBitcoinViaLightning({ toAddress, sats, owner }),
-          null,
-          { preparing: true, handedOff: () => true },
-        ).then(() => "transferred" as const);
+        return "unhandled";
       }
       if (swapFrom === "onchain" && swapTo === "arkade") {
         const sats = Math.max(0, Math.trunc(sourceAmount));
@@ -2556,21 +2506,10 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       ...(rail.key === "onchain" && addressSnapshot.musig2Address
         ? { settleAddress: addressSnapshot.musig2Address }
         : {}),
-      // Into Lightning the boarding address always works; the wallet's own
-      // Lightning address is priced beside it and arrives at once when the
-      // amount fits (#1934).
+      // Into Lightning a swap settles onchain to the boarding address (no
+      // provider swaps into the wallet's own Lightning address, swapkit #467).
       ...(rail.key === "arkade" && addressSnapshot.currentAddress
-        ? {
-            settleAddress: addressSnapshot.currentAddress,
-            ...(username
-              ? {
-                  settleAlternative: {
-                    asset: BTC_LIGHTNING_ASSET,
-                    address: nuriLightningAddress(username),
-                  },
-                }
-              : {}),
-          }
+        ? { settleAddress: addressSnapshot.currentAddress }
         : {}),
     };
   };
@@ -2936,21 +2875,14 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
                   .map(toMoveRail),
                 {
                   key: SEND_RECIPIENT_RAIL,
-                  // A Lightning address reads as a name, so it is shown whole.
-                  label:
-                    sendSwap.recipient.person?.name ??
-                    (sendSwap.asset === BTC_LIGHTNING_ASSET
-                      ? sendSwap.address
-                      : shortAddress(sendSwap.address)),
+                  label: sendSwap.recipient.person?.name ?? shortAddress(sendSwap.address),
                   image: sendSwap.recipient.person
                     ? contactAvatar({
                         label: sendSwap.recipient.person.name,
                         nuriUsername: sendSwap.recipient.person.nuriUsername,
                       })
                     : sendSwap.fiat === null
-                      ? sendSwap.asset === BTC_LIGHTNING_ASSET
-                        ? LIGHTNING_LOGO
-                        : BTC_LOGO
+                      ? BTC_LOGO
                       : sendSwap.fiat === "USD"
                         ? USD_FLAG
                         : EUR_FLAG,
@@ -2959,7 +2891,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
                   whole: sendSwap.fiat === null,
                   asset: sendSwap.asset,
                   settleAddress: sendSwap.address,
-                  ...(sendSwap.alternative ? { settleAlternative: sendSwap.alternative } : {}),
                   settleKind: "external" as const,
                 },
               ]
@@ -3016,6 +2947,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         railAmount={swapRailAmount}
         counterValue={swapCounterValue}
         onConfirm={confirmSwap}
+        // Arkade to EURC or USDC has no route (swapkit #467): the plain Lightning to Onchain move.
+        onMoveOnchainFirst={() => openLockedMove("arkade", "onchain", "to", ["arkade", "onchain"])}
         prepareBitcoinMove={prepareBitcoinMove}
         onExecuted={({ quote, execution, saveToken: executedToken }) => {
           // A swap on the way to someone the user named: they are saved now.
@@ -3594,6 +3527,10 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         onLeaveScanner={() => {
           setBtcOverScanner(false);
           closeScanner();
+        }}
+        onMoveOnchainFirst={() => {
+          closeBtcSend();
+          openLockedMove("arkade", "onchain", "to", ["arkade", "onchain"]);
         }}
         onSendSuccess={(payload) => {
           // The send's own status pill reports it.

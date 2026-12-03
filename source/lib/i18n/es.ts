@@ -35,8 +35,6 @@ export const es = {
       openWallet: "Abrir en cartera Bitcoin",
       walletUnavailable: "No se abrió ninguna cartera. Escanea el QR o copia los datos de pago.",
       sendExactly: "Envía exactamente %{amount}",
-      orderWaiting: "Esperando tu pago",
-      orderSettled: "Pago recibido",
       anyTokenHint:
         "Envía cualquier token verificado en Ethereum, Arbitrum, Optimism, Polygon o Gnosis a esta dirección. Se convierte en euros o dólares al llegar.",
       wallet: {
@@ -1073,8 +1071,12 @@ export const es = {
     pending: "Pendiente",
   },
   swap: {
+    // Arkade to EURC or USDC has no route for now (swapkit #467).
+    arkadeToStableUnavailable: "Primero mueve a Bitcoin",
+    moveOnchainFirst: "Mover a Bitcoin",
     route: {
       soon: "aún no disponible",
+      thirdParty: "Ofrecido por un proveedor de swap externo",
       showMore: "Mostrar más",
       showLess: "Mostrar menos",
     },

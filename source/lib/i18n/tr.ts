@@ -40,8 +40,6 @@ export const tr = {
       walletUnavailable: "Hiçbir cüzdan açılmadı. QR kodunu tara veya ödeme bilgilerini kopyala.",
       sendExactly: "Tam olarak %{amount} gönder",
       continue: "Devam et",
-      orderWaiting: "Ödemen bekleniyor",
-      orderSettled: "Ödeme alındı",
       anyTokenHint:
         "Ethereum, Arbitrum, Optimism, Polygon veya Gnosis üzerindeki doğrulanmış herhangi bir tokeni bu adrese gönder. Ulaştığında euro veya dolara çevrilir.",
       wallet: {
@@ -1060,8 +1058,12 @@ export const tr = {
     pending: "Bekliyor",
   },
   swap: {
+    // Arkade to EURC or USDC has no route for now (swapkit #467).
+    arkadeToStableUnavailable: "Önce Bitcoin'e taşı",
+    moveOnchainFirst: "Bitcoin'e taşı",
     route: {
       soon: "henüz kullanılamıyor",
+      thirdParty: "Üçüncü taraf bir takas sağlayıcısı tarafından sunulur",
       showMore: "Daha fazla göster",
       showLess: "Daha az göster",
     },

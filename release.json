@@ -1,14 +1,19 @@
 {
   "schema_version": 1,
-  "source_sha": "133871ee0414ec2396b1fb55246e1c48371e8b6b",
-  "release_id": "pwa-133871ee0414",
+  "source_sha": "9db3307575a0d48f5b5bd6693ee09621caa3dee8",
+  "release_id": "pwa-9db3307575a0",
   "app_version": "0.116.1",
   "origin": "https://app.nuri.com",
   "files": [
     {
-      "path": "_expo/static/js/web/index-46c5b2dc71f33fa6f5caa692fea49369.js",
-      "bytes": 10444096,
-      "sha256": "d4187f71a1a12922d745982061f1376d86059b5b618d52a1009afa49f1bec824"
+      "path": "_expo/static/js/web/index-2de4d2dd0c009b08776ba3030eeb1dd7.js",
+      "bytes": 10435966,
+      "sha256": "6129119eeb89edc6e8c287fd8324b204dbdb182e024066bd01a4460c2e7512fe"
+    },
+    {
+      "path": "_expo/static/js/web/index-3ab3145f7f84fe2af755675324b6adc9.js",
+      "bytes": 8065,
+      "sha256": "f03cd2788e2cd9cccbffe7ec32e4dde5025cf485aa676569f538de4da4db1d71"
     },
     {
       "path": "_expo/static/js/web/index-53b4c2d8b0091564491fa330518074fb.js",
@@ -16,34 +21,29 @@
       "sha256": "0a6b1b059d941c0c8e2208ca13fd5d4488e09b30de8b99cd33f5dd71aa73973b"
     },
     {
-      "path": "_expo/static/js/web/index-6dd9823a721480d51698b48d6cbf28dd.js",
-      "bytes": 709,
-      "sha256": "98b3adef042f67f03fe0bd356d4a2100cc790a7ef84ba83280caba0ebdfb96d3"
-    },
-    {
       "path": "_expo/static/js/web/index-8a5db13597b221da28eb5ec470eef7f7.js",
       "bytes": 8065,
       "sha256": "934078727e3e86a6335fdcaf2ed1e9e7ee902345623f3f40ac9050d5f8c54c2b"
     },
     {
-      "path": "_expo/static/js/web/index-8d46d90c6264eddd2fc61a56d04ef0d5.js",
-      "bytes": 8065,
-      "sha256": "15339f22c0a04a1730864698085f3e553d6d335eb0115e4eabf510fe9be01f5c"
+      "path": "_expo/static/js/web/index-ebf989d38058fe4f6721a1c904d8eb48.js",
+      "bytes": 709,
+      "sha256": "f90dfd149938003f426e5a30d1dde221a9df6cb92f507dc6a9b838ad88b83e46"
     },
     {
-      "path": "_expo/static/js/web/mine-463a1002c8b00284cb66be11f10ad58c.js",
+      "path": "_expo/static/js/web/mine-2e3fee8e57eb3fad4462a6b21389ee55.js",
       "bytes": 3568,
-      "sha256": "628fe55e15b90e3f973a950927344186feff4f92ad9404ebdf715881d3788bcc"
+      "sha256": "237985d2d790172639538fa988922674d1389f796bbffbc449cf3c3cca1e1e36"
     },
     {
-      "path": "_expo/static/js/web/native-51479ac4b281fbac24208b5e52c30958.js",
+      "path": "_expo/static/js/web/native-a2e5047f55c400c55ce9e701cd64ba92.js",
       "bytes": 620,
-      "sha256": "743727deea8f26fe5dbbadb9524db42124563f94cf03cf5f97cc1a175dd58f4a"
+      "sha256": "3bdc685e675249effa36be4d20cdba44c123a65331d88235cfbd53aee75078a2"
     },
     {
-      "path": "_expo/static/js/web/nostr-3b8fe67e3d71dabb370a6b3787e2feb5.js",
+      "path": "_expo/static/js/web/nostr-dbd50125ab45be1c584125467f0aee6f.js",
       "bytes": 186288,
-      "sha256": "d641d241e75a0c204192ae7f4d35f29734e99baa9339ca3829d66c3775c417e9"
+      "sha256": "6cf300be83aa28b22bf5a242fa4e9bea9d45cbc6788ec5459f8e4f6d61e5ffa4"
     },
     {
       "path": "assets/assets/Harriet-v2-Display-Thin.cb5859be63e7e2505ec0f6aeacffe6c6.ttf",
@@ -458,7 +458,7 @@
     {
       "path": "deployment.json",
       "bytes": 665,
-      "sha256": "ece0e36dbde6638fb1cfa00968903ce9a74a5b4958360d7fb815df6be401b60e"
+      "sha256": "207e76933179950923c28ab97a05cc5a5a06db9c4cf63da78f62a3d068312d8c"
     },
     {
       "path": "favicon-32.png",
@@ -493,7 +493,7 @@
     {
       "path": "index.html",
       "bytes": 11378,
-      "sha256": "62e0dc615bb47b022cf295aa93f2920d0cd2b57c7531662779b38a73aac9f4ef"
+      "sha256": "ce35605a89a4125de583d28d3d5ca31d0c0b22a6571f226dcdf2f55b4a79ff03"
     },
     {
       "path": "manifest.json",
@@ -511,9 +511,9 @@
       "sha256": "d5b82ecaf179e9b1378d3e7378441c67bd798994952ca08ed65cfd37acd28a6f"
     },
     {
-      "path": "waict/hMSovRyPHU6sCYb-WhH0U4",
+      "path": "waict/JPyuK3bLOjgsB0T1tFRN6Q",
       "bytes": 13787,
-      "sha256": "84c4a8bd1c8f1d4eac0986fe5a11f45389591f0db9c72052983b3675c25a6039"
+      "sha256": "24fcae2b76cb3a382c0744f5b4544de90a3b9e8a1f868fd2085dea2caee356d6"
     }
   ]
 }
