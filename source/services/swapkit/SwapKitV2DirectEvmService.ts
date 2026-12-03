@@ -4,7 +4,9 @@
 //
 // The v1 service's client-side reconstruction (route ids, retry-on-stale-quote
 // re-creates, CoW client bindings) is gone: the server owns routing and
-// amounts, and the quote's exact deposit is what the user accepts.
+// amounts, and the quote's exact deposit is what the user accepts. The one
+// provider call the wallet makes itself is posting the CoW order it signed
+// (SwapKitV2CowOrderPost), so the server never relays a user's order.
 import { newOp, LOG_EMOJI } from "../../lib/OperationLogUtils";
 import { getEthereumAddress } from "../../lib/secureKeyStorage";
 import { isValidEvmAddress } from "../../lib/validation";

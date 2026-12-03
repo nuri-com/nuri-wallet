@@ -3,9 +3,10 @@
 This repository contains a **specific web release and the source needed to rebuild it**.
 It is not the development repository, a demo, or a copy of the native applications.
 
-**Result for this snapshot:** all **288 release files** matched the live site when
-checked on **2026-09-29**. Building the reduced web source reproduced all **287
-application files byte for byte**. The remaining file is deployment metadata.
+**Result for this snapshot:** all **102 release files** matched the live site when
+checked on **2026-12-03**. Building the reduced web source reproduced all **100
+application files byte for byte**. The remaining two files are deployment metadata and
+the WAICT integrity manifest.
 
 **Security model:** persistent browser-readable wallet keys are an intentional part
 of this web implementation, not a newly discovered storage malfunction. Bitcoin
@@ -45,8 +46,9 @@ JavaScript, connect a wallet, sign transactions or deploy anything.
 For this snapshot, success prints:
 
 ```text
-PASS: 288 live files match release 746be77ad6c0b4599835262a3c36a48779b0e7c2
-Release manifest SHA-256: 3f5615fd3fcc3b48edef6ed515ac65d820e85f762825c7c6f2c6bbc23b023f00
+PASS: 102 live files match release 133871ee0414ec2396b1fb55246e1c48371e8b6b
+WAICT manifest: /waict/hMSovRyPHU6sCYb-WhH0U4
+Release manifest SHA-256: f9d5874d74e66fac2b17f54f043de149d8709faef07d5eaad06ae57fc8e4b2d5
 ```
 
 A failed request or mismatch produces a nonzero exit status. It is not proof of an
@@ -63,14 +65,16 @@ freshly downloaded from the same server. First identify the intended release.
 | [`release.json`](release.json) | Every release path with its byte length and SHA-256, plus the original source identifier. |
 | [`verify.mjs`](verify.mjs) | The independent local, live and rebuild checker. |
 | [`verify.test.mjs`](verify.test.mjs) | Offline regression checks for mismatches, path validation, redirects, changing deployments and the preserved cosigner boundary. |
+| [`waict.mjs`](waict.mjs) | Builds and validates the WAICT integrity manifest; the production deploy uses the same file. |
+| [`.github/workflows/attest.yml`](.github/workflows/attest.yml) | The public rebuild-and-sign workflow that runs for every release tag. |
 
-The release contains **240 Expo JavaScript chunks**, two other JavaScript files
-(the service worker and QR library), HTML, CSS, assets and three JSON files.
-The full inventory is **288 files / 26,737,527 bytes**. Checking only the main
+The release contains **8 Expo JavaScript chunks**, 1 other JavaScript files
+(nuri-service-worker.js), HTML, CSS, assets, 3 JSON files and the WAICT integrity manifest.
+The full inventory is **102 files / 18,591,438 bytes**. Checking only the main
 JavaScript file would leave other executable code and resources unchecked.
 
 The source subset was selected from Metro's emitted module graph, not by guessing
-which filenames looked unused. Its **603 emitted project source/asset files** were
+which filenames looked unused. Its **849 emitted project source/asset files** were
 preserved byte for byte; necessary build inputs are included as well. Shared code
 or a runtime debug helper can remain if it is part of that graph. Operational tools,
 plan archives, native projects and deployment workflows are not in the current tree.
@@ -90,7 +94,7 @@ There are three distinct identifiers:
 **Release manifest SHA-256:**
 
 ```text
-3f5615fd3fcc3b48edef6ed515ac65d820e85f762825c7c6f2c6bbc23b023f00
+f9d5874d74e66fac2b17f54f043de149d8709faef07d5eaad06ae57fc8e4b2d5
 ```
 
 Compute it independently with Node.js:
@@ -100,21 +104,46 @@ node -e 'const fs=require("node:fs"),crypto=require("node:crypto"); console.log(
 ```
 
 The main application bundle is
-[`index-aa0c395b1e97a9a6fb9af9040d4bc72a.js`](web/_expo/static/js/web/index-aa0c395b1e97a9a6fb9af9040d4bc72a.js).
+[`index-46c5b2dc71f33fa6f5caa692fea49369.js`](web/_expo/static/js/web/index-46c5b2dc71f33fa6f5caa692fea49369.js).
 Its SHA-256 is:
 
 ```text
-705b03e3e202d06ac76c00df5ac64e6b379380ab4081abf8f5ab49b0b27463d7
+d4187f71a1a12922d745982061f1376d86059b5b618d52a1009afa49f1bec824
 ```
+
+To compare it with the live site without cloning anything:
+
+```sh
+curl -s https://app.nuri.com/_expo/static/js/web/index-46c5b2dc71f33fa6f5caa692fea49369.js | shasum -a 256
+```
+
+This checks one file. `node verify.mjs` checks all of them.
 
 A hash is not a signature or an endorsement. An attacker who replaces the manifest,
 checker and reference hash can make malicious files agree with that replacement.
 The trust anchor must be a separately authenticated repository revision or release
-reference, not a manifest obtained only from the site under inspection. This snapshot
-does not provide a signed build attestation. The manifest's `source_sha` is a label;
+reference, not a manifest obtained only from the site under inspection. See
+[Authenticate a release](#authenticate-a-release). The manifest's `source_sha` is a label;
 actual rebuilding supplies the byte-correspondence evidence. The manifest fingerprint
 does not hash `source/`, `verify.mjs` or this README: authenticate their repository
 revision separately. Documentation changes do not change the web-release fingerprint.
+
+### Authenticate a release
+
+Every release is published by the production deploy as a new commit and a permanent
+`pwa-*` tag. For each tag, this repository's public
+[`attest.yml`](.github/workflows/attest.yml) workflow rebuilds `source/`, requires every
+application file to match `release.json`, and then signs `release.json` with a GitHub
+artifact attestation recorded in the public Sigstore transparency log:
+
+```sh
+gh attestation verify release.json --repo nuri-com/nuri-wallet \
+  --signer-workflow nuri-com/nuri-wallet/.github/workflows/attest.yml
+```
+
+GitHub signs attestations only for public repositories on this plan, so signing starts
+with the first release published after the repository becomes public. Tags cannot be
+moved or deleted and `main` cannot be force-pushed.
 
 ## Rebuild the application
 
@@ -138,7 +167,7 @@ rejecting missing, extra or changed files.
 ```mermaid
 flowchart LR
     S["Published web source and build inputs"] --> B["Clean Expo web build"]
-    B --> R["287 rebuilt application files"]
+    B --> R["100 rebuilt application files"]
     W["Recorded web release"] --> M["release.json: path, size, SHA-256"]
     R --> C["Compare complete file sets and bytes"]
     M --> C
@@ -147,13 +176,15 @@ flowchart LR
     C --> P["Pass only when every application file matches"]
 ```
 
-### Why 287 rebuilt files but 288 release files?
+### Why 100 rebuilt files but 102 release files?
 
 `web/deployment.json` records deployment-time information, including the source SHA,
-release ID and timestamp. Expo does not produce that file. Rebuild mode excludes
-**only that named file** from the expected build output; it does not silently
-ignore arbitrary differences. Local and live verification still check the deployment
-file's full bytes against the manifest.
+release ID and timestamp. `web/waict/hMSovRyPHU6sCYb-WhH0U4` is the WAICT integrity manifest written
+at deploy time. Expo produces neither file. Rebuild mode excludes **only those two
+files** from the expected build output; it does not silently ignore arbitrary
+differences. The WAICT manifest is then recomputed from the rebuilt files and must match
+byte for byte. Local and live verification still check both files' full bytes against
+the manifest.
 
 The evaluated web configuration is in [`source/app.json`](source/app.json). Native
 platform configuration and native plugins were removed from the source export;
@@ -161,14 +192,14 @@ the resulting application bytes were then checked, not assumed to be unchanged.
 
 | Recorded evidence | Value |
 | --- | --- |
-| Application version | `0.100.0` |
-| Deployment ID | `pwa-746be77ad6c0` |
-| Original deployment source | `746be77ad6c0b4599835262a3c36a48779b0e7c2` |
-| Deployment timestamp | `2026-09-29T04:05:14Z` |
-| Last complete live comparison for this snapshot | `2026-09-29` |
-| Rebuild environment | Node `22.22.3`, npm `10.9.4`, two separate clean directories |
-| Original production CI | Node `22.23.2`, npm `10.9.8` |
-| Rebuild result | All 287 application files byte-identical |
+| Application version | `0.116.1` |
+| Deployment ID | `pwa-133871ee0414` |
+| Original deployment source | `133871ee0414ec2396b1fb55246e1c48371e8b6b` |
+| Deployment timestamp | `2026-12-03T10:18:24Z` |
+| Last complete live comparison for this snapshot | `2026-12-03` |
+| Rebuild environment | GitHub Actions, Node `22.23.5`, npm `10.9.9`, clean directory |
+| Original production CI | nuri-expo Deploy PWA, Node 22 |
+| Rebuild result | All 100 application files byte-identical |
 
 This is observed reproduction for these inputs/environments, not a claim that every
 future operating system, toolchain or environment override will produce identical
@@ -201,6 +232,11 @@ sequenceDiagram
   unexpected status codes, redirects and wrong hashes fail.
 - **Rebuild:** `node verify.mjs rebuild` checks the recorded local release and compares
   `source/dist/` with its application-file subset, treating deployment metadata separately.
+- **WAICT:** the checker recomputes the [WAICT](https://waict.dev) integrity manifest
+  from the release files and, in live mode, checks that the homepage sends a valid
+  `Integrity-Policy-WAICT-v1` header naming it. The site sends `mode=report`: browsers
+  that implement the draft (today a Firefox Nightly prototype) report mismatches but
+  do not block them.
 
 The HTML entry in the manifest is `index.html`, but the request is made to `/`:
 Cloudflare redirects `/index.html` there. The checker hashes the actual homepage,
@@ -220,7 +256,7 @@ Run the offline tests with:
 node --test verify.test.mjs
 ```
 
-There are 11 regression tests, including a check that the cosigner guard scans the
+There are 18 regression tests, including a check that the cosigner guard scans the
 nested `source/` directory instead of accidentally checking an empty repository root.
 For the build safety checks, after installing dependencies:
 
@@ -231,6 +267,10 @@ npm run check
 
 ## Application architecture and data boundaries
 
+The architecture and security review below was written for release `0.100.0`
+(`746be77ad6c0b4599835262a3c36a48779b0e7c2`). Its source links point to that reviewed
+snapshot, so line references stay correct as later releases are published.
+
 ```mermaid
 flowchart TB
     Operator["Deployment operator and hosting"] --> Release["R1: delivered HTML, JS chunks, assets and service worker"]
@@ -239,7 +279,7 @@ flowchart TB
     Browser <--> Storage["R2: derived keys in localStorage and active session memory"]
     Browser -->|"Approval requests and client signing contributions"| Cosigner["R3: arkade.nuri.com v4; remote signature and server policy"]
     Browser -->|"Locally signed EOA transactions"| EVM["R4: EVM RPC and blockchain; no Bitcoin cosigner on this path"]
-    Browser -->|"On-chain transaction payloads, queries and diagnostics; direct or proxied"| Services["R5: swaps, banking, RPCs, indexers, Nostr and support"]
+    Browser -->|"Orders, queries and diagnostics; direct or proxied"| Services["R5: swaps, banking, RPCs, indexers, Nostr and support"]
     Reference["Independently trusted repository revision"] --> Checker["R6: external file verifier"]
     Release -->|"Fresh HTTP responses"| Checker
 ```
@@ -250,18 +290,18 @@ implementations and their retention policies are outside this source snapshot.
 
 | Flow | Inspectable entrypoints | What the boundary means |
 | --- | --- | --- |
-| Application startup and UI | [`index.js`](source/index.js), [`App.tsx`](source/App.tsx), [`screens/`](source/screens/) | Platform adapters, state and background work affect the application, not only the visible screen. |
-| Web module resolution | [`metro.config.js`](source/metro.config.js), [`lib/web/`](source/lib/web/) | Browser adapters differ from native implementations. A native-looking API name is not evidence of hardware key protection. |
-| Bitcoin/Arkade signing | [`services/arkade/`](source/services/arkade/), [`config/endpoints.ts`](source/config/endpoints.ts) | The current client uses `arkade.nuri.com` v4. Remote signing policy and service availability require separate evidence. |
-| EVM transfers | [`BaseTokenTransferService.ts`](source/services/base/BaseTokenTransferService.ts), [`SwapKitEvmSigner.ts`](source/services/swapkit/SwapKitEvmSigner.ts) | Local Ethereum key material becomes an EVM signer. Bitcoin cosigning does not apply to every asset or execution path. |
-| Swaps | [`SwapKitV2CommitFlow.ts`](source/services/swapkit/SwapKitV2CommitFlow.ts), [`SwapKitV2ActionService.ts`](source/services/swapkit/SwapKitV2ActionService.ts) | Quotes, validation, persisted recovery state and wallet executors must be inspected together. File integrity does not guarantee liquidity, fair prices or successful recovery. |
-| RPC and provider requests | [`config/network.ts`](source/config/network.ts), [`services/wirex/`](source/services/wirex/) | Addresses, amounts, transaction requests and provider account data can be visible to their recipients. |
-| Support and diagnostics | [`SupportDumpService.ts`](source/services/support/SupportDumpService.ts), [`DebugLogBuffer.ts`](source/services/logging/DebugLogBuffer.ts) | Reports include diagnostics and wallet-related metadata. Personal-data inclusion is separately gated in the service. Reports are encrypted for support, but support can read them. A full caller/redaction/retention audit is still needed. |
+| Application startup and UI | [`index.js`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/index.js), [`App.tsx`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/App.tsx), [`screens/`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/screens/) | Platform adapters, state and background work affect the application, not only the visible screen. |
+| Web module resolution | [`metro.config.js`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/metro.config.js), [`lib/web/`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/lib/web/) | Browser adapters differ from native implementations. A native-looking API name is not evidence of hardware key protection. |
+| Bitcoin/Arkade signing | [`services/arkade/`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/arkade/), [`config/endpoints.ts`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/config/endpoints.ts) | The current client uses `arkade.nuri.com` v4. Remote signing policy and service availability require separate evidence. |
+| EVM transfers | [`BaseTokenTransferService.ts`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/base/BaseTokenTransferService.ts), [`SwapKitEvmSigner.ts`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/swapkit/SwapKitEvmSigner.ts) | Local Ethereum key material becomes an EVM signer. Bitcoin cosigning does not apply to every asset or execution path. |
+| Swaps | [`SwapKitV2CommitFlow.ts`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/swapkit/SwapKitV2CommitFlow.ts), [`SwapKitV2ActionService.ts`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/swapkit/SwapKitV2ActionService.ts) | Quotes, validation, persisted recovery state and wallet executors must be inspected together. File integrity does not guarantee liquidity, fair prices or successful recovery. |
+| RPC and provider requests | [`config/network.ts`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/config/network.ts), [`services/wirex/`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/wirex/) | Addresses, amounts, transaction requests and provider account data can be visible to their recipients. |
+| Support and diagnostics | [`SupportDumpService.ts`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/support/SupportDumpService.ts), [`DebugLogBuffer.ts`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/logging/DebugLogBuffer.ts) | Reports include diagnostics and wallet-related metadata. Personal-data inclusion is separately gated in the service. Reports are encrypted for support, but support can read them. A full caller/redaction/retention audit is still needed. |
 
 Onchain transactions are public. RPCs, hosting, banking, swap and messaging services
 can observe the data their requests carry and associated network metadata. This
 repository is not evidence of those operators' logging or deletion practices.
-An allowed host in the [Content Security Policy](source/public/index.html) is not
+An allowed host in the [Content Security Policy](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/public/index.html) is not
 proof that a request occurred or proof of its payload.
 
 ## Passkeys, wallet keys and storage
@@ -287,10 +327,10 @@ flowchart TD
     LS --> JS["Readable by JavaScript executing on the app origin"]
 ```
 
-Evidence: [web passkey ceremonies](source/services/auth/PasskeyNativeModuleService.web.ts),
-[wallet bootstrap](source/services/auth/PasskeyPrfWalletBootstrapService.ts),
-[derivation functions](source/lib/walletDerivation.ts), and
-[web key storage](source/lib/secureKeyStorage.web.ts).
+Evidence: [web passkey ceremonies](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/auth/PasskeyNativeModuleService.web.ts),
+[wallet bootstrap](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/auth/PasskeyPrfWalletBootstrapService.ts),
+[derivation functions](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/lib/walletDerivation.ts), and
+[web key storage](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/lib/secureKeyStorage.web.ts).
 
 Derivation is domain-separated, but the keys are not independent of their parent
 material. Compromise of the PRF root has broader consequences than compromise of
@@ -301,7 +341,7 @@ A different hosting origin cannot simply reuse production passkeys.
 
 The storage adapter uses `nuri.sks.` localStorage entries and base64url for private
 keys and HTLC roots. Base64url is reversible encoding, **not encryption**. Some web
-lock/cache methods are no-ops. The [web keychain adapter](source/lib/web/ReactNativeKeychainWeb.ts)
+lock/cache methods are no-ops. The [web keychain adapter](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/lib/web/ReactNativeKeychainWeb.ts)
 also uses localStorage; it does not inherit native keychain/biometric guarantees.
 The storage adapter also persists authentication-related state through `storeAuthData`
 and `storeAuthKey`. Its exposure boundary is therefore not limited to coin keys;
@@ -309,13 +349,13 @@ the permissions and lifetime of each credential depend on its protocol and backe
 
 ### Intended lifecycle: derive once, retain keys, authorize signing separately
 
-The [storage implementation's own comments](source/lib/secureKeyStorage.web.ts#L1-L14)
+The [storage implementation's own comments](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/lib/secureKeyStorage.web.ts#L1-L14)
 explicitly describe this persistence decision and cite the cosigner as the second
 factor. This is not an accidental fallback to plaintext storage. The important
 question is which signing paths actually have that second factor.
 
 For the current Bitcoin/Arkade client,
-[`SigningKeyVault`](source/services/arkade/internal/signingKeyVault.ts#L224-L305)
+[`SigningKeyVault`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/arkade/internal/signingKeyVault.ts#L224-L305)
 distinguishes two operations:
 
 1. **Bootstrap/recovery:** a PRF ceremony derives wallet material, which is persisted.
@@ -329,7 +369,7 @@ entry or make JavaScript memory reliably inaccessible to a compromised runtime.
 
 The client also supports scoped approval/session reuse for selected receive,
 boarding and recovery operations. For example,
-[`requestBoardingSweepApprovalToken`](source/services/arkade/ArkadeRemoteIdentity.ts#L1451-L1545)
+[`requestBoardingSweepApprovalToken`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/arkade/ArkadeRemoteIdentity.ts#L1451-L1545)
 can request an approval using an existing session token without another assertion.
 Consequently, this architecture must not be described as "a fresh biometric prompt
 for every signature." Session scope, expiry and server enforcement matter.
@@ -354,11 +394,11 @@ flowchart LR
 ```
 
 This diagram shows the client protocol, not an independent audit of the cosigner.
-[`ArkadeRemoteIdentity`](source/services/arkade/ArkadeRemoteIdentity.ts#L2050-L2205)
+[`ArkadeRemoteIdentity`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/arkade/ArkadeRemoteIdentity.ts#L2050-L2205)
 requires an approval token in this signing path and obtains the server's signing
 contribution. A copied client key alone is not equivalent to both cosigning keys.
 The direct EVM path in
-[`BaseTokenTransferService`](source/services/base/BaseTokenTransferService.ts#L69-L77)
+[`BaseTokenTransferService`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/base/BaseTokenTransferService.ts#L69-L77)
 constructs an EOA signer from the held Ethereum key and does not use that Bitcoin
 cosigner. Smart accounts, HTLCs and other asset paths require their own policy analysis.
 
@@ -389,11 +429,11 @@ observed mechanisms from the assumptions needed for those mechanisms to protect 
 
 | Boundary | Intended protection / observed mechanism | Concrete residual risk and condition |
 | --- | --- | --- |
-| **R1 — code delivery** | HTTPS and the browser origin load the app. The [CSP](source/public/index.html) restricts script sources; the independent checker compares received static bytes with a trusted release. | A compromised deployer, hosting account, allowed script or exploitable injection can change code executed on the wallet origin. Legitimate-origin malicious code can read its origin's storage. A hash check only detects changed bytes in the responses actually checked. |
-| **R2 — local key persistence** | [`secureKeyStorage.web.ts`](source/lib/secureKeyStorage.web.ts#L155-L179) intentionally retains derived keys. The browser's same-origin policy separates unrelated websites. | Same-origin script execution or access to relevant browser-profile data can expose persisted key material. Base64url does not encrypt it. Scoped zeroization does not remove the persistent entry. Nostr identity and swap roots have their own consequences if exposed. |
-| **R3 — Bitcoin/Arkade cosigning** | Client and server signing contributions, WebAuthn authorization and approval scopes form an additional boundary. See [`SigningKeyVault`](source/services/arkade/internal/signingKeyVault.ts) and [`ArkadeRemoteIdentity`](source/services/arkade/ArkadeRemoteIdentity.ts). | Client-key theft is not automatically theft of the server key. Protection still depends on server-side request binding, scope/expiry enforcement and the actual protocol. An active compromised browser may have session material or mislead a user into authorizing an action. This snapshot does not independently prove the server's policy or availability. |
-| **R4 — direct EVM EOA signing** | The local Ethereum key creates a signer in [`BaseTokenTransferService`](source/services/base/BaseTokenTransferService.ts#L69-L77); UI and client code validate the intended operation. | If that private key is stolen, an attacker can sign for the EOA outside the UI. A Bitcoin cosigner is not required on this path. Exposure of funds or allowances depends on that account's holdings and onchain permissions. This is a potentially high-impact browser-compromise consequence, not proof of an existing remote exploit. |
-| **R5 — providers and diagnostics** | HTTPS, protocol-specific validation and recipient encryption protect particular exchanges. Swap actions have client checks; support reports use encryption for support. | Providers still receive their intended addresses, on-chain transaction payloads, or account data. Support can read reports encrypted to it. Provider outages, erroneous responses, counterparty/contract behavior, logging and privacy retention are not resolved by static-file hashes. |
+| **R1 — code delivery** | HTTPS and the browser origin load the app. The [CSP](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/public/index.html) restricts script sources; the independent checker compares received static bytes with a trusted release. | A compromised deployer, hosting account, allowed script or exploitable injection can change code executed on the wallet origin. Legitimate-origin malicious code can read its origin's storage. A hash check only detects changed bytes in the responses actually checked. |
+| **R2 — local key persistence** | [`secureKeyStorage.web.ts`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/lib/secureKeyStorage.web.ts#L155-L179) intentionally retains derived keys. The browser's same-origin policy separates unrelated websites. | Same-origin script execution or access to relevant browser-profile data can expose persisted key material. Base64url does not encrypt it. Scoped zeroization does not remove the persistent entry. Nostr identity and swap roots have their own consequences if exposed. |
+| **R3 — Bitcoin/Arkade cosigning** | Client and server signing contributions, WebAuthn authorization and approval scopes form an additional boundary. See [`SigningKeyVault`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/arkade/internal/signingKeyVault.ts) and [`ArkadeRemoteIdentity`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/arkade/ArkadeRemoteIdentity.ts). | Client-key theft is not automatically theft of the server key. Protection still depends on server-side request binding, scope/expiry enforcement and the actual protocol. An active compromised browser may have session material or mislead a user into authorizing an action. This snapshot does not independently prove the server's policy or availability. |
+| **R4 — direct EVM EOA signing** | The local Ethereum key creates a signer in [`BaseTokenTransferService`](https://github.com/nuri-com/nuri-wallet/blob/5c1aede68bdaa340516b0e6f6869b40b969137c3/source/services/base/BaseTokenTransferService.ts#L69-L77); UI and client code validate the intended operation. | If that private key is stolen, an attacker can sign for the EOA outside the UI. A Bitcoin cosigner is not required on this path. Exposure of funds or allowances depends on that account's holdings and onchain permissions. This is a potentially high-impact browser-compromise consequence, not proof of an existing remote exploit. |
+| **R5 — providers and diagnostics** | HTTPS, protocol-specific validation and recipient encryption protect particular exchanges. Swap actions have client checks; support reports use encryption for support. | Providers still receive their intended addresses, orders, transactions or account data. Support can read reports encrypted to it. Provider outages, erroneous responses, counterparty/contract behavior, logging and privacy retention are not resolved by static-file hashes. |
 | **R6 — verification reference** | A separately trusted repository revision supplies the checker, source and manifest; rebuilding checks correspondence to the recorded files. | If the reference or verifier is replaced, internally matching hashes do not prove authenticity. A server can serve different code to another session, and an already-open tab may run older code. No independent backend attestation or universal-delivery proof is claimed. |
 
 An unrelated website cannot normally read another origin's localStorage merely
@@ -462,7 +502,8 @@ assets retain their own terms. The owner has confirmed redistribution rights for
 Harriet and Sharp Grotesk, but the applicable notices still need to be supplied and
 reviewed. Source licensing does not automatically relicense all bundled material.
 
-This preparation repository remains private, with GitHub Actions disabled. Keep
+This preparation repository remains private. GitHub Actions runs only the public
+rebuild-and-sign workflow; no production credential is stored here. Keep
 production credentials, wallet data, support exports and identity documents out of
 public issues and commits. Documenting the intended storage model does not extend
 cosigner protection to unrelated signing paths. Publishing source and checking hashes
@@ -470,10 +511,11 @@ improve inspectability; they do not change the runtime's trust boundaries.
 
 ## Updates and verification limits
 
-This is a pinned snapshot, **not an automatically synchronized mirror**. A later
-production deployment requires its own reviewed source and complete file inventory.
-Do not silently replace release files under an existing trusted identity. Publishing
-or editing this repository does not deploy the application or issue an OTA update.
+Each production deployment publishes its own reviewed-format snapshot here
+automatically: a new commit and a permanent `pwa-*` tag with a complete file
+inventory. Earlier releases are never replaced under an existing trusted identity.
+Publishing or editing this repository does not deploy the application or issue an
+OTA update.
 
 A successful check establishes byte correspondence for the responses it obtained.
 It does not establish any of the following:

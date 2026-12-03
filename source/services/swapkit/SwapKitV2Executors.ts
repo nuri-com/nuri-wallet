@@ -54,6 +54,7 @@ import type { SwapKitV2ActionContext, SwapKitV2Executors } from "./SwapKitV2Acti
 import { noteV2MoveStep } from "./SwapKitV2MoveStatus";
 import { setV2CommitRefundMaterialSource } from "./SwapKitV2CommitRefundMaterial";
 import { SwapKitV2Error } from "./SwapKitV2Service";
+import { cowSigningScheme, postCowOrder, wantsCowOrderPost } from "./SwapKitV2CowOrderPost";
 
 /** Chains this wallet will EIP-712 sign on — Base (CoW) and Arbitrum. Mirrors
  * the v1 HTLC guardian's SUPPORTED_CHAIN_IDS so a bound sign_typed_data whose
@@ -398,15 +399,37 @@ export function makeV2SignTypedData(bounds: {
         `v2 sign_typed_data domain chain ${domain.chainId ?? "missing"} is not a signable chain`,
       );
     }
+    let wallet: `0x${string}` | null = null;
+    let signs: "cow_order" | "permit";
     try {
-      const wallet = (await getEthereumAddress()) as `0x${string}` | null;
-      assertTypedDataBoundToRoute(request, { ...bounds, wallet });
+      wallet = (await getEthereumAddress()) as `0x${string}` | null;
+      signs = assertTypedDataBoundToRoute(request, { ...bounds, wallet });
     } catch (error) {
       throw new SwapKitV2Error(
         `v2 sign_typed_data refused: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    return signV2TypedData(request, ctx);
+    const signed = await signV2TypedData(request, ctx);
+    // The wallet posts its own signed CoW order (swap server #463); the server
+    // only verifies the signature and tracks the order. A server that still
+    // posts it itself sends no postOrder, and nothing is posted here.
+    if (signs === "cow_order" && wantsCowOrderPost(request)) {
+      if (!wallet)
+        throw new SwapKitV2Error("v2 CoW order cannot be posted without the wallet address");
+      const signature = signed.signature as `0x${string}`;
+      try {
+        await postCowOrder(request, {
+          signature,
+          owner: wallet,
+          scheme: await cowSigningScheme(request, signature, wallet),
+        });
+      } catch (error) {
+        throw new SwapKitV2Error(
+          `v2 CoW order post failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    return signed;
   };
 }
 
