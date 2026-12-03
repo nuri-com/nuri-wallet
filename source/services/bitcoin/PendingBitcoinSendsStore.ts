@@ -17,6 +17,11 @@ export type PendingBitcoinSend = {
    * arkade corridor, which is what the reader assumes.
    */
   source?: "arkade" | "onchain";
+  /**
+   * An Arkade exit: the txid is an onchain transaction, and the send is done
+   * when it confirms, not when the Arkade side settles (#2124).
+   */
+  settlesOnchain?: boolean;
 };
 
 const CACHE_KEY = "bitcoin:pending-sends:v1";
@@ -81,6 +86,7 @@ const add = async (payload: {
   source?: "arkade" | "onchain";
   /** Set when the sats land on this wallet's OTHER bitcoin rail. */
   toRail?: "arkade" | "onchain" | null;
+  settlesOnchain?: boolean;
 }): Promise<void> =>
   serialized(async () => {
     await ensureLoaded();
@@ -95,6 +101,7 @@ const add = async (payload: {
       local: payload.local === true,
       reconciliationRequired: payload.reconciliationRequired === true,
       source: payload.source === "onchain" ? "onchain" : "arkade",
+      ...(payload.settlesOnchain ? { settlesOnchain: true } : {}),
     };
     const next = [entry, ...memory.filter((item) => normalizeId(item.txid) !== txid)];
     // The cap bounds ordinary spinner rows, never a record that protects against

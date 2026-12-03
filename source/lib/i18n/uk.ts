@@ -685,6 +685,7 @@ export const uk = {
       railDollar: "Долар",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
+      railPending: "+%{amount} очікується",
       railIban: "IBAN",
       railVisa: "Visa",
       receiveEmpty: "Адреси ще немає.",

@@ -690,6 +690,7 @@ export const sw = {
       railDollar: "Dola",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
+      railPending: "+%{amount} inasubiri",
       railIban: "IBAN",
       railVisa: "VISA",
       receiveEmpty: "Bado hakuna anwani.",

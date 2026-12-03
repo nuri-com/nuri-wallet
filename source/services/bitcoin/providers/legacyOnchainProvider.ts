@@ -13,6 +13,7 @@ import {
 import type { AddressTx } from "../../../types/bitcoin";
 import type { BitcoinBalance } from "../BitcoinBalanceService";
 import { EMPTY_BITCOIN_BALANCE } from "../BitcoinBalanceService";
+import { sumCoins } from "../../../lib/bitcoin/spendableUtxos";
 import type {
   BtcL2GetBalanceOptions,
   BtcL2GetTransactionsOptions,
@@ -32,15 +33,24 @@ export const legacyOnchainProvider: BtcL2Provider = {
     // zeros here is what emptied the on-chain rail whenever mempool.space was
     // unreachable — the caller keeps the last known figure instead.
     const bal = await blockchainService.getBalanceSummary(address);
-    const total = Math.trunc(Number(bal?.total) || 0);
     const confirmed = Math.trunc(Number(bal?.confirmed) || 0);
     const unconfirmed = Math.trunc(Number(bal?.unconfirmed) || 0);
     const txCount = Math.trunc(Number(bal?.txCount) || 0);
+    // Mempool money is not balance until it confirms, unless it is the
+    // wallet's own change (#2124): with nothing in the mempool the summary is
+    // the whole answer, otherwise the coins decide.
+    let total = Math.trunc(Number(bal?.total) || 0);
+    let pendingIncoming = 0;
+    if (unconfirmed !== 0) {
+      const split = await blockchainService.fetchSpendableUTXOs(address);
+      total = Math.trunc(sumCoins(split.spendable));
+      pendingIncoming = Math.trunc(sumCoins(split.pendingIncoming));
+    }
     return {
       total,
       byChannel: { onchain: total, arkade: 0, lightning: 0 },
       detail: {
-        onchain: { confirmed, unconfirmed, txCount },
+        onchain: { confirmed, unconfirmed, txCount, pendingIncoming },
         arkade: { boardingConfirmed: 0, boardingUnconfirmed: 0 },
       },
     };

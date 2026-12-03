@@ -216,6 +216,8 @@ export function swapAmountText(id: string, decimal: string | undefined): string 
 export type SwapSides = {
   from: { name: string; amount: string | null };
   to: { name: string; amount: string | null };
+  /** What the move cost, when it is known (a Lightning to Onchain exit). */
+  fee?: string | null;
 };
 
 const CARD: Side = {

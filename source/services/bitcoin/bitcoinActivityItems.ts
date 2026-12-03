@@ -10,6 +10,9 @@ import { classifyTransaction } from "../../lib/bitcoin/convert";
 import { mergeRailsOneRowPerTx, withoutOwnBoardingLegs } from "../../lib/bitcoin/combinedRails";
 import { t } from "../../lib/i18n";
 import { formatActivityTime } from "../../lib/transactionRowUtils";
+import { groupCount } from "../../lib/formatting";
+import { BTC_LOGO } from "../../lib/railMarks";
+import type { OwnExitMove } from "../../lib/bitcoin/ownExitMoves";
 import { arkadeServerConfigService } from "../arkade/ArkadeServerConfigService";
 import type { UnifiedTransaction } from "../arkade/ArkadeTransactionHistoryService";
 import { priceService } from "../pricing/PriceService";
@@ -233,5 +236,45 @@ export function onchainActivityItem(
     pending: isPending,
     createdAt: _createdAt,
     incoming: isIncoming,
+  };
+}
+
+/**
+ * A Lightning to Onchain move as ONE entry (#2124): from Bitcoin Lightning
+ * (what left, fees included) to Bitcoin (what arrived), with the fee, pending
+ * until its onchain transaction confirms, then done.
+ */
+export function exitMoveActivityItem(move: OwnExitMove, { homeSym }: ItemContext): ActivityItem {
+  const blockTime = move.receipt.tx?.status?.block_time;
+  const unixSeconds =
+    blockTime ?? (move.exit.timestamp ? Math.floor(move.exit.timestamp / 1000) : null);
+  const sats = (value: number) => `BTC ${groupCount(value)}`;
+  let fiatLine: string | null = null;
+  if (!move.pending && unixSeconds) {
+    const fiatPrice = priceService.getCachedPriceAt(unixSeconds, homeSym);
+    if (typeof fiatPrice === "number") {
+      fiatLine = `${homeSym} ${((move.receivedSats / 1e8) * fiatPrice).toFixed(2)}`;
+    }
+  }
+  const lightning = t("screen.HomeScreen.railBitcoinLightning");
+  const onchain = t("screen.HomeScreen.railBitcoin");
+  const txid = move.receipt.tx.txid;
+  return {
+    key: `exit-move:${txid}`,
+    icon: "transfer-horizontal",
+    label: `${lightning} \u2192 ${onchain}`,
+    image: BTC_LOGO,
+    sublabel: move.pending ? t("common.pending") : formatActivityTime(null, unixSeconds),
+    amount: sats(move.receivedSats),
+    amountSecondary: fiatLine ?? `${homeSym} \u2014`,
+    swap: {
+      from: { name: lightning, amount: sats(move.sentSats) },
+      to: { name: onchain, amount: sats(move.receivedSats) },
+      fee: sats(move.feeSats),
+    },
+    onPress: () => Linking.openURL(`${mempoolTxUrl(txid)}?mode=details`),
+    onPressLabel: t("component.ActivityRowActions.viewOnMempool"),
+    pending: move.pending,
+    createdAt: unixSeconds ? new Date(unixSeconds * 1000).toISOString() : new Date().toISOString(),
   };
 }

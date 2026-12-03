@@ -55,7 +55,9 @@ export async function reconcilePendingSendsOnce(): Promise<void> {
       list.map(async (entry) => {
         const txid = String(entry?.txid || "").trim();
         if (!txid) return;
-        if (arkadeTxids.has(txid.toLowerCase())) {
+        // An exit settles on the Arkade side at once; its onchain transaction
+        // is what the user waits for (#2124).
+        if (!entry.settlesOnchain && arkadeTxids.has(txid.toLowerCase())) {
           try {
             await PendingBitcoinSendsStore.remove(txid);
           } catch {}

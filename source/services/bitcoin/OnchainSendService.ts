@@ -48,8 +48,8 @@ export async function estimateOnchainSendFeeSats(): Promise<number> {
   const from = walletService.getMusig2SendSource();
   const inputCount = from
     ? await blockchainService
-        .fetchUTXOs(from.address)
-        .then((utxos) => utxos.length)
+        .fetchSpendableUTXOs(from.address)
+        .then((split) => split.spendable.length)
         .catch(() => 0)
     : 0;
   return estimateBitcoinSendFeeSats(inputCount);
@@ -99,7 +99,8 @@ export async function preflightOnchainSendFromMusig2(
   } catch (error: unknown) {
     if (!/insufficient funds for fee/.test(errMsg(error, ""))) throw error;
     const utxos: Array<{ value: number }> = await blockchainService
-      .fetchUTXOs(from.address)
+      .fetchSpendableUTXOs(from.address)
+      .then((split) => split.spendable)
       .catch((): Array<{ value: number }> => []);
     const totalSats = utxos.reduce((sum, utxo) => sum + (Number(utxo.value) || 0), 0);
     const feeSats = await estimateBitcoinSendFeeSats(utxos.length);

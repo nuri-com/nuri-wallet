@@ -72,10 +72,11 @@ export async function getBitcoinBalance(params: {
           confirmed: acc.confirmed + balance.detail.onchain.confirmed,
           unconfirmed: acc.unconfirmed + balance.detail.onchain.unconfirmed,
           txCount: acc.txCount + balance.detail.onchain.txCount,
+          pendingIncoming: acc.pendingIncoming + (balance.detail.onchain.pendingIncoming ?? 0),
         }),
-        { total: 0, confirmed: 0, unconfirmed: 0, txCount: 0 },
+        { total: 0, confirmed: 0, unconfirmed: 0, txCount: 0, pendingIncoming: 0 },
       )
-    : { total: 0, confirmed: 0, unconfirmed: 0, txCount: 0 };
+    : { total: 0, confirmed: 0, unconfirmed: 0, txCount: 0, pendingIncoming: 0 };
   // The only displayed L1 address is also the only send source.
   const spendableAddress = snapshot.musig2Address.trim();
   const spendable = onchainOk
@@ -101,6 +102,7 @@ export async function getBitcoinBalance(params: {
         unconfirmed: onchain.unconfirmed,
         txCount: onchain.txCount,
         spendable,
+        pendingIncoming: onchain.pendingIncoming,
       },
       arkade: arkade.detail.arkade,
     },

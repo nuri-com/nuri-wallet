@@ -34,8 +34,10 @@ import {
   arkadeActivityItem,
   arkadeHistoryRows,
   bitcoinListTxs,
+  exitMoveActivityItem,
   onchainActivityItem,
 } from "../../services/bitcoin/bitcoinActivityItems";
+import { pairOwnExits } from "../../lib/bitcoin/ownExitMoves";
 import {
   getBitcoinTransactions,
   type LegacyOnchainTx,
@@ -305,8 +307,7 @@ export function useContactActivity(
     if (btc) {
       const own = [btc.boarding, btc.musig2].filter(Boolean).map((a) => a.toLowerCase());
       const railAddresses = new Set(own);
-      for (const atx of btc.arkade) list.push(arkadeActivityItem(atx, { homeSym, swapLegs }));
-      const txs = bitcoinListTxs({
+      const listed = bitcoinListTxs({
         txs: btc.onchain,
         rail: "bitcoin",
         railAddresses,
@@ -316,7 +317,11 @@ export function useContactActivity(
           .filter((row) => row.boarding && row.boardingTxid)
           .map((row) => String(row.boardingTxid)),
       });
-      for (const entry of txs) {
+      // A Lightning to Onchain move is one entry, not a send and a receipt (#2124).
+      const paired = pairOwnExits(btc.arkade, listed, own);
+      for (const move of paired.moves) list.push(exitMoveActivityItem(move, { homeSym, swapLegs }));
+      for (const atx of paired.arkade) list.push(arkadeActivityItem(atx, { homeSym, swapLegs }));
+      for (const entry of paired.onchain) {
         list.push(onchainActivityItem(entry, { homeSym, swapLegs, railAddresses }));
       }
     }

@@ -1787,6 +1787,8 @@ export default function BitcoinSendScreen({
               // above — so the sats leave the arkade balance even when the
               // recipient is an on-chain address.
               source: "arkade",
+              // An exit is done when its onchain transaction confirms (#2124).
+              ...(result.kind === "bitcoin_onchain" ? { settlesOnchain: true } : {}),
             }).catch(() => {});
           }
           // sendBitcoin emits bitcoin:refresh + bitcoin:syncWallet on success;

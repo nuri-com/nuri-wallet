@@ -41,8 +41,10 @@ import {
   arkadeActivityItem,
   arkadeHistoryRows,
   bitcoinListTxs,
+  exitMoveActivityItem,
   onchainActivityItem,
 } from "../../../services/bitcoin/bitcoinActivityItems";
+import { pairOwnExits } from "../../../lib/bitcoin/ownExitMoves";
 import { groupCount } from "../../../lib/formatting";
 
 type Props = BitcoinTransactionsProps;
@@ -437,9 +439,17 @@ const BitcoinTransactionsModal: React.FC<Props> = ({
       );
     }
 
+    // Both rails in one list: a Lightning to Onchain move is one entry, not a
+    // send and a receipt (#2124).
+    const paired =
+      rail === "bitcoin"
+        ? pairOwnExits(arkadeTxs, railTxs, ownAddresses)
+        : { moves: [], arkade: arkadeTxs, onchain: railTxs };
+    for (const move of paired.moves) list.push(exitMoveActivityItem(move, { homeSym, swapLegs }));
+
     // Arkade transactions (off-chain, lightning, boarding)
-    if (rail !== "onchain" && arkadeTxs.length > 0) {
-      for (const atx of arkadeTxs) {
+    if (rail !== "onchain" && paired.arkade.length > 0) {
+      for (const atx of paired.arkade) {
         list.push(arkadeActivityItem(atx, { homeSym, swapLegs }));
       }
     }
@@ -457,12 +467,22 @@ const BitcoinTransactionsModal: React.FC<Props> = ({
       });
     };
 
-    if (railTxs.length === 0) return sortPendingFirst(list);
-    const mapped = railTxs.map((entry) =>
+    if (paired.onchain.length === 0) return sortPendingFirst(list);
+    const mapped = paired.onchain.map((entry) =>
       onchainActivityItem(entry, { homeSym, swapLegs, railAddresses }),
     );
     return sortPendingFirst(list.concat(mapped));
-  }, [railTxs, pricesVersion, inFlight, arkadeTxs, rail, homeSym, railAddresses, swapLegs]);
+  }, [
+    railTxs,
+    pricesVersion,
+    inFlight,
+    arkadeTxs,
+    rail,
+    homeSym,
+    railAddresses,
+    ownAddresses,
+    swapLegs,
+  ]);
 
   const exportCsv = useCallback(async () => {
     if (exportingCsv) return;

@@ -2,6 +2,7 @@ import { newOp, LOG_EMOJI } from "../../lib/OperationLogUtils";
 import { ESPLORA_FALLBACK_API_BASE_URL, MEMPOOL_API_BASE_URL } from "../../config/endpoints";
 import { errMsg } from "../../lib/errorMessage";
 import type { AddressTx } from "../../types/bitcoin";
+import { type SpendableSplit, splitSpendable } from "../../lib/bitcoin/spendableUtxos";
 
 // mempool.space /v1/fees/recommended response.
 type EsploraFeeEstimates = {
@@ -221,6 +222,36 @@ class BlockchainService {
       op.end("Finished");
     }
   }
+
+  /**
+   * The address's coins split into its balance (confirmed coins and its own
+   * unconfirmed change) and what is still on its way in (#2124). Only the
+   * first may be shown as balance, offered or spent.
+   */
+  async fetchSpendableUTXOs(address: string): Promise<SpendableSplit<UTXO>> {
+    const utxos = await this.fetchUTXOs(address);
+    const fundingTxs = new Map<string, AddressTx | null>();
+    const unconfirmed = Array.from(
+      new Set(utxos.filter((u) => !u.status?.confirmed).map((u) => u.txid.toLowerCase())),
+    );
+    await Promise.all(
+      unconfirmed.map(async (txid) => {
+        const known = this.fundingTxCache.get(txid);
+        if (known) {
+          fundingTxs.set(txid, known);
+          return;
+        }
+        // Unreadable stays unknown, and unknown counts as pending.
+        const tx = await this.getTransaction(txid).catch((): null => null);
+        if (tx) this.fundingTxCache.set(txid, tx);
+        fundingTxs.set(txid, tx);
+      }),
+    );
+    return splitSpendable(utxos, fundingTxs, address);
+  }
+
+  /** A transaction's inputs never change: read once per txid per session. */
+  private fundingTxCache = new Map<string, AddressTx>();
 
   /**
    * Fetch address summary (balance + stats)

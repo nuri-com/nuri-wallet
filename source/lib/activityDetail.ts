@@ -27,7 +27,7 @@ export type ActivityDetailInput = {
 };
 
 type SwapDetailSide = { name: string; amount: string | null };
-export type SwapDetailSides = { from: SwapDetailSide; to: SwapDetailSide };
+export type SwapDetailSides = { from: SwapDetailSide; to: SwapDetailSide; fee?: string | null };
 
 export type ActivityDetail = {
   title: string;

@@ -129,7 +129,9 @@ export async function buildBitcoinSendPsbt(
     await blockchainService.sync(fromAddress);
   } catch {}
 
-  const utxos = await blockchainService.fetchUTXOs(fromAddress);
+  // Only the balance is spent: money still on its way in waits for its
+  // confirmation, also in a drain (#2124).
+  const utxos = (await blockchainService.fetchSpendableUTXOs(fromAddress)).spendable;
   if (utxos.length === 0) throw new Error("buildBitcoinSendPsbt: no UTXOs at fromAddress");
 
   const feeRate = BigInt(await feeRateSatsPerVb());

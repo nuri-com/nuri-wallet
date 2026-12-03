@@ -31,6 +31,11 @@ export type BitcoinBalance = {
        * number and not which address it belongs to.
        */
       spendable?: number;
+      /**
+       * Unconfirmed sats paid in from elsewhere (an exit landing, a payment):
+       * on their way, not balance, never offered (#2124).
+       */
+      pendingIncoming?: number;
     };
     arkade: {
       /** Confirmed onchain to boarding, awaiting arkade auto-sweep. */

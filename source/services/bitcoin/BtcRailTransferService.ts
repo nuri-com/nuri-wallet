@@ -81,6 +81,7 @@ export async function offboardArkadeToOnchain(params: {
         toAddress,
         source: "arkade",
         toRail: "onchain",
+        settlesOnchain: true,
       }).catch(() => {});
     }
     EventBus.emit("bitcoin:refresh");

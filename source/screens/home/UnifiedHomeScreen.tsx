@@ -831,6 +831,11 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   const onchainSats = onchainActive
     ? Math.max(0, Math.trunc(bitcoinSnapshot.bitcoinBalance.byChannel.onchain))
     : 0;
+  // Sats on their way into the onchain wallet (an exit landing, a payment
+  // still unconfirmed): stated as pending on its row, never as balance (#2124).
+  const onchainPendingSats = onchainActive
+    ? Math.max(0, Math.trunc(bitcoinSnapshot.bitcoinBalance.detail.onchain.pendingIncoming ?? 0))
+    : 0;
   const onchainSpendableSats = Math.max(
     0,
     Math.trunc(bitcoinSnapshot.bitcoinBalance.detail.onchain.spendable ?? onchainSats),
@@ -2561,7 +2566,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   // Highest value on top, as on dev (each row compared in the home currency).
   // The Lightning balance is always "Bitcoin Lightning", also when it is the
   // only bitcoin balance (#2122): "Move to Bitcoin first" names the onchain one.
-  const onchainRowShown = onchainActive && onchainSats > 0;
+  const onchainRowShown = onchainActive && (onchainSats > 0 || onchainPendingSats > 0);
   const walletBlockRowsUnsorted: (WalletBlockRow & { homeValue: number | null })[] = [
     cashRow(mainCash),
     ...(!heldChosen && (otherCashReading ?? 0) > 0 ? [cashRow(otherCash)] : []),
@@ -2582,6 +2587,16 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
             image: BTC_LOGO,
             label: t("screen.HomeScreen.railBitcoin"),
             value: inBitcoin ? satsGlyph(onchainSats) : homeGlyph(satsToHome(onchainSats)),
+            // Only while something is on its way in: the row is one line
+            // otherwise (#2124).
+            detail:
+              onchainPendingSats > 0
+                ? t("screen.HomeScreen.railPending", {
+                    amount: inBitcoin
+                      ? satsGlyph(onchainPendingSats)
+                      : homeGlyph(satsToHome(onchainPendingSats)),
+                  })
+                : null,
           },
         ]
       : []),

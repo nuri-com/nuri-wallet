@@ -175,6 +175,16 @@ const ActivityDetailSheet: React.FC<Props> = ({
                     </View>
                   </View>
                 ))}
+                {detail.swap.fee ? (
+                  <View direction="column" align="stretch" gap="xs">
+                    <Text size="sm" muted>
+                      {t("component.SendReviewSheet.fee")}
+                    </Text>
+                    <Text size="md" emphasis>
+                      {detail.swap.fee}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
             ) : null}
 
