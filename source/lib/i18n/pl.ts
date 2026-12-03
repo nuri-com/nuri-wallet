@@ -695,7 +695,6 @@ export const pl = {
       railDollar: "Dolar",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
-      railPending: "+%{amount} oczekuje",
       railIban: "IBAN",
       railVisa: "Visa",
       receiveEmpty: "Brak adresu.",

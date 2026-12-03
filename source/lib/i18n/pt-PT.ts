@@ -696,7 +696,6 @@ export const ptPT = {
       railDollar: "Dólar",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
-      railPending: "+%{amount} pendente",
       railIban: "IBAN",
       railVisa: "Visa",
       receiveEmpty: "Ainda sem endereço.",

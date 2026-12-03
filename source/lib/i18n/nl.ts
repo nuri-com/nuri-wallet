@@ -697,7 +697,6 @@ export const nl = {
       railDollar: "Dollar",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
-      railPending: "+%{amount} in behandeling",
       railIban: "IBAN",
       railVisa: "Visa",
       receiveEmpty: "Nog geen adres.",

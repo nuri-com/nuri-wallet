@@ -682,7 +682,6 @@ export const tr = {
       railDollar: "Dolar",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
-      railPending: "+%{amount} beklemede",
       railIban: "IBAN",
       railVisa: "Visa",
       receiveEmpty: "Henüz adres yok.",

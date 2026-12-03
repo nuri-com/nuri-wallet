@@ -698,7 +698,6 @@ export const fr = {
       railDollar: "Dollar",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
-      railPending: "+%{amount} en attente",
       railIban: "IBAN",
       railVisa: "Visa",
       receiveEmpty: "Pas encore d'adresse.",
