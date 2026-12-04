@@ -137,11 +137,6 @@ export const WIREX_PCI_CLIENT_ID = IS_MAINNET
 // every build calls it there, whatever network the build targets.
 export const BASE_FAUCET_BASE_URL = "https://banking.nuri.com";
 
-// ── Remit (Lightning or stablecoin → mobile money, banks, merchants) ──
-// The one MCP endpoint for every payout: Tanzania (`send_tzs`) and ZapRemit
-// abroad. A public hostname, pinned here like WIREX_PROXY_BASE_URL.
-export const ZAPREMIT_MCP_URL = "https://remit.paymentrequired.com/mcp";
-
 // ── Notification server ───────────────────────────────────────────────
 // Owns the device-token registry and does the actual sending (Expo Push for
 // native, VAPID-signed web push for the PWA). A public hostname, not a secret,

@@ -239,8 +239,8 @@ async function payArkadeLightningInvoiceTimed(
      * is what is paid. It passes the same amount check as a fresh one.
      */
     lnurlInvoice?: string;
-    /** The payee's own pay-by moment (epoch ms), such as a remit price hold that
-     * ends long before the BOLT11 does. Rechecked at the funding boundary. */
+    /** The payee's own pay-by moment (epoch ms), such as a price hold that ends
+     * long before the BOLT11 does. Rechecked at the funding boundary. */
     payBy?: number | null;
     /** Fires after the ceiling check, the invoice-expiry re-check and the user's
      * approval, immediately before the lockup is funded — the irreversible

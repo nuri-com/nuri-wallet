@@ -3,7 +3,6 @@ import type { SendSuccessReport } from "../lib/send/sendSuccessReport";
 import type { SendBalanceOption } from "../components/send/SendFromRow";
 import type { SendBalance } from "../lib/send/sendRouting";
 // Centralized types for bitcoin domain — extracted from screen files
-import type { ZapRemitDestination } from "../lib/remit/zapremitForm";
 
 export type BitcoinTransactionsProps = {
   visible: boolean;
@@ -59,8 +58,6 @@ export type AddressTx = {
 export type BitcoinSendProps = {
   visible: boolean;
   presetAddress?: string;
-  /** A payout destination picked elsewhere (a scanned TanQR merchant). */
-  presetPayout?: ZapRemitDestination;
   presetAmountSats?: string;
   allowAmountEdit?: boolean;
   /** Which wallet the sats leave from, chosen in BitcoinSendSourceModal. */
@@ -89,6 +86,4 @@ export type BitcoinSendProps = {
   onReviewDismiss?: () => void;
   /** The amount screen came up after all (something the review cannot say): the scanner can go. */
   onLeaveScanner?: () => void;
-  /** A USDC payout from Arkade has no route (swapkit #467): opens the Lightning to Onchain move. */
-  onMoveOnchainFirst?: () => void;
 };

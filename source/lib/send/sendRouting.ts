@@ -4,7 +4,6 @@
 // the money is swapped into the currency of an address the recipient has.
 // Pure: no UI, no service.
 import { type Contact, type Destination, savedContactFor } from "../addressBook/contact";
-import type { ZapRemitDestination } from "../remit/zapremitForm";
 import { routeDestination } from "../../screens/addressBook/addressBookModel";
 import { isValidBitcoinAddressMainnet } from "../bitcoin/address";
 import { isValidEvmAddress } from "../validation";
@@ -44,8 +43,6 @@ export type SendRecipient = {
   destinations: Destination[];
   /** A person (saved contact or Nuri user), shown by name instead of an address. */
   person: { name: string; nuriUsername?: string } | null;
-  /** A bank or mobile money account abroad, picked or scanned. */
-  payout?: ZapRemitDestination;
   /** An amount the scanned or pasted code asked for, in sats or in the stable. */
   amountSats?: string;
   amountStable?: string;
@@ -159,22 +156,8 @@ export function routeFor(balance: SendBalance, destinations: Destination[]): Sen
   return null;
 }
 
-/**
- * How `balance` pays this recipient. A payout abroad is paid from Bitcoin, or
- * from the cash balance where the Tanzanian corridor takes it. Its banks take
- * USDC only: from Euro the order's USDC is bought on the way (the transfer
- * screen hands the order to a swap that receives exactly that).
- */
-export function recipientRoute(
-  balance: SendBalance,
-  recipient: SendRecipient,
-): SendRoute | { kind: "payout-direct" } | null {
-  const { payout } = recipient;
-  if (payout) {
-    if (balance === "arkade") return { kind: "payout-direct" };
-    if (balance === "onchain" || payout.provider !== "tz") return null;
-    return { kind: "payout-direct" };
-  }
+/** How `balance` pays this recipient. */
+export function recipientRoute(balance: SendBalance, recipient: SendRecipient): SendRoute | null {
   return routeFor(balance, recipient.destinations);
 }
 

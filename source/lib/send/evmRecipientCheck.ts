@@ -45,7 +45,6 @@ export async function checkEvmRecipient(
   recipient: SendRecipient,
   lookup: EvmRecipientLookup,
 ): Promise<SendRecipient | null> {
-  if (recipient.payout) return recipient;
   const unnamed = recipient.destinations.filter(isUnnamedEvm);
   if (unnamed.length === 0) return recipient;
 

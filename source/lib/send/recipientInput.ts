@@ -9,8 +9,6 @@ import { isBolt11Invoice } from "../bitcoin/lightning";
 import { parseBitcoinUri } from "../bitcoin/uri";
 import { isNuriLightningAddress, toNuriUsername } from "../pay/nuriUsername";
 import { isEnsName } from "../qr/resolveEns";
-import { normalizeKenyanMobileNumber } from "../remit/kenyaPhone";
-import { normalizeTanzanianMobileNumber } from "../remit/tanzaniaPhone";
 import { isValidEvmAddress } from "../validation";
 import { networkOfPrefix } from "./evmNetworks";
 import { isLnurlPaymentInput, normalizeLightningInput } from "../../services/bitcoin/LnurlService";
@@ -49,8 +47,7 @@ export const ark = (raw: string): Destination => ({
   network: "ark",
   asset: "BTC",
 });
-// Invoices, Lightning addresses, LNURLs and the phone numbers the Bitcoin send
-// pays by minting an invoice: all of them are paid over Lightning from Arkade.
+// Invoices, Lightning addresses and LNURLs: all of them are paid over Lightning from Arkade.
 export const lightning = (raw: string): Destination => ({ type: "lightning", raw });
 
 /** The recipient a string names, or null when it names nothing payable. */
@@ -99,9 +96,6 @@ export function parseRecipientInput(input: string): RecipientInput | null {
   const ln = normalizeLightningInput(raw);
   if (isBolt11Invoice(ln) || (isLnurlPaymentInput(ln) && !isNuriLightningAddress(ln))) {
     return { kind: "destinations", destinations: [lightning(ln)] };
-  }
-  if (normalizeTanzanianMobileNumber(raw) || normalizeKenyanMobileNumber(raw)) {
-    return { kind: "destinations", destinations: [lightning(raw)] };
   }
 
   const username = toNuriUsername(raw);

@@ -53,6 +53,7 @@ import {
   assertInvoiceMatchesOrder,
   canDropPending,
   canReopenPayment,
+  isClaimable,
   visiblePending,
   mergeRecords,
   parseComplete,
@@ -527,14 +528,21 @@ export async function claimEsimOrder(paymentHash: string): Promise<CompleteResul
   const gen = generation;
   const order = current.pending.find((p) => p.paymentHash === paymentHash);
   if (!order) return null;
+  // nadanada closed this checkout (410): asking again only gets another 410.
+  if (!isClaimable(order)) return { status: "gone" };
   if (order.topupIccid) return claimTopup(order, gen);
   // 404 = nadanada has no checkout for this payment: an answer, not a failure.
+  // 410 = nadanada closed the checkout: an answer too, never asked again.
   const { status, body } = await request("/esim/complete", {
     method: "POST",
     body: { paymentHash },
-    answers: [402, 404],
+    answers: [402, 404, 410],
   });
   const result = parseComplete(status, body);
+  if (result.status === "gone") {
+    await markGone(paymentHash, gen);
+    return result;
+  }
   if (result.status === "unpaid") {
     if (canDropPending(order, Date.now())) {
       await edit(
@@ -571,8 +579,13 @@ async function claimTopup(order: EsimPendingOrder, gen: number): Promise<Complet
   const { status, body } = await request(`/esim/${encodeURIComponent(iccid)}/complete`, {
     method: "POST",
     body: { paymentHash: order.paymentHash },
+    answers: [402, 410],
   });
   const result = parseTopupComplete(status, body);
+  if (result.status === "gone") {
+    await markGone(order.paymentHash, gen);
+    return result;
+  }
   if (result.status === "unpaid") {
     if (canDropPending(order, Date.now())) {
       await edit(
@@ -595,6 +608,24 @@ async function claimTopup(order: EsimPendingOrder, gen: number): Promise<Complet
   );
   statusListeners.forEach((listener) => listener(iccid));
   return null;
+}
+
+/**
+ * nadanada answered 410 Gone: record it on the order (and its backup) so no
+ * pass, reload or restored copy asks again. The order itself stays: whether
+ * it was paid is not something a 410 proves, so a paid one keeps its history
+ * and shows as needing support.
+ */
+async function markGone(paymentHash: string, gen: number): Promise<void> {
+  await edit(
+    (record) => ({
+      ...record,
+      pending: record.pending.map((p) =>
+        p.paymentHash === paymentHash && p.goneAt === undefined ? { ...p, goneAt: Date.now() } : p,
+      ),
+    }),
+    gen,
+  );
 }
 
 const statusListeners = new Set<(iccid: string) => void>();
@@ -681,7 +712,7 @@ export function claimPendingEsims(
   if (!claiming) {
     claiming = (async () => {
       await loadEsims();
-      for (const order of current.pending.filter(which)) {
+      for (const order of current.pending.filter((p) => isClaimable(p) && which(p))) {
         try {
           const result = await claimEsimOrder(order.paymentHash);
           claimFailingSince.delete(order.paymentHash);
@@ -757,6 +788,9 @@ export async function guardEsimInvoiceFunding(paymentHash: string): Promise<void
   if (order.sendStartedAt !== undefined || order.paidAt !== undefined) {
     throw new Error("This eSIM order already has a payment. Nothing was sent.");
   }
+  if (!isClaimable(order)) {
+    throw new Error("This eSIM order is closed. Nothing was sent.");
+  }
   await edit(
     (record) => ({
       ...record,
@@ -818,7 +852,9 @@ export function startEsimTracking(): () => void {
     // Fast cadence only for orders that can still settle now (open invoice or
     // already paid); an abandoned one is rechecked on start and foreground.
     canTick: () =>
-      backupDirty || !relaySynced || current.pending.some((p) => visiblePending(p, Date.now())),
+      backupDirty ||
+      !relaySynced ||
+      current.pending.some((p) => isClaimable(p) && visiblePending(p, Date.now())),
     tick: () => {
       void healEsimBackup();
       void claimPendingEsims((p) => visiblePending(p, Date.now()));

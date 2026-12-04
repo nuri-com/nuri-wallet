@@ -89,6 +89,14 @@ export type EsimPendingOrder = {
    * a wallet restore: the invoice is then never offered for payment again.
    */
   sendStartedAt?: number;
+  /**
+   * Set when nadanada answered 410 Gone for the order's checkout: it will not
+   * complete it any more, so it is not asked again (each ask is only another
+   * 410). Kept in the record and its backup, so a reload or a restore does not
+   * start asking again. Says nothing about payment: a paid order keeps its
+   * history and turns to support, an unpaid one is never offered for payment.
+   */
+  goneAt?: number;
   /** A top-up: the owned eSIM (ICCID) this order adds a bundle to. */
   topupIccid?: string;
   /** Country/region slug, so a top-up can be priced for the same place. */
@@ -214,17 +222,22 @@ export type CreatedOrder = {
   expiresAt: number | null;
 };
 
-export type TopupCompleteResult = { status: "unpaid" } | { status: "done" };
+export type TopupCompleteResult = { status: "unpaid" } | { status: "gone" } | { status: "done" };
 
-/** /esim/{iccid}/complete: 402 = not settled yet; 200 = bundle added. */
+/**
+ * /esim/{iccid}/complete: 402 = not settled yet; 410 = nadanada closed this
+ * checkout and will not complete it; 200 = bundle added.
+ */
 export function parseTopupComplete(status: number, body: unknown): TopupCompleteResult {
   if (status === 402) return { status: "unpaid" };
+  if (status === 410) return { status: "gone" };
   unwrap(body, "top-up");
   return { status: "done" };
 }
 
 export type CompleteResult =
   | { status: "unpaid" }
+  | { status: "gone" }
   | {
       status: "done";
       iccid: string;
@@ -400,10 +413,13 @@ export function assertInvoiceMatchesOrder(
 
 /**
  * /esim/complete: 402 = not settled yet; 404 = nadanada has no checkout for
- * this payment, so nothing was paid to it either; 200 = the eSIM.
+ * this payment, so nothing was paid to it either; 410 = nadanada closed the
+ * checkout and will not complete it (not proof that nothing was paid); 200 =
+ * the eSIM.
  */
 export function parseComplete(status: number, body: unknown): CompleteResult {
   if (status === 402 || status === 404) return { status: "unpaid" };
+  if (status === 410) return { status: "gone" };
   const data = unwrap(body, "complete");
   const nested = isRecord(data.esimData) ? data.esimData : {};
   const install = isRecord(data.installationDetails) ? data.installationDetails : nested;
@@ -599,9 +615,21 @@ export function canDropPending(order: EsimPendingOrder, now: number): boolean {
   );
 }
 
-/** Pending orders worth showing: an open invoice, or one the wallet paid. */
+/**
+ * Pending orders worth showing: an open invoice nadanada still serves, or one
+ * the wallet paid (shown until delivered, as support once nadanada closed it).
+ * A closed order whose send this wallet started stays too, as support: the
+ * payment may have gone out before the app recorded it as paid.
+ */
 export function visiblePending(order: EsimPendingOrder, now: number): boolean {
-  return order.paidAt !== undefined || isInvoiceOpen(order, now);
+  if (order.paidAt !== undefined) return true;
+  if (order.goneAt !== undefined) return order.sendStartedAt !== undefined;
+  return isInvoiceOpen(order, now);
+}
+
+/** Whether nadanada is still worth asking for this order (it did not answer 410). */
+export function isClaimable(order: EsimPendingOrder): boolean {
+  return order.goneAt === undefined;
 }
 
 /** Whether the invoice can still be paid (shown as "waiting for payment"). */
@@ -642,13 +670,20 @@ export function orderDelivery(
   claimUnsettledSince?: number,
 ): OrderDelivery | "slow" | null {
   if (order.paidAt !== undefined) {
+    // nadanada closed the checkout of a paid order: waiting cannot deliver it.
+    if (order.goneAt !== undefined) return "slow";
     const failing =
       claimFailingSince !== undefined && now - claimFailingSince > CLAIM_FAILING_SLOW_MS;
     const unsettled =
       claimUnsettledSince !== undefined && now - claimUnsettledSince > CLAIM_UNSETTLED_SLOW_MS;
     return failing || unsettled || now - order.paidAt > slowAfterMs ? "slow" : "delivering";
   }
-  if (order.sendStartedAt !== undefined && isInvoiceOpen(order, now)) return "sending";
+  if (order.sendStartedAt !== undefined) {
+    // nadanada closed the checkout after a send started: sats may have moved
+    // and nothing will deliver it, so the row offers support.
+    if (order.goneAt !== undefined) return "slow";
+    if (isInvoiceOpen(order, now)) return "sending";
+  }
   return null;
 }
 
@@ -673,6 +708,7 @@ export function canReopenPayment(
   return (
     order.paidAt === undefined &&
     order.sendStartedAt === undefined &&
+    order.goneAt === undefined &&
     !sendStartedForHash &&
     order.expiresAt - now > REOPEN_MIN_LEFT_MS
   );
@@ -706,6 +742,7 @@ function isPending(value: unknown): value is EsimPendingOrder {
     typeof value.expiresAt === "number" &&
     (value.paidAt === undefined || typeof value.paidAt === "number") &&
     (value.sendStartedAt === undefined || typeof value.sendStartedAt === "number") &&
+    (value.goneAt === undefined || typeof value.goneAt === "number") &&
     (value.topupIccid === undefined || typeof value.topupIccid === "string")
   );
 }
@@ -749,10 +786,13 @@ export function mergeRecords(a: EsimRecord, b: EsimRecord): EsimRecord {
     // dropped as unpaid or its invoice offered for a second payment.
     const paidAt = seen?.paidAt ?? order.paidAt;
     const sendStartedAt = seen?.sendStartedAt ?? order.sendStartedAt;
+    // A closed checkout stays closed: an older copy must not restart asking.
+    const goneAt = seen?.goneAt ?? order.goneAt;
     pending.set(order.paymentHash, {
       ...(seen ?? order),
       ...(paidAt !== undefined ? { paidAt } : {}),
       ...(sendStartedAt !== undefined ? { sendStartedAt } : {}),
+      ...(goneAt !== undefined ? { goneAt } : {}),
     });
   }
   return {
@@ -768,7 +808,9 @@ export function sameRecord(a: EsimRecord, b: EsimRecord): boolean {
   const key = (r: EsimRecord) =>
     JSON.stringify([
       r.esims.map((e) => e.iccid).sort(),
-      r.pending.map((p) => `${p.paymentHash}:${p.paidAt ?? ""}:${p.sendStartedAt ?? ""}`).sort(),
+      r.pending
+        .map((p) => `${p.paymentHash}:${p.paidAt ?? ""}:${p.sendStartedAt ?? ""}:${p.goneAt ?? ""}`)
+        .sort(),
       [...r.doneTopups].sort(),
     ]);
   return key(a) === key(b);

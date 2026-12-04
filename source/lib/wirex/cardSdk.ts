@@ -115,6 +115,16 @@ type RevealSnapshotLike = {
 /** The native session holds revealed values this long; after it, rows stay masked until load(). */
 export const CARD_SDK_SESSION_HOLD_MS = 120_000;
 
+/**
+ * Whether a native card row starts masked. Only the CVV is masked at first;
+ * once the user tapped its eye to load the card again (the values had hidden
+ * themselves), the remounted CVV row starts shown, or that tap would load the
+ * card and still leave the CVV hidden.
+ */
+export function startsMasked(field: "pan" | "expiry" | "cvv", cvvAsked: boolean): boolean {
+  return field === "cvv" && !cvvAsked;
+}
+
 function revealFields(snapshot: RevealSnapshotLike): RevealFieldLike[] {
   return Array.isArray(snapshot.fields)
     ? (snapshot.fields.filter((f) => f && typeof f === "object") as RevealFieldLike[])

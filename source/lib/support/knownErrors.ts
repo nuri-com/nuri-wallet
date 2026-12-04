@@ -89,6 +89,15 @@ const KNOWN_ERRORS: readonly Entry[] = [
     ),
   },
   {
+    // SQLite answered SQLITE_BUSY (code 5) after its own wait and the app's
+    // retries (#2119). An app-side storage fault, not the network or the
+    // signer; which database and which step go in the report's detail line.
+    code: "local_storage_busy",
+    explanation:
+      "The app's storage on this phone was busy for a moment, so this step did not finish.",
+    matches: has(/database is locked|SQLITE_BUSY|Error code 5\b/i),
+  },
+  {
     code: "rate_limited",
     explanation: "The server was busy and asked the app to wait, so the request did not finish.",
     matches: has(/\b429\b|too many requests|rate[ -]?limit|cloudflare_1015/i),

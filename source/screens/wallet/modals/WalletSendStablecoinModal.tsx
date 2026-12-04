@@ -5,7 +5,6 @@ import { Keyboard } from "react-native";
 import { Button, ButtonText, IconButton, Scroll, Text, View } from "@ds";
 
 import { EUR_FLAG, USD_FLAG } from "../../../components/AmountDisplay";
-import { groupCount } from "../../../lib/formatting";
 import AmountKeypad from "../../../components/AmountKeypad";
 import { useKeypadFit } from "../../../lib/useKeypadFit";
 import DsSheetHost from "../../../components/DsSheetHost";
@@ -20,7 +19,6 @@ import { rememberNuriPayment } from "../../../services/addressBook/nuriContactSy
 import { isValidEvmAddress } from "../../../lib/validation";
 import { scannedAmountPrefill } from "../../../lib/amounts";
 import { useFiatAmountInput } from "../../../lib/useFiatAmountInput";
-import { type BoundTzOffer, tzOfferFor } from "../../../lib/remit/tzOfferBinding";
 import { sendTokenOnBase } from "../../../services/base/BaseTokenTransferService";
 import { type ReviewConsent, isReviewConsentExpired } from "../../../services/auth/reviewConsent";
 import { usePreparedReview } from "../../../components/send/usePreparedReview";
@@ -38,14 +36,6 @@ import { sendHeader } from "../../../lib/send/sendHeader";
 import { acceptsWalletSend } from "../../addressBook/addressBookModel";
 import { startMovePill } from "../../../services/wallet/CardTransferPill";
 import { reportErrorToSupport } from "../../../lib/support/reportErrorToSupport";
-import { TZ_METHODS, type ZapRemitDestination } from "../../../lib/remit/zapremitForm";
-import {
-  createTzOrder,
-  quoteTzPayout,
-  type TzStablePayment,
-  tzPaymentLapsed,
-} from "../../../services/remit/RemitService";
-import { ownRemitRefundTargets } from "../../../services/remit/remitRefundTargets";
 import AppFooter from "../../../components/AppFooter";
 
 type Props = WalletSendStablecoinProps;
@@ -54,10 +44,8 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   visible,
   onClose,
   onBack,
-  onPayoutSwap,
   prefilledAddress,
   prefilledAmount,
-  presetPayout,
   maxStablecoinAvailable,
   token,
   onSuccess,
@@ -85,28 +73,7 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   useEffect(() => {
     if (!visible) setReviewOpen(false);
   }, [visible]);
-  // A Tanzanian bank, Lipa Namba or TanQR paid from this balance: the amount
-  // is typed in shillings, the order then states the exact stable amount and
-  // the address, and a second press sends exactly that.
-  const [payout, setPayout] = useState<ZapRemitDestination | null>(null);
-  const [tzsDigits, setTzsDigits] = useState("");
-  const [tzEstimate, setTzEstimate] = useState<number | null>(null);
-  // The order's offer for the stable it was priced in; another balance paying
-  // retires it (a new order is fetched), it is never relabelled.
-  const [tzBound, setTzBound] = useState<BoundTzOffer | null>(null);
-  // Synchronous in-flight latch for the order request (see handleTzOrder).
-  const tzOrderInFlight = useRef(false);
   const stableCode = token?.code === "USD" ? "USDC" : "EURC";
-  const tzsAmount = Number(tzsDigits) || 0;
-  const tzPayment = tzOfferFor(tzBound, stableCode);
-  const tzMethod = payout ? TZ_METHODS.find((m) => m.code === payout.methodCode) : undefined;
-  const tzOutOfBand =
-    !!tzMethod && tzsAmount > 0 && (tzsAmount < tzMethod.min || tzsAmount > tzMethod.max);
-  const tzStableAmount = tzPayment ? Number(tzPayment.amount) : tzEstimate;
-  const tzOverBalance =
-    tzStableAmount != null &&
-    maxStablecoinAvailable != null &&
-    tzStableAmount > maxStablecoinAvailable;
   // Every send reaches this screen with its recipient decided (the recipient
   // sheet, a scan, a contact, Send again) or as a card top-up.
   const recipient = (prefilledAddress ?? "").trim();
@@ -135,11 +102,6 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
     // A failure belongs to the attempt that produced it — reopening the sheet
     // must not greet the user with a stale "Try again".
     setSendFailed(false);
-    // A scanned TanQR opens straight on the shilling amount for that merchant.
-    setPayout(presetPayout ?? null);
-    setTzsDigits("");
-    setTzEstimate(null);
-    setTzBound(null);
     // A scanned amount is always kept, even above the balance (#1486): the
     // field shows what the QR asked for and the CTA stays blocked with the
     // "exceeds balance" hint, instead of silently emptying the field.
@@ -148,7 +110,7 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
     setAmount(prefill.display);
     // No balance dependency: the prefill no longer depends on it, and a balance
     // refresh must not reset the recipient or an amount the user edited.
-  }, [visible, prefilledAmount, presetPayout, setAmount]);
+  }, [visible, prefilledAmount, setAmount]);
 
   const validAddress = useMemo(() => isValidEvmAddress(recipient), [recipient]);
   const acceptsSavedDestination = useMemo(
@@ -162,86 +124,18 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
     [savedContacts, recipient, acceptsSavedDestination],
   );
 
-  // The shown price for the typed shillings; the order states the real one.
-  useEffect(() => {
-    if (!payout || tzsAmount <= 0 || tzOutOfBand) {
-      setTzEstimate(null);
-      return;
-    }
-    let live = true;
-    const handle = setTimeout(() => {
-      quoteTzPayout(tzsAmount)
-        .then((p) => live && setTzEstimate(stableCode === "USDC" ? p.usdc : p.eurc))
-        .catch(() => live && setTzEstimate(null));
-    }, 400);
-    return () => {
-      live = false;
-      clearTimeout(handle);
-    };
-  }, [payout, tzsAmount, tzOutOfBand, stableCode]);
-
-  // Any edit to the shillings drops an order already priced for the old amount.
-  const editTzs = (next: string) => {
-    if (isRequesting) return;
-    setTzBound(null);
-    setSendFailed(false);
-    setTzsDigits(next.replace(/^0+/, "").slice(0, 9));
-  };
-
-  // First press: the order, which states the exact amount and address. Nothing
-  // moves; an unpaid order lapses on its own.
-  const handleTzOrder = async () => {
-    if (!payout || tzsAmount <= 0 || tzOutOfBand || isRequesting) return;
-    // Two taps can land before React commits isRequesting, and both closures
-    // would still read false; the ref is the latch that makes it one order.
-    if (tzOrderInFlight.current) return;
-    tzOrderInFlight.current = true;
-    // A lapsed offer this replaces is dropped first, so a failed request
-    // (#2026: no answer, outcome unknown) never leaves its stale amount shown.
-    // The order is not retried on its own; Try again is the user's next tap.
-    setTzBound(null);
-    setIsRequesting(true);
-    setSendFailed(false);
-    try {
-      // The user pays this order from their own address, which the service
-      // refunds by itself; only a Lightning target is named here.
-      const { lightningAddress } = await ownRemitRefundTargets();
-      const order = await createTzOrder(tzsAmount, payout.recipient, { lightningAddress });
-      const offer = stableCode === "USDC" ? order.usdc : order.eurc;
-      // A Tanzanian bank takes USDC only: from Euro, that exact USDC is bought
-      // on the way and settles at the order's own address.
-      if (!offer && stableCode === "EURC" && order.usdc && onPayoutSwap) {
-        onPayoutSwap({ payTo: order.usdc.payTo, amount: order.usdc.amount, label: payout.summary });
-        return;
-      }
-      if (!offer) throw new Error(`no ${stableCode} offer`);
-      setTzBound({ stable: stableCode, offer });
-    } catch (err) {
-      setSendFailed(true);
-      void reportErrorToSupport({
-        error: err,
-        userMessage: "I tried to start a payout to Tanzania and it did not start.",
-      }).catch(() => {});
-    } finally {
-      tzOrderInFlight.current = false;
-      setIsRequesting(false);
-    }
-  };
-
   // A manual keypad edit is its own intent — it drops the exact scan string.
   const handleDigit = (digit: string) => {
-    if (payout) return editTzs(tzsDigits + digit);
     if (!amountEditable) return;
     setExactScannedAmount(null);
     handleChangeText(amount + digit);
   };
   const handleDecimal = () => {
-    if (payout || !amountEditable) return;
+    if (!amountEditable) return;
     setExactScannedAmount(null);
     handleChangeText(`${amount}.`);
   };
   const handleDelete = () => {
-    if (payout) return editTzs(tzsDigits.slice(0, -1));
     if (!amountEditable) return;
     setExactScannedAmount(null);
     handleChangeText(amount.slice(0, -1));
@@ -249,33 +143,31 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
 
   // `prepared`: the review runs this while it is read (see usePreparedReview):
   // the transfer is built and waits at its broadcast for the review's tap.
-  const handleSend = async (exact?: TzStablePayment, prepared?: ReviewConsent) => {
+  const handleSend = async (prepared?: ReviewConsent) => {
     // The "Save as contact" attempt this send is confirmed with.
     const saveToken = saveContact?.token;
-    const addr = (exact?.payTo ?? recipient).trim();
-    if (exact) {
-      if (tzOverBalance) return;
-    } else if (!addr) {
+    const addr = recipient.trim();
+    if (!addr) {
       console.log("[WalletSendStablecoinModal] Address missing");
       return;
     }
-    if (!exact && !validAddress) {
+    if (!validAddress) {
       console.log("[WalletSendStablecoinModal] Invalid recipient address");
       return;
     }
-    if (!exact && parsedAmount <= 0) {
+    if (parsedAmount <= 0) {
       console.log("[WalletSendStablecoinModal] Invalid amount");
       return;
     }
-    if (!exact && isBelowMinimum) {
+    if (isBelowMinimum) {
       console.log("[WalletSendStablecoinModal] Amount below minimum");
       return;
     }
-    if (!exact && scannedExceedsBalance) {
+    if (scannedExceedsBalance) {
       console.log("[WalletSendStablecoinModal] Exact scanned amount exceeds balance");
       return;
     }
-    if (!exact && exceedsBalance) {
+    if (exceedsBalance) {
       console.log("[WalletSendStablecoinModal] Amount exceeds available balance");
       return;
     }
@@ -296,9 +188,8 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
       // The exact scan string (full precision) wins over the displayed,
       // 2-decimal-capped field; manual input is used as typed. parseUnits gets
       // the string untouched (trailing dot stripped).
-      // A payout order names its own amount, which must arrive exactly.
-      const sendAmount = exact?.amount ?? (exactScannedAmount ?? amount).replace(/\.$/, "");
-      const sentAmount = exact ? Number(exact.amount) : parsedAmount;
+      const sendAmount = (exactScannedAmount ?? amount).replace(/\.$/, "");
+      const sentAmount = parsedAmount;
       const { hash: txHash, confirmed } = await sendTokenOnBase({
         toAddress: addr as `0x${string}`,
         amount: sendAmount,
@@ -343,7 +234,7 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
       }
 
       // Paid a Nuri user by username: they join the address book (#1770).
-      const paidUsername = !exact ? person?.nuriUsername : undefined;
+      const paidUsername = person?.nuriUsername;
       if (paidUsername) {
         void rememberNuriPayment(paidUsername, [evmDestination(addr)]).catch(() => {});
       }
@@ -374,9 +265,8 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
     }
   };
 
-  const isCtaDisabled = payout
-    ? isRequesting || tzsAmount <= 0 || tzOutOfBand || tzOverBalance
-    : isRequesting || !validAddress || parsedAmount <= 0 || overBalance || isBelowMinimum;
+  const isCtaDisabled =
+    isRequesting || !validAddress || parsedAmount <= 0 || overBalance || isBelowMinimum;
 
   // The token decides the code: a USDC send must not render "EUR". No token is
   // the euro send (BASE_EURC), stated in the currency it moves — never the
@@ -398,13 +288,13 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   // whatever picked it. Neutral: a user's Safe and EOA are both theirs.
   const replacedNote = paidAddressNote(replacedAddress, recipient);
   const sendToHeader = sendHeader({
-    person: payout ? null : recipientPerson,
-    identifier: payout ? payout.summary : recipient || null,
+    person: recipientPerson,
+    identifier: recipient || null,
   });
-  // A send to someone is reviewed on a sheet first; a payout abroad keeps its
-  // own quote step. The token arrives whole (the gas is dripped to the wallet, not taken from
-  // the amount), so the review says "No fee".
-  const reviewable = !payout && !sendFailed;
+  // A send to someone is reviewed on a sheet first. The token arrives whole
+  // (the gas is dripped to the wallet, not taken from the amount), so the
+  // review says "No fee".
+  const reviewable = !sendFailed;
   const review: ReviewInput = {
     to: {
       kind: "person",
@@ -435,27 +325,6 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
 
   // Amount-step only. The recipient step has its own hint (recipientHint) and
   // owns the address message — carrying it here too printed it twice.
-  // What blocks the amount (balance, the payout's band) is the button's label.
-  const tzBlock = !payout
-    ? null
-    : tzOverBalance
-      ? t("screen.WalletSendStablecoinModal.exceedsBalanceHint")
-      : tzOutOfBand && tzMethod && tzsAmount > 0
-        ? tzsAmount < tzMethod.min
-          ? t("screen.BitcoinSendScreen.remitMinimum", {
-              amount: groupCount(tzMethod.min),
-              currency: "TZS",
-            })
-          : t("screen.BitcoinSendScreen.remitMaximum", {
-              amount: groupCount(tzMethod.max),
-              currency: "TZS",
-            })
-        : null;
-  // Under the chip: what the shillings cost, the one figure the screen adds.
-  const tzHint =
-    payout && !tzBlock && tzStableAmount != null
-      ? `${tzPayment ? "" : "\u2248 "}${tzStableAmount.toFixed(2)} ${stableCode}`
-      : null;
   const amountHint =
     !overBalance && recipient.length > 0 && !validAddress
       ? t("screen.WalletSendStablecoinModal.invalidAddressError")
@@ -463,32 +332,22 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
 
   // A failed attempt only relabels the CTA: still the same button, still the
   // same tap, so retrying costs the user nothing to figure out.
-  const ctaLabel = payout
-    ? isRequesting
-      ? t("screen.WalletSendStablecoinModal.loadingLabel")
-      : tzBlock
-        ? tzBlock
+  const ctaLabel = isRequesting
+    ? t("screen.WalletSendStablecoinModal.loadingLabel")
+    : overBalance
+      ? t("screen.WalletSendStablecoinModal.exceedsBalanceHint")
+      : isBelowMinimum && parsedAmount > 0
+        ? t("screen.WalletSendStablecoinModal.minimumLabel", {
+            symbol: currencySymbol,
+            amount: STABLECOIN_MIN_SEND_AMOUNT,
+          })
         : sendFailed
           ? t("screen.WalletSendStablecoinModal.tryAgainLabel")
-          : tzPayment
-            ? t("screen.BitcoinSendScreen.remitConfirmTo", { name: payout.summary })
-            : t("component.PayoutAbroadSheet.continue")
-    : isRequesting
-      ? t("screen.WalletSendStablecoinModal.loadingLabel")
-      : overBalance
-        ? t("screen.WalletSendStablecoinModal.exceedsBalanceHint")
-        : isBelowMinimum && parsedAmount > 0
-          ? t("screen.WalletSendStablecoinModal.minimumLabel", {
-              symbol: currencySymbol,
-              amount: STABLECOIN_MIN_SEND_AMOUNT,
-            })
-          : sendFailed
-            ? t("screen.WalletSendStablecoinModal.tryAgainLabel")
-            : // Reviewed first, so the button says Review before an amount is
-              // in too (it read Send at zero, unlike every other amount screen).
-              reviewable
-              ? t("component.SendReviewSheet.review")
-              : t("screen.WalletSendStablecoinModal.sendLabel");
+          : // Reviewed first, so the button says Review before an amount is
+            // in too (it read Send at zero, unlike every other amount screen).
+            reviewable
+            ? t("component.SendReviewSheet.review")
+            : t("screen.WalletSendStablecoinModal.sendLabel");
 
   // The failure state is carried by the label alone, so the accessible name has
   // to carry it too — otherwise assistive tech announces "Send EUR" on a button
@@ -504,7 +363,7 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   const prepared = usePreparedReview({
     active: reviewShown && !isCtaDisabled,
     subject: `${recipient.trim()}|${amount}|${token?.code ?? "EUR"}`,
-    start: (consent) => handleSendRef.current(undefined, consent),
+    start: (consent) => handleSendRef.current(consent),
     onGiveUp: () => setReviewOpen(false),
   });
 
@@ -529,23 +388,18 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
             paddingBottom={keypadFit.compact ? "sm" : "lg"}
             fill="grow"
           >
-            {!payout && recipientPerson && replacedNote ? (
+            {recipientPerson && replacedNote ? (
               <Text size="sm" muted align="center">
                 {t("screen.WalletSendStablecoinModal.addressReplaced", replacedNote)}
               </Text>
             ) : null}
 
             {
-              // The figure and which balance pays (operation.html 1), in
-              // shillings for a payout abroad.
+              // The figure and which balance pays (operation.html 1).
               <SendAmountHero
                 onSpare={keypadFit.onSpare}
-                figure={
-                  payout
-                    ? `TZS ${tzsDigits ? groupCount(Number(tzsDigits)) : "0"}`
-                    : `${currencyGlyph} ${amount || "0.00"}`
-                }
-                figureA11y={payout ? `${tzsDigits || "0"} TZS` : `${amount || "0"} ${stableCode}`}
+                figure={`${currencyGlyph} ${amount || "0.00"}`}
+                figureA11y={`${amount || "0"} ${stableCode}`}
                 from={
                   <SendFromRow
                     options={balanceOptions}
@@ -555,11 +409,7 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
                     onPick={onPickBalance}
                   />
                 }
-                message={
-                  (payout ? tzHint : amountHint)
-                    ? { text: (payout ? tzHint : amountHint) as string, tone: "info" }
-                    : null
-                }
+                message={amountHint ? { text: amountHint, tone: "info" } : null}
               />
             }
 
@@ -584,13 +434,6 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
             onPress={() => {
               if (reviewable) {
                 setReviewOpen(true);
-                return;
-              }
-              if (payout) {
-                // A lapsed order is never paid: a fresh one is fetched and its
-                // amount shown again before anything moves.
-                if (tzPayment && !tzPaymentLapsed(tzPayment.expiresAt)) void handleSend(tzPayment);
-                else void handleTzOrder();
                 return;
               }
               void handleSend();

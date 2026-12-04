@@ -229,8 +229,7 @@ export type SaveOffer = { destination: Destination; name?: string; nuriUsername?
 
 /**
  * The saveable destination of a finished Bitcoin send, or null. A BOLT11
- * invoice is single-use and a remittance phone number is not a Bitcoin
- * destination, so neither is offered; a Lightning address / LNURL is.
+ * invoice is single-use, so it is not offered; a Lightning address / LNURL is.
  */
 /** One destination row of the add/edit form. */
 export type DraftDestination = {

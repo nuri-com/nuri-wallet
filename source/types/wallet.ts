@@ -2,7 +2,6 @@ import type { SaveContactOffer } from "../lib/send/sendSaveSlot";
 import type { SendBalanceOption } from "../components/send/SendFromRow";
 import type { SendBalance } from "../lib/send/sendRouting";
 // Centralized types for wallet domain — extracted from screen files
-import type { ZapRemitDestination } from "../lib/remit/zapremitForm";
 
 export type PendingWalletTransfer = {
   amount: number;
@@ -56,17 +55,10 @@ export type BankInfo = {
 export type WalletSendStablecoinProps = {
   visible: boolean;
   onClose: () => void;
-  /**
-   * A Tanzanian order that takes only USDC, paid from Euro: the host opens a
-   * swap that receives exactly `amount` USDC at `payTo`.
-   */
-  onPayoutSwap?: (target: { payTo: string; amount: string; label: string }) => void;
   /** Back to the recipient step (the step before); absent = the screen keeps its Close. */
   onBack?: () => void;
   prefilledAddress?: string | null;
   prefilledAmount?: string | null;
-  /** A payout destination a scanned code named (a TanQR merchant). */
-  presetPayout?: ZapRemitDestination | null;
   maxStablecoinAvailable?: number | null;
   /**
    * Which ERC20 leaves the wallet. Defaults to the home-currency stablecoin

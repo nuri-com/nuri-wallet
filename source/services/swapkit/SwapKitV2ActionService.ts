@@ -566,6 +566,27 @@ export async function wasAnyV2ActionStarted(orderId: string): Promise<boolean> {
   return Object.keys(started).some((entry) => entry.startsWith(prefix));
 }
 
+/**
+ * True only when an order's funding is PROVEN on this device: some action of
+ * it reached the broadcast boundary (STARTED marker) AND its evidence was
+ * journaled afterwards. The marker alone is written just before the send, so a
+ * crash between the two leaves "marker, no evidence": the send may or may not
+ * have gone out, and reconciliation decides. Evidence alone is not funding
+ * either (public actions journal results that move no money). Reads strictly:
+ * an unreadable journal throws.
+ */
+export async function wasAnyV2FundingProven(orderId: string): Promise<boolean> {
+  const started = await getCacheValue<unknown>(STARTED_KEY);
+  if (started == null) return false;
+  if (typeof started !== "object") throw new Error(`unreadable v2 action journal ${STARTED_KEY}`);
+  const journal = await getCacheValue<unknown>(JOURNAL_KEY);
+  if (journal == null) return false;
+  if (typeof journal !== "object") throw new Error(`unreadable v2 action journal ${JOURNAL_KEY}`);
+  const prefix = journalKey(orderId, "");
+  const evidence = journal as Record<string, unknown>;
+  return Object.keys(started).some((entry) => entry.startsWith(prefix) && evidence[entry] != null);
+}
+
 // ── The dispatcher ──────────────────────────────────────────────────
 
 export const BASE_CHAIN_ID = 8453;
@@ -816,7 +837,9 @@ async function runAndSubmitV2Action(
   // PERSIST-BEFORE-SUBMIT: the evidence is durable before the network call, so
   // a crash mid-submit retries into the replay path above.
   await journalEvidence(orderId, actionId, evidence);
-  if (markedStarted && !isReRunnableApprove(action)) {
+  // A reconciled start (marker from before a restart, evidence only now) is
+  // proven funded from here as well: release what was held against it.
+  if ((markedStarted || ctx.previouslyStarted) && !isReRunnableApprove(action)) {
     try {
       options.afterFunding?.();
     } catch {}

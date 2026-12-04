@@ -2,9 +2,7 @@ import { maxAmountForSpend } from "../bitcoin/maxAmountForSpend";
 import { maxFundAmountSats } from "../../services/swapkit/SwapKitArkadeIntentsCreate";
 
 export type SendSpendRoute = {
-  /** A bank swap: spends exactly the accepted option's sats. */
-  swapPayout: boolean;
-  /** A Lightning invoice, LNURL or mobile-money payout: funds an Arkade lockup. */
+  /** A Lightning invoice or LNURL: funds an Arkade lockup. */
   lightning: boolean;
   /** An Arkade balance paying a Bitcoin address: a plain collaborative exit
    * (offboard) for every amount (swapkit #467). */
@@ -27,7 +25,6 @@ export type SendSpendRoute = {
  * was entered.
  */
 export function sendSpendSats(sats: number, route: SendSpendRoute): number {
-  if (route.swapPayout) return sats;
   if (route.lightning) return maxFundAmountSats(sats);
   if (route.arkadeToBitcoinAddress) return route.exitSpend ? route.exitSpend(sats) : sats;
   return sats;

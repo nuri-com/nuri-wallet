@@ -30,7 +30,6 @@ export function bitcoinFormKind(input: RecipientInput | null): BitcoinFormKind |
   if (destination.type !== "lightning") return null;
   const raw = destination.raw.trim();
   if (INVOICE_RE.test(raw)) return "invoice";
-  // A phone number abroad also pays over Lightning, but it is not a wallet.
   if (raw.includes("@") || LNURL_RE.test(raw)) return "lightning-address";
   return null;
 }
@@ -43,10 +42,10 @@ export const takesName = (kind: BitcoinFormKind | null): boolean =>
  * A scanned recipient the Bitcoin wallet form should open on, so the user can
  * name it: one plain Bitcoin, Ark or Lightning address that is no one's yet
  * and asks for no amount. Anything else (a contact, an invoice, a payment
- * request, an account abroad, a wallet address) goes straight to the amount.
+ * request, a wallet address) goes straight to the amount.
  */
 export function nameableScan(recipient: SendRecipient): string | null {
-  if (recipient.person || recipient.payout) return null;
+  if (recipient.person) return null;
   if (recipient.amountSats || recipient.amountStable) return null;
   const kind = bitcoinFormKind({ kind: "destinations", destinations: recipient.destinations });
   return takesName(kind) ? recipient.destinations[0].raw : null;

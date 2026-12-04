@@ -72,9 +72,9 @@ export const LIGHTNING_FUNDING_EXPIRY_MARGIN_SEC = 60;
  * passkey approval all happen between the first check and this one.
  */
 /**
- * Refuses to fund once the payee's own pay-by moment has passed: a remit
- * corridor fails a payout funded after its price hold, though the invoice
- * itself still settles.
+ * Refuses to fund once the payee's own pay-by moment has passed: a payee
+ * that fails a payment funded after its price hold, though the invoice itself
+ * still settles.
  */
 export function assertPayeeStillHolding(
   payBy: number | null | undefined,

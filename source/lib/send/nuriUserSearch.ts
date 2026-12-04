@@ -1,21 +1,16 @@
 // Nuri users suggested while a recipient is typed, saved in the address book
 // or not. The server lists usernames starting with what was typed; this decides
 // when to ask and which answers to show.
-import { normalizeKenyanMobileNumber } from "../remit/kenyaPhone";
-import { normalizeTanzanianMobileNumber } from "../remit/tanzaniaPhone";
 
 /** The server answers nothing shorter. */
 export const NURI_SEARCH_MIN_CHARS = 2;
 
 /**
  * What to search for, or null when the entry cannot start a username (an
- * address, an invoice, a phone number, too short). A leading "@" is how people
+ * address, an invoice, too short). A leading "@" is how people
  * write a handle and is dropped.
  */
 export function nuriSearchPrefix(typed: string): string | null {
-  // A phone number the send pays (written any way) is someone's number, never
-  // sent to the name search.
-  if (normalizeTanzanianMobileNumber(typed) || normalizeKenyanMobileNumber(typed)) return null;
   const value = String(typed || "")
     .trim()
     .toLowerCase()

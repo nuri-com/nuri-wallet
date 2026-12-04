@@ -39,10 +39,8 @@ import {
 
 import { useAddressBookContacts } from "../AddressBookSuggestions";
 import DsSheetHost from "../DsSheetHost";
-import PayoutAbroadSheet from "../PayoutAbroadSheet";
 import { contactAvatar, petAvatar } from "../../lib/addressBook/petAvatar";
 import { t } from "../../lib/i18n";
-import type { BankPayoutRail } from "../../lib/remit/bankPayoutRails";
 import { createRecipientStepGate } from "../../lib/send/recipientStepGate";
 import type { Contact } from "../../lib/addressBook/contact";
 import { resolveEnsName } from "../../lib/qr/resolveEns";
@@ -79,7 +77,11 @@ import {
 import { isValidEvmAddress } from "../../lib/validation";
 import { evmRecipientLookup } from "../../services/pay/evmRecipientLookup";
 import { useNuriUserSearch } from "../../services/arkade/nuriUserSearch";
-import { type NewRecipientKind, orderNewRecipientKinds } from "../../lib/send/newRecipientKinds";
+import {
+  NEW_RECIPIENT_KINDS,
+  type NewRecipientKind,
+  orderNewRecipientKinds,
+} from "../../lib/send/newRecipientKinds";
 import {
   loadRecentNewKinds,
   loadRecentRecipients,
@@ -128,12 +130,10 @@ type Props = {
   /** A new bank account or card: Visa & Banking's own form. */
   onNewBank: () => void;
   onNewCard: () => void;
+  /** A new UK bank account; absent where Visa & Banking cannot send to one. */
+  onNewUkBank?: () => void;
   /** A scanned address no one has yet: the step opens on the Bitcoin wallet form with it. */
   prefillAddress?: string | null;
-  /** Bank rails the opener runs itself, offered in the abroad picker (#1843). */
-  bankRails?: { sepa: boolean; uk: boolean; card: boolean };
-  /** A bank rail picked there: the opener's own flow takes over. */
-  onBankRail?: (rail: BankPayoutRail) => void;
   /** What the field starts with on this open: text the scanner's Paste read
    *  but could not route itself (#1705). Opens search with it, never submitted. */
   initialEntry?: string;
@@ -148,9 +148,8 @@ export default function SendRecipientSheet({
   onBankOrCard,
   onNewBank,
   onNewCard,
+  onNewUkBank,
   prefillAddress,
-  bankRails,
-  onBankRail,
   initialEntry,
 }: Props) {
   const [mode, setMode] = useState<Mode>("front");
@@ -164,7 +163,6 @@ export default function SendRecipientSheet({
   const [lookupFailed, setLookupFailed] = useState(false);
   // A plain 0x... or ENS name of someone outside Nuri: the network must be named.
   const [needsNetwork, setNeedsNetwork] = useState(false);
-  const [abroadOpen, setAbroadOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [recentKeys, setRecentKeys] = useState<string[]>([]);
@@ -172,7 +170,7 @@ export default function SendRecipientSheet({
   const [recentKinds, setRecentKinds] = useState<string[]>([]);
   const searchRef = useRef<TextFieldHandle>(null);
   const stepGate = useRef(createRecipientStepGate());
-  // The step's one completion: a pick, a typed recipient or a payout abroad.
+  // The step's one completion: a pick or a typed recipient.
   // Whichever comes first wins and retires any lookup still running.
   const finish = (recipient: SendRecipient) => {
     if (!stepGate.current.complete()) return;
@@ -206,7 +204,6 @@ export default function SendRecipientSheet({
     setNotFound(false);
     setLookupFailed(false);
     setNeedsNetwork(false);
-    setAbroadOpen(false);
     setNewOpen(false);
     setMoreOpen(false);
     let cancelled = false;
@@ -399,12 +396,9 @@ export default function SendRecipientSheet({
       go(key);
       return;
     }
-    if (key === "mobile") {
-      setAbroadOpen(true);
-      return;
-    }
     if (!stepGate.current.complete()) return;
     if (key === "bank") onNewBank();
+    else if (key === "uk") onNewUkBank?.();
     else onNewCard();
   };
 
@@ -759,17 +753,21 @@ export default function SendRecipientSheet({
       sublabel: bankHint ?? t(`${K}.typeCardHint`),
       disabled: !bankReady,
     },
-    mobile: {
-      key: "mobile",
-      icon: "phone",
+    uk: {
+      key: "uk",
+      icon: "bank",
       variant: "soft",
-      label: t(`${K}.typeMobile`),
-      sublabel: t(`${K}.typeMobileHint`),
+      label: t(`${K}.typeUkBank`),
+      sublabel: t("screen.UkPayment.sortCodeLabel"),
     },
   };
   // The types picked most recently on top, the rest behind More (#1874). More
   // names what it holds, so its hint follows the order.
-  const kindOrder = orderNewRecipientKinds(recentKinds);
+  const kindOrder = orderNewRecipientKinds(
+    recentKinds,
+    undefined,
+    NEW_RECIPIENT_KINDS.filter((kind) => kind !== "uk" || onNewUkBank),
+  );
   const hiddenLabels = kindOrder.more.map((kind) => kindItem[kind].label);
   const moreHint =
     hiddenLabels.length > 1
@@ -845,24 +843,6 @@ export default function SendRecipientSheet({
           </View>
         </Scroll>
       </DsSheetHost>
-      <PayoutAbroadSheet
-        visible={visible && abroadOpen}
-        payWith="bitcoin"
-        onClose={() => setAbroadOpen(false)}
-        bankRails={bankRails}
-        onBankRail={
-          onBankRail
-            ? (rail) => {
-                setAbroadOpen(false);
-                onBankRail(rail);
-              }
-            : undefined
-        }
-        onDone={(payout) => {
-          setAbroadOpen(false);
-          finish({ destinations: [], person: null, payout });
-        }}
-      />
     </>
   );
 }

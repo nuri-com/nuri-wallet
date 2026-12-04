@@ -24,8 +24,6 @@ const REWRITES: Array<[string, string]> = [
   ["https://update.nuri.com", "/api/update"],
   // nadanada.me (eSIM shop) serves no browser CORS.
   ["https://nadanada.me", "/api/nadanada"],
-  // remit.paymentrequired.com (ZapRemit payouts abroad) serves no browser CORS.
-  ["https://remit.paymentrequired.com", "/api/zapremit"],
 ];
 
 // Exported so non-fetch web callers (e.g. EventSource, which the fetch/XHR

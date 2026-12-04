@@ -181,7 +181,6 @@ import { createSendSaveSlot } from "../../lib/send/sendSaveSlot";
 import { originBookForSave, saveSentRecipient } from "../../services/send/saveSentRecipient";
 import WalletSendStablecoinModal from "../wallet/modals/WalletSendStablecoinModal";
 import QrScannerModal from "../../components/QrScannerModal";
-import { tanQrDestination, type ZapRemitDestination } from "../../lib/remit/zapremitForm";
 import { useWirexCardLifecycle } from "../wirex/hooks/useWirexCardLifecycle";
 import { useWirexSendFlow } from "../wirex/hooks/useWirexSendFlow";
 import { ADD_PAYOUT_CARD_KEY, useCardPayoutFlow } from "../wirex/hooks/useCardPayoutFlow";
@@ -366,7 +365,6 @@ const sendScreenOf = (
   recipient: SendRecipient,
 ): "wallet" | "bitcoin" | "move" => {
   const route = recipientRoute(balance, recipient);
-  if (route?.kind === "payout-direct") return isBitcoinBalance(balance) ? "bitcoin" : "wallet";
   if (route?.kind === "evm-direct") return "wallet";
   if (route?.kind === "bitcoin-direct") return "bitcoin";
   return "move";
@@ -548,8 +546,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   // source picker and no send-choice sheet in between.
   const [btcSendSource, setBtcSendSource] = useState<"arkade" | "onchain" | null>(null);
   const [btcSendPrefill, setBtcSendPrefill] = useState<string | undefined>(undefined);
-  // A payout destination a scanned code named (a TanQR merchant).
-  const [btcSendPayout, setBtcSendPayout] = useState<ZapRemitDestination | undefined>(undefined);
   // A payment request's own amount, when the code carried one. Dropping it sent
   // the user to an empty keypad to guess what they owe.
   const [btcSendAmountSats, setBtcSendAmountSats] = useState<string | undefined>(undefined);
@@ -1158,7 +1154,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     setSend(null);
     setBtcSendSource(null);
     setBtcSendPrefill(undefined);
-    setBtcSendPayout(undefined);
     setBtcSendAmountSats(undefined);
     if (btcOverScanner) {
       setBtcOverScanner(false);
@@ -1169,7 +1164,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     setSend(null);
     walletSend.setIsSendToWalletVisible(false);
     walletSend.setSendToWalletRail(null);
-    walletSend.setSendToWalletPayout(null);
   };
   // An amount screen's Back: the recipient step opens on top, then the amount
   // screen closes underneath once the step has slid in (no flash of the home).
@@ -1186,18 +1180,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     if (!route) return false;
     openedSendRef.current = route.kind === "bitcoin-direct" ? "bitcoin" : "other";
     setSend({ recipient, balance });
-    if (route.kind === "payout-direct") {
-      if (!recipient.payout) return false;
-      if (isBitcoinBalance(balance)) {
-        setBtcSendPrefill(undefined);
-        setBtcSendAmountSats(undefined);
-        setBtcSendPayout(recipient.payout);
-        setBtcSendSource(balance);
-      } else {
-        walletSend.open({ payout: recipient.payout, rail: balance });
-      }
-      return true;
-    }
     if (route.kind === "evm-direct") {
       if (isBitcoinBalance(balance)) return false;
       return walletSend.open({
@@ -1208,7 +1190,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     }
     if (route.kind === "bitcoin-direct") {
       if (!isBitcoinBalance(balance)) return false;
-      setBtcSendPayout(undefined);
       setBtcSendPrefill(route.target);
       setBtcSendAmountSats(recipient.amountSats);
       setBtcSendSource(balance);
@@ -1253,7 +1234,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
 
   // An address that belongs to a saved contact is that person.
   const nameSendRecipient = (input: SendRecipient): SendRecipient => {
-    if (input.person || input.payout) return input;
+    if (input.person) return input;
     // A code naming its token, network or amount keeps exactly its addresses.
     const exact = Boolean(
       input.amountSats || input.amountStable || input.destinations.some(namesEvmNetwork),
@@ -1308,7 +1289,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     else if (screen === "move") setSwapVisible(false);
     else {
       setBtcSendPrefill(undefined);
-      setBtcSendPayout(undefined);
       setBtcSendAmountSats(undefined);
       setBtcSendSource(null);
     }
@@ -1801,7 +1781,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
           setSend(null);
           setBtcSendSource(null);
           setBtcSendPrefill(undefined);
-          setBtcSendPayout(undefined);
           setSweepResult(null);
           setCardFoundVisible(false);
           setBankPageOpen(false);
@@ -3137,10 +3116,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         onClose={closeScanner}
         onResult={() => {}}
         onUnknown={async (raw) => {
-          // A TanQR merchant code: paid from the arkade balance through the
-          // payout rail, the same as picking that merchant by hand.
-          const payout = tanQrDestination(raw);
-          if (payout) return sendScanned({ destinations: [], person: null, payout });
           // An address or ENS name with its network named, like base:0x...
           const prefix = raw.trim().match(/^([a-z][a-z0-9]{1,11}):/i)?.[1];
           const named = prefix && networkOfPrefix(prefix) ? parseRecipientInput(raw) : null;
@@ -3402,26 +3377,21 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
             SEND_SCREEN_HANDOVER_MS + MODAL_HANDOFF_DELAY_MS,
           );
         }}
+        // A UK bank account only where Visa & Banking sends to one: the UK
+        // flow picks or adds the payee, then the pounds.
+        onNewUkBank={
+          !wirexRailsNeedActivation && wirex.ukSend === true
+            ? () => {
+                setRecipientSheetOpen(false);
+                sendStartRef.current = [];
+                void ukPayout.start();
+              }
+            : undefined
+        }
         onScan={() => {
           setRecipientSheetOpen(false);
           setScanFromSend(true);
           handOff(() => setScanVisible(true));
-        }}
-        // The Visa & Banking transfers, with the same gates as its own Send
-        // sheet; picking one runs that flow, which asks for the recipient,
-        // prices and confirms (#1843). The card row is that Send sheet's "To a
-        // card": the push-to-card flow checks the recipient card itself.
-        bankRails={{
-          sepa: !wirexRailsNeedActivation && wirexBankReady,
-          uk: !wirexRailsNeedActivation && wirex.ukSend === true,
-          card: !wirexRailsNeedActivation,
-        }}
-        onBankRail={(rail) => {
-          setRecipientSheetOpen(false);
-          sendStartRef.current = [];
-          if (rail === "card") return void cardPayout.start();
-          if (rail === "uk") return void ukPayout.start();
-          handOff(wirexSend.startSepa);
         }}
       />
 
@@ -3530,7 +3500,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         visible={btcSendSource !== null}
         sendSource={btcSendSource ?? undefined}
         presetAddress={btcSendPrefill}
-        presetPayout={btcSendPayout}
         presetAmountSats={btcSendAmountSats}
         person={send?.recipient.person ?? null}
         balanceOptions={send ? sendBalanceOptions(send.recipient) : undefined}
@@ -3543,10 +3512,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         onLeaveScanner={() => {
           setBtcOverScanner(false);
           closeScanner();
-        }}
-        onMoveOnchainFirst={() => {
-          closeBtcSend();
-          openLockedMove("arkade", "onchain", "to", ["arkade", "onchain"]);
         }}
         onSendSuccess={(payload) => {
           // The send's own status pill reports it.
@@ -3598,25 +3563,9 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       <WalletSendStablecoinModal
         visible={walletSend.isSendToWalletVisible}
         onClose={closeWalletSend}
-        onPayoutSwap={(target) => {
-          // The order's USDC, bought from Euro and received exactly at its address.
-          const recipient: SendRecipient = {
-            destinations: [tokenDestination(target.payTo, "USDC")],
-            person: { name: target.label },
-            amountStable: target.amount,
-          };
-          if (!openSend(recipient, "wallet")) return;
-          // The swap opens on top; the transfer screen steps away underneath.
-          setTimeout(() => {
-            walletSend.setIsSendToWalletVisible(false);
-            walletSend.setSendToWalletRail(null);
-            walletSend.setSendToWalletPayout(null);
-          }, SEND_SCREEN_HANDOVER_MS);
-        }}
         onBack={send ? () => backToRecipientStep(closeWalletSend) : undefined}
         prefilledAddress={walletSend.sendToWalletAddress}
         prefilledAmount={walletSend.sendToWalletAmount}
-        presetPayout={walletSend.sendToWalletPayout}
         maxStablecoinAvailable={sendTokenRail === "dollar" ? (usdcBalance ?? 0) : walletEur}
         person={send?.recipient.person ?? null}
         replacedAddress={send?.recipient.replacedAddress ?? null}
@@ -3641,7 +3590,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
           walletSend.setSendToWalletAddress(null);
           walletSend.setSendToWalletAmount(null);
           walletSend.setSendToWalletRail(null);
-          walletSend.setSendToWalletPayout(null);
           // The euro has left the wallet as far as the user is concerned: the
           // transfer is broadcast and the sheet is closing, so the balance moves
           // now instead of at the next poll. Parked under its transaction so a

@@ -33,6 +33,7 @@ import {
   SwapKitV2LoopAbortedError,
   type SwapKitV2LoopOptions,
   wasAnyV2ActionStarted,
+  wasAnyV2FundingProven,
   wasV2ActionStartedWithoutEvidence,
 } from "./SwapKitV2ActionService";
 import { makeRecoveryOnlyV2Executors, makeStandardV2Executors } from "./SwapKitV2Executors";
@@ -402,18 +403,21 @@ export function v2ArkadeHoldForOrder(order: {
   return { fromAsset, holdArkadeSats };
 }
 
-/** Whether this device already reached an order's funding boundary. An
- * unreadable journal answers no, so the sats stay held: showing too little for a
- * moment is the safe side, spending them twice is not. */
-async function isV2FundingStarted(orderId: string): Promise<boolean> {
-  return wasAnyV2ActionStarted(orderId).catch(() => false);
+/** Whether an order's funding is proven to have left: its STARTED marker AND
+ * its evidence are on disk. The marker alone is written just before the send,
+ * so a crash right after it leaves an order that may not have paid; its hold
+ * stays until reconciliation journals the evidence (`afterFunding`) or the
+ * order ends. An unreadable journal answers no, so the sats stay held: showing
+ * too little for a moment is the safe side, spending them twice is not. */
+async function isV2FundingProven(orderId: string): Promise<boolean> {
+  return wasAnyV2FundingProven(orderId).catch(() => false);
 }
 
 /** Hold an order's committed sats, unless its funding already left, in which
  * case a hold left over from before (an older build, or a crash right after the
  * send) is released instead. */
 async function holdUnlessFunded(orderId: string, sats: number): Promise<void> {
-  if (await isV2FundingStarted(orderId)) {
+  if (await isV2FundingProven(orderId)) {
     releaseV2ArkadeFunding(orderId);
     return;
   }
@@ -799,9 +803,11 @@ export async function resumeSwapKitV2Orders(): Promise<void> {
   await SwapKitV2OrderStore.hydrate();
   // The committed sats of every order still open. Held in memory only, a
   // relaunch mid-swap showed them as spendable again.
-  // Only orders whose funding has not left yet: a funded order's sats are
-  // already gone from the wallet's balance.
-  await restoreV2ArkadeReservations(isV2FundingStarted).catch(() => {});
+  // Only orders whose funding is not proven yet: a funded order's sats are
+  // already gone from the wallet's balance. A started marker without evidence
+  // (killed between the marker and the send) keeps its hold until the
+  // reconciling loop journals the evidence or the order ends.
+  await restoreV2ArkadeReservations(isV2FundingProven).catch(() => {});
   const owner = await getEthereumAddress().catch(() => null as string | null);
   const recoveryKey = await getSwapKitV2RecoveryKey().catch(() => null as string | null);
 
