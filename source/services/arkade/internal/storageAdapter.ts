@@ -3,6 +3,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   assertPageRequest,
+  contractHandlers,
   pageResult,
   type Contract,
   type ContractFilter,
@@ -109,11 +110,13 @@ class ArkadeV4StorageAdapter {
 }
 
 // SDK 0.5 reads contracts only through `getContractsPage` (repository
-// version 3). The rows stay in the one `collection:contracts` key they always
-// lived in, so contracts already on devices load unchanged; a row written
-// before `watch` existed reads as "watched", as the SDK requires.
+// version 3) and filters them by scope (version 4). The rows stay in the one
+// `collection:contracts` key they always lived in, so contracts already on
+// devices load unchanged; a row written before `watch` existed reads as
+// "watched", and one without a stored `scope` reads as its handler's default
+// scope, else "offchain", as the SDK requires.
 class ArkadeV4ContractRepository implements ContractRepository {
-  readonly version = 3 as const;
+  readonly version = 4 as const;
 
   private readonly storage = new ArkadeV4StorageAdapter();
 
@@ -150,7 +153,11 @@ class ArkadeV4ContractRepository implements ContractRepository {
       matches(contract?.script, filter.script) &&
       matches(contract?.state, filter.state) &&
       matches(contract?.type, filter.type) &&
-      matches(contract?.watch ?? "watched", filter.watch)
+      matches(contract?.watch ?? "watched", filter.watch) &&
+      matches(
+        contract?.scope ?? contractHandlers.get(contract?.type)?.defaultScope ?? "offchain",
+        filter.scope,
+      )
     );
   }
 

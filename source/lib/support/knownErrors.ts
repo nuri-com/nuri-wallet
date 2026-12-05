@@ -72,6 +72,14 @@ const KNOWN_ERRORS: readonly Entry[] = [
     matches: has(/OnchainFeeShortfallError|onchain_fee_shortfall/),
   },
   {
+    // The on-chain wallet's keys were not loaded for this account (#2086),
+    // caught before anything was built or signed.
+    code: "onchain_wallet_not_ready",
+    explanation:
+      "The bitcoin wallet had not finished loading on this device, so nothing was sent. Reopen the app or sign in again, then try again.",
+    matches: has(/OnchainSendWalletUnavailableError|onchain_send_wallet_unavailable/),
+  },
+  {
     code: "arkade_max_send_amount",
     explanation: "The amount was more than this balance can send after fees, so nothing was sent.",
     matches: has(/ArkadeMaxSendAmountError|arkade_max_send_amount_required/),

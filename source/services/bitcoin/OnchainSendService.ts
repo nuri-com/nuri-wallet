@@ -37,6 +37,32 @@ export type OnchainSendResult = {
 };
 
 /**
+ * The on-chain wallet's spending material is not loaded for the signed-in
+ * account (#2086): no MuSig2 descriptor bound to the current credential, e.g.
+ * a web session restored before the wallet finished loading. Thrown before any
+ * side effect (no PSBT, no swap intent, no approval), so nothing was sent.
+ * The message stays `onchain_send_wallet_unavailable` for existing log matches.
+ */
+export class OnchainSendWalletUnavailableError extends Error {
+  readonly code = "onchain_send_wallet_unavailable";
+  constructor() {
+    super("onchain_send_wallet_unavailable");
+    this.name = "OnchainSendWalletUnavailableError";
+  }
+}
+
+/** True when the on-chain wallet can be spent from right now. Reads local state only. */
+export function isOnchainSendWalletReady(): boolean {
+  return walletService.getMusig2SendSource() !== null;
+}
+
+function requireMusig2SendSource() {
+  const from = walletService.getMusig2SendSource();
+  if (!from) throw new OnchainSendWalletUnavailableError();
+  return from;
+}
+
+/**
  * The miner fee a send from the MuSig2 on-chain wallet will pay, for the caller
  * that has to leave headroom for it — see the amount contract below.
  *
@@ -91,8 +117,7 @@ export async function preflightOnchainSendFromMusig2(
 ): Promise<{ feeSats: number }> {
   const sats = Math.trunc(Number(amountSats));
   if (!Number.isFinite(sats) || sats <= 0) throw new Error("amount_sats must be above zero");
-  const from = walletService.getMusig2SendSource();
-  if (!from) throw new Error("onchain_send_wallet_unavailable");
+  const from = requireMusig2SendSource();
   try {
     const built = await buildBitcoinSendPsbt({ toAddress: from.address, from, amountSats: sats });
     return { feeSats: Number(built.fee) };
@@ -147,8 +172,7 @@ export async function sendBitcoinOnchainFromMusig2(params: {
     // The wallet's own key material, never re-derived here: a source that does
     // not match the address the UTXOs sit on produces a tweak the co-signer
     // refuses to sign against.
-    const from = walletService.getMusig2SendSource();
-    if (!from) throw new Error("onchain_send_wallet_unavailable");
+    const from = requireMusig2SendSource();
     const built = await buildBitcoinSendPsbt({ toAddress, from, amountSats });
 
     // Registered BEFORE the approval is armed, so the co-signer validates the
@@ -243,8 +267,7 @@ export async function sendBitcoinDepositPsbt(params: {
   const startedAtMs = Date.now();
   try {
     params.onStatus?.("building");
-    const from = walletService.getMusig2SendSource();
-    if (!from) throw new Error("onchain_send_wallet_unavailable");
+    const from = requireMusig2SendSource();
     const prepared = prepareDepositPsbt({
       psbt: params.psbt,
       from,

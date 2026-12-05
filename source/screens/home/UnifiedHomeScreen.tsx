@@ -581,7 +581,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   const [swapFrom, setSwapFrom] = useState<RailKey | null>(null);
   const [swapTo, setSwapTo] = useState<RailKey | null>(null);
   // Add money fixes the card's end as the destination, Send as the source.
-  const [moveLock, setMoveLock] = useState<"to" | null>(null);
+  // Exchange: the source picks the direction, cash buys and bitcoin sells.
+  const [moveLock, setMoveLock] = useState<"to" | "exchange" | null>(null);
   // The balances the Move sheet's "From" chip offers; null = every one that reaches it.
   const [moveSources, setMoveSources] = useState<string[] | null>(null);
   // The amount the Move sheet opens with, and the cash currency it switches
@@ -1052,8 +1053,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   const cashOnly: "wallet" | "dollar" =
     walletEur > 0 ? "wallet" : (usdcBalance ?? 0) > 0 ? "dollar" : cardSettleWalletRail(heldFiat);
   const cashRail: "wallet" | "dollar" = cashOnly;
-  // Which bitcoin rail a Move from Bitcoin spends: the funded one.
-  const btcRail: "onchain" | "arkade" = onchainActive && onchainSats > 0 ? "onchain" : "arkade";
   const overviewImages = { bitcoin: BTC_LOGO, cash: EUR_FLAG, banking: VISA_LOGO };
   // The total counts what is known: a source that cannot be read is left out
   // rather than turning the whole balance into a dash. The card counts once it
@@ -2124,7 +2123,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     (
       from: RailKey,
       to: RailKey,
-      lock: "to" | null,
+      lock: "to" | "exchange" | null,
       sources: RailKey[] | null = null,
       preset: { amount: number; cashSwitch: DisplayCurrency } | null = null,
     ) => {
@@ -2367,7 +2366,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     ],
   );
 
-  // What the Move sheet says, from the pair: Buy bitcoin, Sell bitcoin, Top up,
+  // What the Move sheet says, from the pair: Exchange bitcoin, Top up,
   // Withdraw from, Move to <balance>, or Send to <someone> (operation.html 11-16).
   const moveWords = (() => {
     const cardName = t("screen.MoveSheet.visaCard");
@@ -2418,8 +2417,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     const toBtc = isBtcRail(swapTo);
     if (toBtc && !fromBtc) {
       return {
-        heading: { title: t("screen.MoveSheet.titleBuy") },
-        reviewTitle: t("screen.MoveSheet.titleBuy"),
+        heading: { title: t("screen.MoveSheet.titleExchange") },
+        reviewTitle: t("screen.MoveSheet.titleExchange"),
         verb: t("screen.MoveSheet.verbBuy"),
         sendLabel: t("component.SendReviewSheet.youPay"),
         bareWhenOneSource: true,
@@ -2427,8 +2426,8 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     }
     if (fromBtc && !toBtc) {
       return {
-        heading: { title: t("screen.MoveSheet.titleSell") },
-        reviewTitle: t("screen.MoveSheet.titleSell"),
+        heading: { title: t("screen.MoveSheet.titleExchange") },
+        reviewTitle: t("screen.MoveSheet.titleExchange"),
         verb: t("screen.MoveSheet.verbSell"),
         sendLabel: t("screen.MoveSheet.youSell"),
         bareWhenOneSource: true,
@@ -2918,6 +2917,12 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
             } else {
               switchSendBalance(balance);
             }
+            return;
+          }
+          // Exchange: cash buys bitcoin and bitcoin sells into the cash balance.
+          if (moveLock === "exchange") {
+            setSwapFrom(key as RailKey);
+            setSwapTo(isBtcRail(key) ? mainCash : "arkade");
             return;
           }
           // A fixed destination: only the source changes. Between the two
@@ -3458,8 +3463,11 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         onClose={() => setHomeMenu(null)}
         title={t("screen.HomeScreen.exchange")}
         items={[
-          { key: "buy", icon: "plus", label: t("screen.MoveSheet.titleBuy") },
-          { key: "sell", icon: "minus", label: t("screen.MoveSheet.titleSell") },
+          {
+            key: "exchange",
+            icon: "transfer-horizontal" as const,
+            label: t("screen.MoveSheet.titleExchange"),
+          },
           ...(onchainActive
             ? [
                 {
@@ -3473,18 +3481,15 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         ]}
         onSelect={(key) => {
           setHomeMenu(null);
-          // Buy is paid from the one cash balance: nothing to pick (board 11).
-          if (key === "buy") return openLockedMove(mainCash, "arkade", "to", [mainCash]);
-          if (key === "sell") {
-            // Which bitcoin is sold is a choice only while both wallets hold some.
-            return openLockedMove(
-              btcRail,
+          // Opens on a buy from the cash balance; picking a bitcoin balance
+          // that holds sats as the source turns it into a sell.
+          if (key === "exchange") {
+            const onchainHolds = onchainActive && onchainSats > 0;
+            return openLockedMove(mainCash, "arkade", "exchange", [
               mainCash,
-              "to",
-              onchainActive && onchainSats > 0 && arkadeSats > 0
-                ? ["arkade", "onchain"]
-                : [btcRail],
-            );
+              ...(arkadeSats > 0 || !onchainHolds ? (["arkade"] as const) : []),
+              ...(onchainHolds ? (["onchain"] as const) : []),
+            ]);
           }
           // Between the two bitcoin wallets: the chip picks which one pays, the
           // other receives.

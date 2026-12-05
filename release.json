@@ -1,49 +1,54 @@
 {
   "schema_version": 1,
-  "source_sha": "5fc4c4520d5e9f584bd3653a2a5d9685c5db50a9",
-  "release_id": "pwa-5fc4c4520d5e",
-  "app_version": "0.116.1",
+  "source_sha": "1b60d8f22f3e616289d55563e705e1028bd57d01",
+  "release_id": "pwa-1b60d8f22f3e",
+  "app_version": "0.117.0",
   "origin": "https://app.nuri.com",
   "files": [
     {
-      "path": "_expo/static/js/web/index-2dac6278f21053940a6a05c2871f2a9e.js",
+      "path": "_expo/static/js/web/index-820c4e7b7aa5e6d9c49415b19d4d6d70.js",
       "bytes": 8065,
-      "sha256": "39fa39430baf4b400022dffbbe841ee54c970a45c7ab8884987375ba04b16948"
+      "sha256": "293ceb3c6dfbf241db52e737efc98c948c963d53f692010e7b6d275fe9081f21"
     },
     {
-      "path": "_expo/static/js/web/index-5965f6907f5561159aeccddf251fb7d2.js",
+      "path": "_expo/static/js/web/index-8e0c3ab130ee7c3f25dddcb9c0c7fb6f.js",
+      "bytes": 8065,
+      "sha256": "686bfa3d50d52f6291d79998b54d3eaaaa6db8ddba2e663a18618390e64443bd"
+    },
+    {
+      "path": "_expo/static/js/web/index-ada8195d61d78f4b50097e2f912ad32f.js",
+      "bytes": 10637112,
+      "sha256": "843981d9662130b9b84beeb52615a0a00f82b1afb5473b992e6278921cbbe3a0"
+    },
+    {
+      "path": "_expo/static/js/web/index-aef6e1d31ba061fd1a1d5f5e7f5fcd6a.js",
       "bytes": 709,
-      "sha256": "724fdbb8505065e8379d1108ab06452486647264a749007f86fee1fe052b44a4"
+      "sha256": "f427c338a6e0cf0b09065da599279136e83c47609bd9cd24b4450623dd8777a1"
     },
     {
-      "path": "_expo/static/js/web/index-674835cc15dea78422cc262f811f0640.js",
+      "path": "_expo/static/js/web/index-d8f51679c5b6f923d2a7780b05d747d3.js",
       "bytes": 8065,
-      "sha256": "5fc9b34a92df50f591d5794e6d6168f61d5402528ec6a713b73bc199ed321763"
+      "sha256": "78cc2af20588b2254ac6f5b503bb5179f9c0f0ea7afb15e704beaf9631f267e7"
     },
     {
-      "path": "_expo/static/js/web/index-6a20be1bf1c599f2bd7771ade30dca27.js",
-      "bytes": 8065,
-      "sha256": "03478dfc99556a84d87754427efbe448100135f8f5dce464f3ae21387cb26370"
-    },
-    {
-      "path": "_expo/static/js/web/index-7a8980e39be128702b326ed99133515f.js",
-      "bytes": 10381043,
-      "sha256": "86c052d85ce86116d3bd7309e637d6277c109b74fdcd1e07e6657a7b917c6ab3"
-    },
-    {
-      "path": "_expo/static/js/web/mine-4861cf4adca2b064f3a1add62f8e6152.js",
+      "path": "_expo/static/js/web/mine-f4480842e2cdca3bf7ae1050620f6cd7.js",
       "bytes": 3568,
-      "sha256": "b8b63821184a63455e1970be4bed2b1a4dddc0bb7d5f7c4368b99fa898142c86"
+      "sha256": "ede96442fc3df6b5741878579804944085f318a3c9fd9a8ef1b1ebf3ddab3b27"
     },
     {
-      "path": "_expo/static/js/web/native-29afad58c3d25f927698c859fb5cb0ce.js",
+      "path": "_expo/static/js/web/native-7acec3a7625c47c49d3450a45ae3d4a3.js",
       "bytes": 620,
-      "sha256": "a9f57c852a651b977998d44b7f63285d56c234d38fc9d75b1c405a4d6000cf84"
+      "sha256": "7baf2e5fd4683c2bc4b4c169e7037a2463a19c9f2426612c618badaa1a3a3dc9"
     },
     {
-      "path": "_expo/static/js/web/nostr-358897bc58345687ed09f1f16861b08f.js",
-      "bytes": 186288,
-      "sha256": "3ef7ff42927c0b1edff650093594dd1c074befe9f937dfc33edb611fa2aa65d9"
+      "path": "_expo/static/js/web/nostr-7ddd31b39d9e939e9b8c14a00d58c8eb.js",
+      "bytes": 192565,
+      "sha256": "1b4ee4ed3f348b4bb6e5c03d45c294c14acf2a1b1bdde657cd7f5e4cd5653a31"
+    },
+    {
+      "path": "_expo/static/js/web/verify-PVTB4GQ6-e685d73d2dc53a3658a396536ce328d8.js",
+      "bytes": 7400,
+      "sha256": "5416db54acd5caadf13f7af1027319a62756cbb0c352b55963ea8ed4724398eb"
     },
     {
       "path": "assets/assets/Harriet-v2-Display-Thin.cb5859be63e7e2505ec0f6aeacffe6c6.ttf",
@@ -258,7 +263,7 @@
     {
       "path": "deployment.json",
       "bytes": 665,
-      "sha256": "f7bbcfee95ccacb3611ff74670f6733631aa39d6e10ddc4a5cc79af1cb526130"
+      "sha256": "dc95adb4fb36ed2317530a7a7e3aba0659a2e34b8a0d3728811d16dd3379808c"
     },
     {
       "path": "favicon-32.png",
@@ -293,7 +298,7 @@
     {
       "path": "index.html",
       "bytes": 11345,
-      "sha256": "a7c7ef4d4109b3a4988c96834c680e8213ada2fa350f575044e034e8a41e9424"
+      "sha256": "5bb8eaf202348d556417e81ffff4f5fdf5b894291a34aa685dd6a99f6dd3c724"
     },
     {
       "path": "manifest.json",
@@ -311,9 +316,9 @@
       "sha256": "d5b82ecaf179e9b1378d3e7378441c67bd798994952ca08ed65cfd37acd28a6f"
     },
     {
-      "path": "waict/ekyKRcJjnhCzhETEz3d6X-",
-      "bytes": 8587,
-      "sha256": "7a4c8a45c2639e10b38444c4cf777a5fed5531e29f4305b11f1084586fb4b799"
+      "path": "waict/19C4keuiTjNsfoIjb3USVW",
+      "bytes": 8728,
+      "sha256": "d7d0b891eba24e336c7e82236f75125565c73640cdcf349e6c7fc49b4d626238"
     }
   ]
 }

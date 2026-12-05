@@ -64,7 +64,7 @@ import {
   moveSpendAmount,
   moveTransferBounds,
 } from "./moveSpend";
-import { moveRailPairOpen, moveRailPickOpen } from "./movePairs";
+import { amountAfterSourcePick, moveRailPairOpen, moveRailPickOpen } from "./movePairs";
 import { type MoveSwapExecuted, useMoveSwap } from "./hooks/useMoveSwap";
 import { whenV2MovePaid } from "../../services/swapkit/SwapKitV2MoveStatus";
 import {
@@ -459,12 +459,54 @@ const MoveSheet: React.FC<Props> = ({
     resetSwap();
     handleChangeText(text);
   };
+  // A "From" pick can reverse the pair (Exchange bitcoin: cash pays for a buy,
+  // bitcoin for a sell), so it is a third path that changes which rail the
+  // focused half points at. What the amount was worth is taken here; once the
+  // new pair arrives, the effect below re-expresses it (see
+  // `amountAfterSourcePick`) instead of letting the digits change unit.
+  const sourcePickRef = useRef<{
+    focusedUnit: string | undefined;
+    otherUnit: string | undefined;
+    carried: number | null;
+  } | null>(null);
   const pickSource = (key: string) => {
     if (!sources?.includes(key) && !pairOpenFor("from", key)) return;
     setTransferReview(false);
     resetSwap();
+    const focused = focus === "from" ? from : to;
+    const other = focus === "from" ? to : from;
+    // The same source again changes no pair, so there is nothing to carry.
+    sourcePickRef.current =
+      key === from?.key
+        ? null
+        : {
+            focusedUnit: focused?.unit,
+            otherUnit: other?.unit,
+            carried: parsedAmount > 0 ? counterValue(parsedAmount, focus) : null,
+          };
     onPickFrom(key);
   };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once per new pair after a "From" pick
+  useEffect(() => {
+    const pick = sourcePickRef.current;
+    if (!pick) return;
+    sourcePickRef.current = null;
+    const focused = focus === "from" ? from : to;
+    const next = amountAfterSourcePick({
+      focusedUnitBefore: pick.focusedUnit,
+      focusedUnitAfter: focused?.unit,
+      otherUnitBefore: pick.otherUnit,
+      carried: pick.carried,
+    });
+    if (next.kind === "carry") changeAmount(carriedAmountText(next.value, focused?.whole === true));
+    else if (next.kind === "clear") changeAmount("");
+  }, [from?.key, to?.key]);
+  // A pick that hands off (a recipient swap whose new source pays directly
+  // closes this sheet without a new pair) never reaches the effect above, so a
+  // closed sheet drops the pending carry: a later opening must not apply it.
+  useEffect(() => {
+    if (!visible) sourcePickRef.current = null;
+  }, [visible]);
 
   const focusedRail = focus === "from" ? from : to;
   // The figure carries the focused side's unit — which currency the user is

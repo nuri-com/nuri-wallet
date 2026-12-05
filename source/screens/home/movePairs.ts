@@ -68,3 +68,27 @@ export const moveSourcePick = (
   const exits = destinationsFor?.(key) ?? null;
   return { fromKey: key, toKey: exits?.[0] ?? null };
 };
+
+/**
+ * What happens to the typed amount when a "From" pick changes the pair. The
+ * amount is money in the focused side's unit, so it must never keep its digits
+ * under a different unit (100 euro read as 100 sats):
+ * - the focused side keeps its unit: the amount stays as typed;
+ * - the focused side now has the unit the other side had (the pair reversed,
+ *   e.g. Exchange bitcoin switching from buy to sell): the amount becomes the
+ *   same money expressed in that unit, the figure the other half showed;
+ * - any other unit change: the amount is cleared rather than reinterpreted.
+ */
+export function amountAfterSourcePick(args: {
+  focusedUnitBefore: string | undefined;
+  focusedUnitAfter: string | undefined;
+  otherUnitBefore: string | undefined;
+  carried: number | null;
+}): { kind: "keep" } | { kind: "carry"; value: number } | { kind: "clear" } {
+  const { focusedUnitBefore, focusedUnitAfter, otherUnitBefore, carried } = args;
+  if (focusedUnitAfter === focusedUnitBefore) return { kind: "keep" };
+  if (focusedUnitAfter !== undefined && focusedUnitAfter === otherUnitBefore && carried !== null) {
+    return { kind: "carry", value: carried };
+  }
+  return { kind: "clear" };
+}

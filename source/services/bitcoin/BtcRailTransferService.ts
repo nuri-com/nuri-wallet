@@ -21,7 +21,12 @@ import { isArkadeExitRepricedError } from "../arkade/internal/exitCost";
 import { errMsg } from "../../lib/errorMessage";
 import { EventBus } from "../events/AppEventBusService";
 import { bitcoinBalanceStore } from "./BitcoinBalanceStore";
-import { estimateOnchainSendFeeSats, sendBitcoinOnchainFromMusig2 } from "./OnchainSendService";
+import {
+  OnchainSendWalletUnavailableError,
+  estimateOnchainSendFeeSats,
+  isOnchainSendWalletReady,
+  sendBitcoinOnchainFromMusig2,
+} from "./OnchainSendService";
 import { PendingBitcoinSendsStore } from "./PendingBitcoinSendsStore";
 
 export type OffboardArkadeToOnchainResult = { txid: string; amountSats: number };
@@ -115,6 +120,9 @@ export async function boardOnchainToArkade(params: {
   }
 
   const onchainSpendable = Math.max(0, Math.trunc(Number(params.onchainSpendableSats)));
+  // Before the fee estimate: with no wallet loaded it falls back to the
+  // smallest spend and the move would fail later, after the review (#2086).
+  if (!isOnchainSendWalletReady()) throw new OnchainSendWalletUnavailableError();
   const feeSats = await estimateOnchainSendFeeSats();
   if (amountSats + feeSats > onchainSpendable) {
     throw new Error("amount exceeds available balance after fees");
