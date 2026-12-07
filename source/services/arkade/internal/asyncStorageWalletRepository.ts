@@ -108,19 +108,25 @@ const normalizeStoredVtxo = (v: AnyRecord): AnyRecord => ({
   expiresAtHeight: v.expiresAtHeight,
 });
 
-const serializeCoin = (coin: AnyRecord): AnyRecord => ({
+// SDK 0.5.20 names a coin's proof leaf `proofTapLeafScript` (formerly
+// `intentTapLeafScript`) and carries `operatorKeyTweaks` in memory only. Like
+// the SDK's own serializer, rows keep the old `intentTapLeafScript` key so coins
+// already on devices still read, and a coin is read back with the new name.
+const serializeCoin = ({ proofTapLeafScript, operatorKeyTweaks: _tweaks, ...coin }: AnyRecord) => ({
   ...coin,
   tapTree: hex.encode(coin.tapTree as Uint8Array),
   forfeitTapLeafScript: serializeTapLeaf(coin.forfeitTapLeafScript as TapLeafScript),
-  intentTapLeafScript: serializeTapLeaf(coin.intentTapLeafScript as TapLeafScript),
+  intentTapLeafScript: serializeTapLeaf(
+    (coin.intentTapLeafScript ?? proofTapLeafScript) as TapLeafScript,
+  ),
   extraWitness: (coin.extraWitness as Uint8Array[] | undefined)?.map((w) => hex.encode(w)),
 });
 
-const deserializeCoin = (raw: AnyRecord): AnyRecord => ({
+const deserializeCoin = ({ intentTapLeafScript, ...raw }: AnyRecord): AnyRecord => ({
   ...raw,
   tapTree: hex.decode(raw.tapTree as string),
   forfeitTapLeafScript: deserializeTapLeaf(raw.forfeitTapLeafScript as SerializedTapLeaf),
-  intentTapLeafScript: deserializeTapLeaf(raw.intentTapLeafScript as SerializedTapLeaf),
+  proofTapLeafScript: deserializeTapLeaf(intentTapLeafScript as SerializedTapLeaf),
   extraWitness: (raw.extraWitness as string[] | undefined)?.map((w) => hex.decode(w)),
 });
 
