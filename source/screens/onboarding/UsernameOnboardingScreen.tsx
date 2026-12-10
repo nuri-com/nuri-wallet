@@ -29,6 +29,7 @@ import {
   cacheLnurlRegisterAssertion,
   prepareLnurlRegisterPasskey,
 } from "../../services/arkade/ArkadeRemoteIdentity";
+import { getOrCreateArkadeIdentity } from "../../services/arkade/internal/identity";
 
 type Props = {
   onSubmit: (name: string) => void;
@@ -37,6 +38,18 @@ type Props = {
 };
 
 const FOOTER_KEYBOARD_GAP = 24;
+
+// Web only: the on-screen keyboard shrinks the visual viewport.
+function webKeyboardOpen(): boolean {
+  if (Platform.OS !== "web") return false;
+  try {
+    const vv = (globalThis as { visualViewport?: { height: number } }).visualViewport;
+    const inner = (globalThis as { innerHeight?: number }).innerHeight ?? 0;
+    return Boolean(vv && inner && inner - vv.height > 150);
+  } catch {
+    return false;
+  }
+}
 const PREFETCH_RETRY_MS = 2500;
 const CLAIM_BUSY_TRANSITION_TIMEOUT_MS = 5000;
 
@@ -99,6 +112,7 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
         }
         const prep = await prefetchInFlightRef.current;
         if (!active) return;
+        console.log(`[UsernameOnboarding] challenge ${prep ? "ready" : "failed, retrying"}`);
         if (prep) {
           setPasskeyPrefetch(prep);
           return;
@@ -114,6 +128,13 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
       if (timer) clearTimeout(timer);
     };
   }, [prefetchRetry]);
+
+  // The claim itself needs the started wallet. Start it now, while the user
+  // types, so the step after the passkey prompt does not wait for it on a slow
+  // connection. Continue never waits for this.
+  useEffect(() => {
+    void getOrCreateArkadeIdentity().catch(() => {});
+  }, []);
 
   const retryPrefetch = useCallback(() => {
     setPasskeyPrefetch(null);
@@ -210,6 +231,9 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
   // Native Continue: run the assertion ceremony on the button press itself,
   // cache it, then submit — same contract as the WebView overlay path.
   const handleNativeContinue = useCallback(() => {
+    console.log(
+      `[UsernameOnboarding] continue pressed challenge=${passkeyPrefetch ? 1 : 0} locked=${nativeBusyRef.current ? 1 : 0}`,
+    );
     if (!acquireUsernameAssertionLock(nativeBusyRef)) return;
     setNativeBusy(true);
     setPasskeyError(null);
@@ -218,7 +242,22 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
       try {
         const result = await completeUsernamePasskeyAssertion({
           prepared: prefetch,
-          getAssertion: getWalletPasskeyAssertion,
+          getAssertion: async (prepared) => {
+            const startedAt = Date.now();
+            console.log("[UsernameOnboarding] passkey prompt requested");
+            try {
+              const assertion = await getWalletPasskeyAssertion(prepared);
+              console.log(
+                `[UsernameOnboarding] passkey prompt ok dur_ms=${Date.now() - startedAt}`,
+              );
+              return assertion;
+            } catch (error) {
+              console.log(
+                `[UsernameOnboarding] passkey prompt failed dur_ms=${Date.now() - startedAt} code=${sanitizePasskeyError(error).code}`,
+              );
+              throw error;
+            }
+          },
           cacheAssertion: (assertion) => cacheLnurlRegisterAssertion(assertion),
           submit: () => submitControl?.submit() ?? false,
         });
@@ -267,6 +306,13 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
   // send and swap buttons, instead of failing every tap on a slow connection.
   // The background fetch keeps retrying, so the state always moves on.
   const preparing = !passkeyPrefetch && !(submitControl?.loading ?? busy) && !nativeBusy;
+  // A touch on Continue that is never followed by "continue pressed" is a tap
+  // the button did not take (disabled, or the layout moved under the finger).
+  const logContinueTouch = (phase: "start" | "end") => () => {
+    console.log(
+      `[UsernameOnboarding] continue touch ${phase} disabled=${submitDisabled ? 1 : 0} preparing=${preparing ? 1 : 0} busy=${nativeBusy ? 1 : 0} keyboard=${webKeyboardOpen() ? 1 : 0}`,
+    );
+  };
 
   return (
     // Structural: fullscreen overlay above the app shell.
@@ -317,7 +363,11 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
         {/* Structural: keyboard-aware footer padding + positioning context for
           the transparent passkey WebView overlaid on Continue. */}
         <RNView style={[styles.footer, { paddingBottom: footerBottomPadding }]}>
-          <RNView style={styles.submitButton}>
+          <RNView
+            style={styles.submitButton}
+            onTouchStart={logContinueTouch("start")}
+            onTouchEnd={logContinueTouch("end")}
+          >
             <Button
               size="lg"
               variant="solid"

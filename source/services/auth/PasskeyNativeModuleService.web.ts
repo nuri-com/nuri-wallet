@@ -170,10 +170,22 @@ async function getAssertion(opts: {
       prf: { eval: { first: utf8(opts.prfSalt) } },
     };
   }
-  const assertion = (await navigator.credentials.get({
-    publicKey,
-    ...(opts.signal ? { signal: opts.signal } : {}),
-  })) as PublicKeyCredential | null;
+  // Logs only, so a prompt that never appears leaves a trace in the support report.
+  console.log(
+    `[passkey.web] get start named=${nameCredential ? 1 : 0} android=${hangsOnAllowCredentials() ? 1 : 0} prf=${opts.prfSalt ? 1 : 0} visible=${typeof document !== "undefined" ? document.visibilityState : "n/a"} focus=${typeof document !== "undefined" && document.hasFocus() ? 1 : 0} activation=${(navigator as { userActivation?: { isActive?: boolean } }).userActivation?.isActive ? 1 : 0}`,
+  );
+  let assertion: PublicKeyCredential | null;
+  try {
+    assertion = (await navigator.credentials.get({
+      publicKey,
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    })) as PublicKeyCredential | null;
+  } catch (error) {
+    const err = error as { name?: string };
+    console.log(`[passkey.web] get failed name=${err?.name || "unknown"}`);
+    throw error;
+  }
+  console.log(`[passkey.web] get settled empty=${assertion ? 0 : 1}`);
   if (!assertion) throw new Error("empty_assertion");
   // The exact credential is enforced by default. One shape relaxes it, and only
   // for the plain restore where the platform cannot filter the picker (Android

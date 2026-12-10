@@ -1,10 +1,15 @@
 {
   "schema_version": 1,
-  "source_sha": "aea3c41f43dc695f1e8463a8e30d533d6409a091",
-  "release_id": "pwa-aea3c41f43dc",
+  "source_sha": "8ac02e9f73656874252293d89fe0b0cb50c0effb",
+  "release_id": "pwa-8ac02e9f7365",
   "app_version": "0.117.0",
   "origin": "https://app.nuri.com",
   "files": [
+    {
+      "path": "_expo/static/js/web/index-19c843da4624a9e59f1d91050799bf75.js",
+      "bytes": 11764764,
+      "sha256": "78e569181fbbd3f7ee94da1525c5b97d7e35b06244d9897477a7bf1020b18f78"
+    },
     {
       "path": "_expo/static/js/web/index-2c96715e05b9167dd84f3b89c457b9d7.js",
       "bytes": 8065,
@@ -24,11 +29,6 @@
       "path": "_expo/static/js/web/index-eaec51a1e160e67d25c5857f23295f1f.js",
       "bytes": 8065,
       "sha256": "c4df29f9284c7001e16717a205e845cf474503fcb9779edcedd4e0e3d8510c81"
-    },
-    {
-      "path": "_expo/static/js/web/index-f82ce1232f26c0793b671ba43e83192d.js",
-      "bytes": 11763408,
-      "sha256": "615fdf600d8c9223a34e76272bfc439ded3178967aaddb3d02defa14139f0fde"
     },
     {
       "path": "_expo/static/js/web/mine-1232bc30086c1f83ad32f6868ffebbd6.js",
@@ -263,7 +263,7 @@
     {
       "path": "deployment.json",
       "bytes": 665,
-      "sha256": "b46efe6baa488bd9454e7c394143679915ba2f6d1649a14dc7e6fbc204b09683"
+      "sha256": "62260fdccfa036548d5b02e645032c98f42ecfd8228ebb1490d3e222b2a9b5d0"
     },
     {
       "path": "favicon-32.png",
@@ -298,7 +298,7 @@
     {
       "path": "index.html",
       "bytes": 11461,
-      "sha256": "024c25aeb190cdd7b9451b3524fa58fde8c71d867549493a5eedbe7ebe07b828"
+      "sha256": "00bf6d53e7e0cdec7b73b4c38927119d3319d7dc88ac7959ac1d424a5dd68248"
     },
     {
       "path": "manifest.json",
@@ -316,9 +316,9 @@
       "sha256": "d5b82ecaf179e9b1378d3e7378441c67bd798994952ca08ed65cfd37acd28a6f"
     },
     {
-      "path": "waict/cuEJSQ-XAMPM9V1kSbcJFS",
+      "path": "waict/EHzjcKxaPUgyeuYyvlIo3k",
       "bytes": 8728,
-      "sha256": "72e109490f9700c3ccf55d6449b709152ff30a8c2c03bd3e8566bc275bd18c3c"
+      "sha256": "107ce370ac5a3d48327ae632be5228de4296822a0a4e2cb1cf9d517c7cf7b189"
     }
   ]
 }
