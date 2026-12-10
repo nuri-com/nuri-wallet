@@ -1,35 +1,19 @@
-import { EventBus } from "../../services/events/AppEventBusService";
 import type { SupportDumpAppSnapshot } from "../../services/support/SupportDumpService";
 import { sendSupportDump } from "../../services/support/SupportDumpService";
 import { redact } from "../log/redact";
-import { SUPPORT_PUBKEY } from "../nostr/unread";
+import { SUPPORT_PUBKEY } from "../nostr/supportPubkey";
 import { explainError } from "./knownErrors";
 
 // Reusable standard: instead of showing an error on screen, report it to support.
-// Sends the diagnostic dump (the error with secrets redacted) silently, and
-// emits an event so a mounted SupportModals opens the chat and auto-sends a
-// plain-English report on the user's behalf (#2008): what was tried, the known
-// explanation (or that the cause is unknown) and the report id that links the
-// chat message to its dump. The raw error never reaches the chat.
-// Any screen can call this; any screen mounting SupportModals can listen via "support:report".
+// Sends the diagnostic dump (the error with secrets redacted) silently; nothing
+// opens on screen. The raw error never reaches the screen.
 
 const DEFAULT_HELP_LINE = "Something in the app did not work.";
 const LOG_ERROR_MAX_CHARS = 120;
 
-// One id per report, shared by the chat message and the dump it points to.
+// One id per report.
 const newReportId = (): string =>
   `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`.slice(0, 24);
-
-/** The visible chat message of a report: plain words and the report id only. */
-export function supportReportChatMessage(opts: {
-  userMessage?: string;
-  error: unknown;
-  reportId: string;
-}): string {
-  const help = opts.userMessage?.trim() || DEFAULT_HELP_LINE;
-  const { explanation } = explainError(opts.error);
-  return `Automatic report from the app:\n${help}\n${explanation}\nReport ${opts.reportId}`;
-}
 
 // Extract a human-readable message from any thrown value. Plain objects with a
 // `message` field (e.g. API error payloads) would otherwise stringify to
@@ -99,16 +83,12 @@ export async function reportErrorToSupport(opts: {
   error: unknown;
   userMessage?: string;
   appSnapshot?: SupportDumpAppSnapshot;
-  /** Sanitized context for the dump only (route, phase, server call), never
-   * the visible chat line. Must not contain addresses, amounts or keys. */
+  /** Sanitized context for the dump only (route, phase, server call). Must
+   * not contain addresses, amounts or keys. */
   detail?: string;
   /** The value this report is about, when `error` is a wrapped copy of it, so
    * a surface holding the original can tell it was reported. */
   subject?: unknown;
-  /** Open the support chat with a visible message. A surface that shows the
-   * report's progress itself (and offers the chat after) passes false: the
-   * error then travels only in the silent report. */
-  openChat?: boolean;
 }): Promise<void> {
   const keys = [opts.error, opts.subject];
   // One failure, one report: a second catch of the same failure (a caller up
@@ -128,16 +108,6 @@ export async function reportErrorToSupport(opts: {
   const dumpErrorText = [`known=${code ?? "unknown"}`, detail, errorText]
     .filter(Boolean)
     .join("\n");
-
-  // Visible chat message: plain words and the report id, never the error
-  // itself. A report ALWAYS opens the chat: support only ever hears about a
-  // failure the user was told about; a caller that shows the failure and the
-  // report itself opts out with `openChat: false`.
-  if (opts.openChat !== false) {
-    EventBus.emit("support:report", {
-      message: supportReportChatMessage({ userMessage: help, error: opts.error, reportId }),
-    });
-  }
 
   // Full diagnostics (incl. full untruncated error) sent silently to support.
   try {
@@ -159,7 +129,7 @@ export async function reportErrorToSupport(opts: {
     );
   } catch (dumpError) {
     setReportState(keys, { state: "failed" });
-    // Dump failure must never block the user-facing support chat, but log a
+    // Dump failure must never block the user, but log a
     // sanitized reason so we can monitor the health of the support path.
     // Only the message (never the raw error object) to avoid leaking payload data.
     console.warn(

@@ -1,31 +1,23 @@
 // The home's one top-right button (Lennard, 23 Nov 2026): home.html puts the
 // history button and the profile side by side 6 px apart, and on a phone the
 // two were easy to mix up. One button now: the settings icon, a spinner while
-// a payment is in progress (the history's pending mark), support's unread
-// badge on it. A tap opens two larger pills under it, Transaction history
+// a payment is in progress (the history's pending mark). A tap opens two larger pills under it, Transaction history
 // and Settings; a tap anywhere else closes them.
 import { useRef, useState } from "react";
 import { Modal, Pressable as RNPressable, View as RNView, useWindowDimensions } from "react-native";
 import { Button, ButtonIcon, ButtonText, IconButton } from "@ds";
 
-import NotificationBadge from "./NotificationBadge";
 import { t } from "../lib/i18n";
 
 type Props = {
   paymentInProgress: boolean;
-  supportUnread: number;
   onHistory: () => void;
   onSettings: () => void;
 };
 
 type Anchor = { top: number; right: number };
 
-export default function HomeMenuButton({
-  paymentInProgress,
-  supportUnread,
-  onHistory,
-  onSettings,
-}: Props) {
+export default function HomeMenuButton({ paymentInProgress, onHistory, onSettings }: Props) {
   const ref = useRef<RNView>(null);
   const { width } = useWindowDimensions();
   const [anchor, setAnchor] = useState<Anchor | null>(null);
@@ -55,7 +47,6 @@ export default function HomeMenuButton({
           }
           onPress={open}
         />
-        <NotificationBadge count={supportUnread} />
       </RNView>
       <Modal
         visible={anchor !== null}

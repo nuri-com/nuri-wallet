@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ActivityItem } from "../../components/ActivitySheet";
 import { useHomeCurrency } from "../../lib/currency/useHomeCurrency";
+import { t } from "../../lib/i18n";
 import { getEthereumAddress } from "../../lib/secureKeyStorage";
 import { isWirexBankReady } from "../../lib/wirex/cardState";
 import type { UnifiedTransaction } from "../../services/arkade/ArkadeTransactionHistoryService";
@@ -54,6 +55,17 @@ import {
   type WirexBankCounterparty,
 } from "../../lib/wirex/cardTransactions";
 import { fxRateService } from "../../services/pricing/FxRateService";
+import { bitcoinSettledRefs } from "../../services/export/bitcoinRows";
+import type { MoneyInFlight } from "../../services/money/MoneyInFlightStore";
+import { inFlightActivityItem } from "../../services/money/inFlightActivity";
+import {
+  cashSettledRefs,
+  fundedOrderIds,
+  inFlightCashRowsOfAll,
+  inFlightRowsBesideCashUnlisted,
+  inFlightSwapTitle,
+} from "../../services/money/inFlightRows";
+import { getSwapKitV2StatusMessage } from "../../services/swapkit/SwapKitV2PendingTracker";
 import {
   keepRows,
   cachedBitcoinHistory,
@@ -71,6 +83,14 @@ export type ContactActivityHandlers = {
   onSendAgainCash?: (address: string, rail: CashRail) => void;
   /** Pay a bank row's counterparty again (opens the bank transfer). */
   onSendAgainBank?: (counterparty: WirexBankCounterparty) => void;
+  /**
+   * The wallet's own history (#2129): money in flight, from the same list the
+   * home's in-progress spinner reads, drawn as pending rows. A contact's page
+   * passes none: a move in flight is no payment with a contact.
+   */
+  inFlight?: readonly MoneyInFlight[];
+  /** Opens a pending swap's live detail (only with `inFlight`). */
+  onOpenOrder?: (orderId: string) => void;
 };
 
 type Read = {
@@ -286,20 +306,50 @@ export function useContactActivity(
     })();
   }, [active, loading]);
 
-  const swapLegs = useSwapLegs(active && contactOpen);
+  const inFlight = handlers.inFlight;
+  // Swaps in flight the legs must name to match their funding transaction; a
+  // new bitcoin row (or the history loading after unlock) reads the legs again.
+  const swapOrderIds = useMemo(
+    () => (inFlight ?? []).filter((record) => record.kind === "swap").map((record) => record.id),
+    [inFlight],
+  );
+  const bitcoinRowsKey = `${read.bitcoin?.arkade.length ?? 0}:${read.bitcoin?.onchain.length ?? 0}:${read.euro.length}:${read.dollar.length}`;
+  const swapLegs = useSwapLegs(active && contactOpen, swapOrderIds, bitcoinRowsKey);
   const homeSym = useHomeCurrency();
   const items = useMemo(() => {
+    const openOrder = (orderId: string) => handlersRef.current.onOpenOrder?.(orderId);
+    // Swaps out of euro or dollar whose funding transaction a cash history
+    // lists: drawn once, by that row, plus what they still owe.
+    const cashRefs = [...cashSettledRefs(read.euro), ...cashSettledRefs(read.dollar)];
+    const cashFunded = fundedOrderIds(swapLegs, cashRefs);
+    // A swap whose settlement a history already lists: what arrives is that row.
+    const bitcoinListed = bitcoinSettledRefs(
+      read.bitcoin?.arkade ?? [],
+      read.bitcoin?.onchain ?? [],
+    );
+    const settled = fundedOrderIds(swapLegs, [...cashRefs, ...bitcoinListed], "settlement");
     // Keys name the currency: a Euro and a Dollar leg of one transaction are two rows.
     const cash = (rows: WalletTransactionRow[], rail: CashRail) =>
       withRailKeys(
-        walletActivityItems(buildWalletTransactionRows(rows, [], 0), {
-          primaryAddress: read.evm,
-          address: read.evm,
-          swapLegs,
-          // A swap in progress is no payment with a contact: its rows never show here.
-          onOpenOrder: () => {},
-          onSendAgain: (address) => handlersRef.current.onSendAgainCash?.(address, rail),
-        }),
+        walletActivityItems(
+          // The euro and dollar histories' own pending rows; one the settled
+          // history already lists is dropped there (no duplicate).
+          buildWalletTransactionRows(
+            rows,
+            inFlight ? inFlightCashRowsOfAll(inFlight, rail, cashFunded, settled) : [],
+            0,
+          ),
+          {
+            primaryAddress: read.evm,
+            address: read.evm,
+            swapLegs,
+            // A swap in progress is no payment with a contact: its rows never show there.
+            onOpenOrder: inFlight ? openOrder : () => {},
+            pendingSwapTitle: (orderId, arrival) =>
+              inFlight ? inFlightSwapTitle(inFlight, orderId, t, arrival) : null,
+            onSendAgain: (address) => handlersRef.current.onSendAgainCash?.(address, rail),
+          },
+        ),
         rail,
       );
     const list: ActivityItem[] = [...cash(read.euro, "wallet"), ...cash(read.dollar, "dollar")];
@@ -325,8 +375,25 @@ export function useContactActivity(
         list.push(onchainActivityItem(entry, { homeSym, swapLegs, railAddresses }));
       }
     }
+    if (inFlight) {
+      // Every other move in flight (bitcoin, card, a send out of the app), one
+      // row per move. A send the bitcoin history already lists is shown once,
+      // by that row; so is a SEPA transfer the bank feed lists (even Pending).
+      // A swap whose funding transaction the bitcoin history lists draws only
+      // what is still arriving; a payout to euro/dollar is the cash row above.
+      const listed = [...bitcoinListed, ...read.bank.map((item) => item.key)];
+      const funded = [...fundedOrderIds(swapLegs, bitcoinListed), ...cashFunded];
+      for (const row of inFlightRowsBesideCashUnlisted(inFlight, listed, funded, settled)) {
+        list.push(
+          inFlightActivityItem(row, {
+            statusText: getSwapKitV2StatusMessage(row.record.id),
+            onOpenOrder: openOrder,
+          }),
+        );
+      }
+    }
     return list.concat(read.bank);
-  }, [read, swapLegs, homeSym]);
+  }, [read, swapLegs, homeSym, inFlight]);
 
   return { items, loading, failed: read.failed, load };
 }

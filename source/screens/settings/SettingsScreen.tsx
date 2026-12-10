@@ -85,6 +85,7 @@ type Props = {
   onVerify: () => void;
   onOpenAddressBook: () => void;
   onOpenEsim: () => void;
+  onOpenConnectedSites: () => void;
   /** Logs out right away. */
   onLogout: () => void;
   /**
@@ -143,6 +144,7 @@ const SettingsScreen: React.FC<Props> = ({
   onVerify,
   onOpenAddressBook,
   onOpenEsim,
+  onOpenConnectedSites,
   onLogout,
   onPickCashCurrency,
 }) => {
@@ -202,7 +204,7 @@ const SettingsScreen: React.FC<Props> = ({
 
   const openSupport = useCallback(() => {
     try {
-      EventBus.emit("support:openNostrChat");
+      EventBus.emit("support:open");
     } catch {}
   }, []);
 
@@ -352,6 +354,14 @@ const SettingsScreen: React.FC<Props> = ({
 
                 <Heading title={t(`${K}.account`)} />
                 <List>
+                  <ListAction
+                    accessibilityLabel={t("screen.WalletConnect.sitesTitle")}
+                    onPress={onOpenConnectedSites}
+                  >
+                    <ListActionText>{t("screen.WalletConnect.sitesTitle")}</ListActionText>
+                    <ListActionTrailIcon name="chevron-right" />
+                  </ListAction>
+                  <ListSeparator />
                   <ListAction accessibilityLabel={t(`${K}.exit`)} onPress={() => setExiting(true)}>
                     <ListActionText>{t(`${K}.exit`)}</ListActionText>
                     <ListActionTrailIcon name="chevron-right" />

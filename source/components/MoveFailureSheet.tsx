@@ -61,9 +61,9 @@ const MoveFailureSheet: FC<{
   const reference = moveFailureReference(attempt.error);
   const at = new Date(attempt.at).toLocaleString();
 
-  const openChat = () => {
-    // The report is already with support: open the chat, never a second report.
-    EventBus.emit("support:openNostrChat");
+  const contactSupport = () => {
+    // The report is already with support: show how to reach us, never a second report.
+    EventBus.emit("support:open");
     onClose();
   };
 
@@ -77,7 +77,7 @@ const MoveFailureSheet: FC<{
           : null;
   const action =
     report?.state === "sent"
-      ? { label: t("screen.MoveFailureSheet.openChat"), onPress: openChat }
+      ? { label: t("screen.MoveFailureSheet.contactSupport"), onPress: contactSupport }
       : {
           label:
             report?.state === "failed"

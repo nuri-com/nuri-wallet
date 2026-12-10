@@ -26,7 +26,7 @@ import { ensureDmRelayListPublished } from "./NostrDmRelayListService";
 // (pubkey, kind, d-tag), so every publish replaces the previous backup.
 // Content is an already-encrypted ArkadeEncryptedRecoveryBackup JSON blob
 // (XChaCha20-Poly1305, key derived from the passkey PRF) — relays only ever
-// see ciphertext. The signing key is the support-chat Nostr key, itself
+// see ciphertext. The signing key is the wallet's Nostr key, itself
 // derived from the wallet key, so the whole backup is recoverable from the
 // passkey alone, without Nuri.
 export const NOSTR_BACKUP_KIND = 30078;
@@ -100,7 +100,7 @@ export function getNostrBackupPublishStatus(dTag: string): NostrBackupPublishSta
 }
 
 /**
- * Publish encrypted backup blobs to Nostr relays under the user's support-chat
+ * Publish encrypted backup blobs to Nostr relays under the user's
  * identity. The Nostr key is provisioned by the canonical wallet-access flow,
  * so this never opens its own prompt or silently skips a missing chat-created
  * identity. Fire-and-forget safe.

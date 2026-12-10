@@ -36,6 +36,7 @@ import {
 import { resetAddressBook } from "../addressBook/AddressBookService";
 import { resetEsims } from "../esim/EsimService";
 import { resetPayWallet } from "../../lib/pay/payWalletSessions";
+import { resetWalletConnect } from "../walletconnect/WalletConnectService";
 
 type Options = {
   onClose?: () => void;
@@ -76,6 +77,12 @@ export const wipeLocalWalletData = async ({ onClose }: Options = {}) => {
     await resetPayWallet();
   } catch (e) {
     console.warn("[FactoryReset] resetPayWallet failed:", e);
+  }
+  // Connected sites belong to the wallet that approved them.
+  try {
+    await resetWalletConnect();
+  } catch (e) {
+    console.warn("[FactoryReset] resetWalletConnect failed:", e);
   }
   const extraKeychainServers = walletForEmailWipe
     ? [

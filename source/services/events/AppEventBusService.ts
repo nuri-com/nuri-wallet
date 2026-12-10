@@ -3,8 +3,6 @@ type Listener<T = any> = (payload?: T) => void;
 
 const EVENTBUS_LOG_MAX_KEYS = 18;
 const EVENTBUS_DEBUG_THROTTLE_MS = 5000;
-const EVENTBUS_NOISY_EVENTS = new Set(["support:unreadCount", "support:chatActive"]);
-
 function truncate(text: string, limit: number): string {
   const raw = String(text ?? "");
   if (!raw) return "";
@@ -56,15 +54,6 @@ class SimpleEventBus {
     const set = this.listeners[event];
     if (!set || set.size === 0) return;
     try {
-      if (EVENTBUS_NOISY_EVENTS.has(event)) {
-        // Skip high-frequency support heartbeat events from the default stream.
-        for (const fn of Array.from(set)) {
-          try {
-            fn(payload);
-          } catch {}
-        }
-        return;
-      }
       const payloadSummary = summarizePayload(payload);
       const signature = `${set.size}|${JSON.stringify(payloadSummary)}`;
       const now = Date.now();

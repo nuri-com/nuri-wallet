@@ -71,7 +71,6 @@ export const FILE_EMOJI: Record<string, string> = {
   "screens/wallet/modals/WalletSendStablecoinModal.tsx": "💸",
   "services/swapkit/StableToBtcSwapService.ts": "🔀",
   "services/swapkit/SwapKitCardTopupService.ts": "🥞",
-  "components/NostrChatModal.tsx": "💬",
 };
 
 // Basename → emoji, derived once from FILE_EMOJI, for resolving legacy log lines

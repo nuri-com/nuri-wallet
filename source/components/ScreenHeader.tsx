@@ -1,12 +1,10 @@
 import { useCallback, useRef, type ReactNode } from "react";
-import { StyleSheet, View as RNView } from "react-native";
+import { View as RNView } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { IconButton, Pressable, View } from "@ds";
 import NuriLogo from "./NuriLogo";
-import NotificationBadge from "./NotificationBadge";
 import { t } from "../lib/i18n";
 import { EventBus } from "../services/events/AppEventBusService";
-import { useSupportUnreadCount } from "../lib/nostr/useSupportUnreadCount";
 
 type Props = {
   /** Content rendered in the center slot (e.g. a button). */
@@ -25,7 +23,7 @@ const DEBUG_UI_ENABLED = typeof __DEV__ !== "undefined" && __DEV__ === true;
 const LOGO_TAP_THRESHOLD = 8;
 const LOGO_TAP_TIMEOUT_MS = 800;
 
-// The header is self-contained: the support button, its unread badge, and the
+// The header is self-contained: the support button and the
 // logo→debug-hub gesture are wired here once, not per-screen. Everything is
 // dispatched over EventBus so the single owners (App renders the one support
 // modal + the debug hub) react — the header is mounted on every tab at once, so
@@ -43,11 +41,10 @@ const ScreenHeader: React.FC<Props> = ({
   const insets = useSafeAreaInsets();
   const logoTapCountRef = useRef(0);
   const logoTapTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const supportUnreadCount = useSupportUnreadCount();
 
   const handleSupportPress = useCallback(() => {
     try {
-      EventBus.emit("support:openNostrChat");
+      EventBus.emit("support:open");
     } catch {}
   }, []);
 
@@ -96,27 +93,17 @@ const ScreenHeader: React.FC<Props> = ({
         <View direction="row" align="center" gap="sm">
           {rightExtra}
           {showSupport ? (
-            <RNView style={styles.supportButtonWrap}>
-              <IconButton
-                icon="headphones"
-                variant="soft"
-                accessibilityLabel={t("screen.ScreenHeader.supportAccessibilityLabel")}
-                onPress={handleSupportPress}
-              />
-              <NotificationBadge count={supportUnreadCount} />
-            </RNView>
+            <IconButton
+              icon="headphones"
+              variant="soft"
+              accessibilityLabel={t("screen.ScreenHeader.supportAccessibilityLabel")}
+              onPress={handleSupportPress}
+            />
           ) : null}
         </View>
       </View>
     </RNView>
   );
 };
-
-// Structural: anchor for the absolutely-positioned unread badge.
-const styles = StyleSheet.create({
-  supportButtonWrap: {
-    position: "relative",
-  },
-});
 
 export default ScreenHeader;

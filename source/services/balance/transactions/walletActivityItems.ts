@@ -47,6 +47,12 @@ export type WalletActivityContext = {
   cardWithdrawalTxs?: ReadonlySet<string>;
   /** Opens a pending swap's live detail. */
   onOpenOrder: (orderId: string) => void;
+  /**
+   * A pending swap's route ("Dollar → Euro") when the caller knows it. For an
+   * arriving leg (`arrival`) only a cash-to-cash route answers; any other
+   * arrival keeps the "Top-up" title.
+   */
+  pendingSwapTitle?: (orderId: string, arrival?: boolean) => string | null;
   /** Pay this row's recipient again (opens the send, never sends). */
   onSendAgain?: (address: string) => void;
 };
@@ -64,6 +70,7 @@ export function walletActivityItems(
     cardWithdrawalTxs,
     onOpenOrder,
     onSendAgain,
+    pendingSwapTitle,
   } = ctx;
   return list.map((o): ActivityItem => {
     // A BTC→EUR topup surfaces here as the euro-incoming (destination) mirror
@@ -100,7 +107,12 @@ export function walletActivityItems(
         ? getSwapKitV2LastView(String(o?.meta?.orderId || ""))
         : null;
     if (isPendingLocal && kind === "swapkit_swap_pending") {
-      displayName = isTopup ? t("screen.WalletTransactionsModal.topUp") : "SwapKit EUR → BTC";
+      // A funded EUR→USD / USD→EUR swap keeps only its arriving leg, which
+      // reads as a top-up row: it still names its route ("Euro → Dollar").
+      const orderId = String(o?.meta?.orderId || "");
+      displayName = isTopup
+        ? (pendingSwapTitle?.(orderId, true) ?? t("screen.WalletTransactionsModal.topUp"))
+        : (pendingSwapTitle?.(orderId) ?? "SwapKit EUR → BTC");
     }
     // A plain transfer to or from the card's own deposit address is the
     // user's own move: it reads as the card, never as a stranger's wallet.

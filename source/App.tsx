@@ -15,6 +15,11 @@ import { View as DsView } from "@ds";
 import UnifiedHomeScreen from "./screens/home/UnifiedHomeScreen";
 import { openHomeRail } from "./screens/home/rails";
 import Wirex3dsApprovalHost from "./screens/wirex/Wirex3dsApprovalHost";
+import WalletConnectHost from "./components/walletconnect/WalletConnectHost";
+import {
+  isWalletConnectUri,
+  pairWalletConnect,
+} from "./services/walletconnect/WalletConnectService";
 import { ENS_PARENT_DOMAIN } from "./config/constants";
 import { applyVerifiedHomeHandle } from "./screens/home/homeIdentity";
 import PaymentReceivedModal from "./screens/bitcoin/components/PaymentReceivedModal";
@@ -103,7 +108,7 @@ import {
 } from "./services/notifications/NotificationRegistrationService";
 import { createNotificationRouter } from "./services/notifications/notificationRouting";
 import { EventBus, resetMainScreensUi } from "./services/events/AppEventBusService";
-import SupportModals from "./components/SupportModals";
+import SupportScreen from "./components/SupportScreen";
 import DesktopGate from "./components/DesktopGate";
 import LandscapeGate from "./components/LandscapeGate";
 import { IOS_MODAL_TRANSITION_DELAY_MS } from "./lib/timing";
@@ -111,11 +116,6 @@ import { installAlertSuppression } from "./services/app/AlertSuppressionService"
 import { startBalanceDrivers, stopBalanceDrivers } from "./services/app/BalanceDriversService";
 import { walletBalanceStore } from "./services/balance/WalletBalanceStore";
 import { usdcBalanceStore } from "./services/balance/UsdcBalanceStore";
-import {
-  requestSupportUnreadSync,
-  startSupportUnreadSync,
-  stopSupportUnreadSync,
-} from "./services/nostr/NostrUnreadSync";
 import { homeCurrencyService } from "./lib/currency/HomeCurrencyService";
 import { balanceUnitService } from "./lib/currency/balanceUnit";
 import { heldCurrencyService } from "./lib/currency/HeldCurrencyService";
@@ -187,7 +187,8 @@ import {
   getOrCreateNostrKeypair,
   type NostrKeypair,
 } from "./lib/nostr/nostr";
-import { SUPPORT_PUBKEY } from "./lib/nostr/unread";
+import { SUPPORT_PUBKEY } from "./lib/nostr/supportPubkey";
+import { sendSupportDump } from "./services/support/SupportDumpService";
 import { setPendingCardDetail } from "./lib/cardDetailIntent";
 import {
   isPaymentJourneyActive,
@@ -370,6 +371,9 @@ function WalletApp() {
   // only name the home screen can greet on its very first frame. Everything
   // else has to wait for the LNURL status fetch that the login bootstrap runs.
   const [signedInHandle, setSignedInHandle] = useState<string | null>(null);
+  // Lock screen and coin renewal show the same avatar and @username.
+  const lockScreenUsername =
+    applyVerifiedHomeHandle(null, signedInHandle, ENS_PARENT_DOMAIN)?.username ?? null;
   const [currencyReady, setCurrencyReady] = useState(false);
   const appLocale = useAppLocale();
   const [isSignedInWithPRF, setIsSignedInWithPRF] = useState(false);
@@ -387,19 +391,8 @@ function WalletApp() {
   const [updateModalVisible, setUpdateModalVisible] = useState(false);
   const [updateModalVersion, setUpdateModalVersion] = useState<string | null>(null);
   const [debugHubVisible, setDebugHubVisible] = useState(false);
-  const [showNostrChat, setShowNostrChat] = useState(false);
-  const [supportAutoMessage, setSupportAutoMessage] = useState<string | undefined>(undefined);
-  const [supportPrefillMessage, setSupportPrefillMessage] = useState<string | undefined>(undefined);
-  const [v1MigrationSupportPrompt, setV1MigrationSupportPrompt] = useState<
-    "pending" | "show" | null
-  >(null);
+  const [supportVisible, setSupportVisible] = useState(false);
   const [v1MigrationOldCredentialId, setV1MigrationOldCredentialId] = useState<string | null>(null);
-  // Nostr identity for the blocked-restore support chat, derived in memory from
-  // the un-persisted Bitcoin key. Undefined on every normal path, where the
-  // chat reads its identity from secure storage.
-  const [supportKeypairOverride, setSupportKeypairOverride] = useState<NostrKeypair | undefined>(
-    undefined,
-  );
   const [showDsReviewModal, setShowDsReviewModal] = useState(false);
   // Which debug screen the hub asked for, by its action name. The hub used to
   // announce these to the tab screens that hosted them, and those screens are
@@ -564,10 +557,8 @@ function WalletApp() {
             showBiometricLock();
           }
         }
-        startSupportUnreadSync();
       } else {
         if (nextState === "background") backgroundedAtRef.current = Date.now();
-        stopSupportUnreadSync();
       }
       appStateRef.current = nextState;
     };
@@ -575,7 +566,6 @@ function WalletApp() {
     const sub = AppState.addEventListener("change", handleAppState);
     return () => {
       sub.remove();
-      stopSupportUnreadSync();
     };
   }, [isSignedInWithPRF]);
 
@@ -655,12 +645,6 @@ function WalletApp() {
     void dropRetiredStores().catch(() => {});
   }, []);
 
-  // One read at launch seeds the support badge; every later refresh rides the
-  // foreground sync started in the AppState handler above.
-  useEffect(() => {
-    requestSupportUnreadSync();
-  }, []);
-
   const handleOpenDebugHub = useCallback(() => {
     if (!DEBUG_UI_ENABLED) return;
     setDebugHubVisible(true);
@@ -670,37 +654,49 @@ function WalletApp() {
     setDebugHubVisible(false);
   }, []);
 
-  // Support chat + debug hub are opened app-wide via EventBus so the header
-  // (mounted on every tab at once) needs no per-screen wiring. App owns the
-  // single support modal and reacts to the logo→debug-hub gesture.
-  const handleCloseNostrChat = useCallback(() => {
-    setShowNostrChat(false);
-    setSupportAutoMessage(undefined);
-    setSupportPrefillMessage(undefined);
-    setV1MigrationSupportPrompt(null);
-    setSupportKeypairOverride((previous) => {
-      if (previous) zeroize(previous.sk);
-      return undefined;
-    });
+  // The support screen + debug hub are opened app-wide via EventBus so no
+  // screen needs its own wiring. App owns the single support screen and reacts
+  // to the logo→debug-hub gesture.
+  const handleCloseSupport = useCallback(() => {
+    setSupportVisible(false);
+  }, []);
+
+  // A blocked restore at sign-in: show how to reach us.
+  const openSupportAfterSheet = useCallback(() => {
+    // Let a dismissing sheet settle before presenting (iOS).
+    setTimeout(() => setSupportVisible(true), IOS_MODAL_TRANSITION_DELAY_MS);
   }, []);
 
   useEffect(() => {
-    const offOpen = EventBus.on("support:openNostrChat", () => setShowNostrChat(true));
-    const offIncoming = EventBus.on("support:incomingMessage", () => setShowNostrChat(true));
-    const offReport = EventBus.on("support:report", (payload?: { message?: string }) => {
-      const message = typeof payload?.message === "string" ? payload.message : undefined;
-      setSupportAutoMessage(message);
-      // Let a dismissing sheet settle before presenting the chat (iOS).
-      setTimeout(() => setShowNostrChat(true), IOS_MODAL_TRANSITION_DELAY_MS);
-    });
+    const offOpen = EventBus.on("support:open", () => setSupportVisible(true));
     const offDebug = EventBus.on("debug:openHub", () => handleOpenDebugHub());
     return () => {
       offOpen();
-      offIncoming();
-      offReport();
       offDebug();
     };
   }, [handleOpenDebugHub]);
+
+  // A blocked restore, before any wallet is stored: the details go to support
+  // silently, then the support screen opens. Sent as the given Nostr identity
+  // (the restored wallet's, derived in memory and wiped here) so an existing
+  // support thread continues; else as this device's own.
+  const reportBlockedRestore = useCallback(async (note: string, keypair: NostrKeypair | null) => {
+    try {
+      const senderKeypair = keypair ?? (await getOrCreateNostrKeypair().catch((): null => null));
+      await sendSupportDump({
+        supportPubkey: SUPPORT_PUBKEY,
+        note,
+        senderKeypair: senderKeypair ?? undefined,
+        skipBiometricUnlock: true,
+      });
+    } catch (error) {
+      console.warn("[App] blocked restore report failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      if (keypair) zeroize(keypair.sk);
+    }
+  }, []);
 
   const scheduleDebugOpen = useCallback((fn: () => void, delayMs: number) => {
     if (!DEBUG_UI_ENABLED) return;
@@ -719,7 +715,7 @@ function WalletApp() {
   }, []);
 
   const openV1WalletMigrationScreen = useCallback(async () => {
-    handleCloseNostrChat();
+    handleCloseSupport();
     let nostrKeypair: NostrKeypair | null = null;
     try {
       const [walletSummary, storedEoaAddress, lnurlStatus, persistedOldCredentialId] =
@@ -750,7 +746,7 @@ function WalletApp() {
     } finally {
       if (nostrKeypair) zeroize(nostrKeypair.sk);
     }
-  }, [ethereumAddress, handleCloseNostrChat, v1MigrationOldCredentialId]);
+  }, [ethereumAddress, handleCloseSupport, v1MigrationOldCredentialId]);
 
   useEffect(
     () =>
@@ -1021,6 +1017,19 @@ function WalletApp() {
 
       console.log("[App:handleDeepLink] Deep link received:", redactDeepLinkForLog(url));
 
+      // A WalletConnect pairing link: `wc:...` itself or `nuri://wc?uri=<wc uri>`.
+      {
+        const wcUri = isWalletConnectUri(url)
+          ? url
+          : /^(?:nuri|nuriwallet)(?:-[a-z0-9]+)?:\/\/wc\/?\?/i.test(url)
+            ? new URLSearchParams(url.split("?")[1] ?? "").get("uri")
+            : null;
+        if (wcUri && isWalletConnectUri(wcUri)) {
+          void pairWalletConnect(wcUri);
+          return;
+        }
+      }
+
       // Handle Bitcoin payment URIs (BIP-21)
       if (url.startsWith("bitcoin:") || url.startsWith("btc:")) {
         // Parse Bitcoin address and parameters
@@ -1097,7 +1106,7 @@ function WalletApp() {
           case SHOW_CARD_NUMBER_SCREEN: {
             const wantsBank = screen === SHOW_IBAN_SCREEN;
             resetMainScreensUi();
-            setShowNostrChat(false);
+            setSupportVisible(false);
             openHomeRail(wantsBank ? "iban" : "visa");
             // Queue the target instead of a one-shot emit: the home may be
             // unmounted (cold start) or its card/bank data not loaded yet, and
@@ -1564,11 +1573,11 @@ function WalletApp() {
               console.log(
                 "[App:handleStatelessPayload] Restore blocked: credential is not registered or has no passkey pubkey",
               );
-              // Open support as the wallet's own Nostr identity, derived here
-              // from the in-memory Bitcoin key (never persisted). Same npub the
-              // old account used, so an existing support thread continues.
-              setSupportKeypairOverride(
-                deriveNostrKeypairFromBitcoinKey(bootstrapResult.bitcoinPrivateKey),
+              // Reported as the wallet's own Nostr identity, derived here from
+              // the in-memory Bitcoin key (never persisted). Same npub the old
+              // account used, so an existing support thread continues.
+              const restoredIdentity = deriveNostrKeypairFromBitcoinKey(
+                bootstrapResult.bitcoinPrivateKey,
               );
               const oldCredentialId = payload.credIdB64u?.trim() ?? "";
               if (oldCredentialId) {
@@ -1580,10 +1589,12 @@ function WalletApp() {
                   console.warn("[App] Unable to persist legacy credential ID:", message);
                 }
               }
-              setSupportAutoMessage(t("screen.PasskeyLoginScreen.restoreBlockedSupportMessage"));
+              void reportBlockedRestore(
+                t("screen.PasskeyLoginScreen.restoreBlockedSupportMessage"),
+                restoredIdentity,
+              );
               resetToWelcome();
-              // Let the passkey sheet finish dismissing before presenting (iOS).
-              setTimeout(() => setShowNostrChat(true), IOS_MODAL_TRANSITION_DELAY_MS);
+              openSupportAfterSheet();
               return;
             }
             // #1086: the record exists, but sign-in only proceeds when the
@@ -1603,20 +1614,18 @@ function WalletApp() {
                 diagnostic,
               );
               // The derived key is the non-matching one. When this device
-              // still holds a wallet, support opens as that wallet's own
-              // Nostr identity (NostrChatModal default) so its thread stays.
+              // still holds a wallet, the report goes as that wallet's own
+              // Nostr identity so its thread stays.
               const deviceHoldsWalletIdentity =
                 (await hasNostrPrivateKey()) || (await hasStoredKey("bitcoin"));
-              if (!deviceHoldsWalletIdentity) {
-                setSupportKeypairOverride(
-                  deriveNostrKeypairFromBitcoinKey(bootstrapResult.bitcoinPrivateKey),
-                );
-              }
-              setSupportAutoMessage(
+              void reportBlockedRestore(
                 `${t("screen.PasskeyLoginScreen.restoreKeyMismatchSupportMessage")}\n\n${diagnostic}`,
+                deviceHoldsWalletIdentity
+                  ? null
+                  : deriveNostrKeypairFromBitcoinKey(bootstrapResult.bitcoinPrivateKey),
               );
               resetToWelcome();
-              setTimeout(() => setShowNostrChat(true), IOS_MODAL_TRANSITION_DELAY_MS);
+              openSupportAfterSheet();
               return;
             }
           }
@@ -1930,7 +1939,7 @@ function WalletApp() {
         zeroize(payload.prf);
       }
     },
-    [handleError, resetToWelcome],
+    [handleError, openSupportAfterSheet, reportBlockedRestore, resetToWelcome],
   );
 
   const claimTargetedUsername = useCallback(
@@ -2155,15 +2164,6 @@ function WalletApp() {
     }
   }, []);
 
-  useEffect(() => {
-    if (v1MigrationSupportPrompt !== "pending" || !isSignedInWithPRF) return;
-    const timer = setTimeout(() => {
-      setV1MigrationSupportPrompt("show");
-      setShowNostrChat(true);
-    }, IOS_MODAL_TRANSITION_DELAY_MS);
-    return () => clearTimeout(timer);
-  }, [isSignedInWithPRF, v1MigrationSupportPrompt]);
-
   // The figures the debug wealth-home preview renders. The home reads the same
   // snapshot itself, so nothing here feeds a production surface.
 
@@ -2196,6 +2196,9 @@ function WalletApp() {
               real card payment, so it must not depend on which screen is open. */}
             {isSignedInWithPRF && !targetedPasskeyUsername ? <Wirex3dsApprovalHost /> : null}
 
+            {/* Mounted exactly once: sites paying through WalletConnect ask here. */}
+            {isSignedInWithPRF && !targetedPasskeyUsername ? <WalletConnectHost /> : null}
+
             <PasskeyLoginScreen
               visible={showWelcome || Boolean(targetedPasskeyUsername)}
               targetedUsername={targetedPasskeyUsername}
@@ -2219,31 +2222,7 @@ function WalletApp() {
             ) : null}
           </DsView>
 
-          <SupportModals
-            showNostrChat={showNostrChat}
-            onCloseNostrChat={handleCloseNostrChat}
-            autoSendMessage={supportAutoMessage}
-            prefillMessage={supportPrefillMessage}
-            keypairOverride={supportKeypairOverride}
-            showV1MigrationLink={v1MigrationSupportPrompt === "show"}
-            onCreatePasskey={(result) => {
-              handleCloseNostrChat();
-              setV1MigrationSupportPrompt("pending");
-              // A chat-created passkey is always brand-new → the username gate is
-              // certain. Show it immediately instead of flashing the Welcome
-              // screen while the async bootstrap below runs; the error path
-              // (resetToWelcome) clears the gate again.
-              setShowWelcome(false);
-              setUsernameClaimError(null);
-              setUsernameClaimRequired(true);
-              void handleStatelessPayload({
-                prf: result.prf,
-                isNew: true,
-                credIdB64u: result.credIdB64u,
-                credPubkeyB64u: result.credPubkeyB64u,
-              });
-            }}
-          />
+          <SupportScreen visible={supportVisible} onClose={handleCloseSupport} />
 
           {DEBUG_UI_ENABLED && DebugModal ? (
             <DebugModal
@@ -2345,6 +2324,7 @@ function WalletApp() {
             state={unlockState}
             onUnlock={runUnlock}
             onClose={closeArkadeUnlockWallet}
+            username={lockScreenUsername}
           />
 
           {/* Global passkey ceremony host: satisfies the WebAuthn user-activation
@@ -2355,12 +2335,7 @@ function WalletApp() {
           {/* BiometricLockModal registers its overlay layer when it becomes
           visible, stacking above anything open at that moment. Screen-level
           modals are dismissed via resetMainScreensUi() before it is shown. */}
-          <BiometricLockModal
-            visible={biometricLockVisible}
-            username={
-              applyVerifiedHomeHandle(null, signedInHandle, ENS_PARENT_DOMAIN)?.username ?? null
-            }
-          />
+          <BiometricLockModal visible={biometricLockVisible} username={lockScreenUsername} />
 
           {/* Desktop browsers get a "scan to open on your phone" block over the
           whole app — Nuri is a mobile wallet. Touch devices are never gated.

@@ -333,7 +333,7 @@ const EsimScreen: React.FC<Props> = ({ visible, onClose, onPayInvoice }) => {
   const openSupport = useCallback((order: EsimPendingOrder) => {
     void copyToClipboard(order.checkoutId);
     try {
-      EventBus.emit("support:openNostrChat");
+      EventBus.emit("support:open");
     } catch {}
   }, []);
 

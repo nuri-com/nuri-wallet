@@ -1,6 +1,6 @@
 // @screen lock.biometric
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, ButtonText, Text, View } from "@ds";
+import { Button, ButtonIcon, ButtonText, Text, View } from "@ds";
 import AccessibilityHidden from "./AccessibilityHidden";
 import FullscreenLayer from "./FullscreenLayer";
 import PasskeyWebAuthnPrfView from "./PasskeyWebAuthnPrfView";
@@ -244,7 +244,12 @@ export default function BiometricLockModal({ visible, onAccess, username = null 
               onPress={() => void handleWalletAccess("button")}
               accessibilityLabel={t("screen.SecureKeyStorage.accessWalletTitle")}
             >
-              <ButtonText>{t("screen.SecureKeyStorage.accessWalletTitle")}</ButtonText>
+              {/* Working: the bare pending circle, as on the send review. */}
+              {busy ? (
+                <ButtonIcon name="spinner" />
+              ) : (
+                <ButtonText>{t("screen.SecureKeyStorage.accessWalletTitle")}</ButtonText>
+              )}
             </Button>
           </AccessibilityHidden>
           {inlinePasskeyArmed ? (

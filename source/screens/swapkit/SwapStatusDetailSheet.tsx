@@ -149,15 +149,13 @@ const SwapStatusDetailSheet: FC<Props> = ({ visible, onClose, orderId }) => {
   const explanation = error ?? failureExplanation(status);
 
   const contactSupport = () => {
-    // The existing failure-reporting path: the chat opens with the whole
-    // context as before, and the same context goes in the silent diagnostic
-    // report, so support has it even when the chat message is not sent.
+    // The whole context goes in the diagnostic report; the support screen
+    // shows how to reach us.
     const context = swapSupportContext(orderId, status, path, legs);
-    EventBus.emit("support:report", { message: `Swap support request\n${context}` });
+    EventBus.emit("support:open");
     void reportErrorToSupport({
       error: new Error(context),
       userMessage: "Swap support request",
-      openChat: false,
     }).catch((reportError: unknown) => {
       console.warn("[SwapStatusDetailSheet] support report failed", {
         error: errMsg(reportError),

@@ -44,6 +44,7 @@ import {
   TopbarLeading,
 } from "@ds";
 import HomeActions from "../../components/HomeActions";
+import SwapStatusDetailSheet from "../swapkit/SwapStatusDetailSheet";
 import MenuSheet from "../../components/MenuSheet";
 import BankCardsCard from "../../components/BankCardsCard";
 import WalletBlock, { type WalletBlockRow } from "../../components/WalletBlock";
@@ -63,7 +64,6 @@ import ReceiveMenuScreen from "../../components/receive/ReceiveMenuScreen";
 import ReceiveBitcoinSheet from "../../components/receive/ReceiveBitcoinSheet";
 import ReceivePayLinkSheet from "../../components/receive/ReceivePayLinkSheet";
 import HomeMenuButton from "../../components/HomeMenuButton";
-import { useSupportUnreadCount } from "../../lib/nostr/useSupportUnreadCount";
 import { createArkadeLightningInvoice } from "../../services/arkade/ArkadeLightningReceiveService";
 import { groupCount } from "../../lib/formatting";
 import type { SwapAssetId } from "../../services/swapkit/SwapContract";
@@ -74,6 +74,11 @@ import {
 } from "../../services/swapkit/SwapKitStableAssets";
 import { getBalancesSnapshot, subscribeBalances } from "../../services/app/BalanceDriversService";
 import LogoutConfirmSheet from "../../components/LogoutConfirmSheet";
+import WalletConnectSessionsSheet from "../../components/walletconnect/WalletConnectSessionsSheet";
+import {
+  isWalletConnectUri,
+  pairWalletConnect,
+} from "../../services/walletconnect/WalletConnectService";
 import { requestUserLogout } from "../../services/app/UserLogoutService";
 import { EURC_SCAN_TOKEN, USDC_SCAN_TOKEN } from "../../services/balance/transactions/onchainScan";
 import { walletBalanceStore } from "../../services/balance/WalletBalanceStore";
@@ -451,10 +456,10 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   const settingsOpen = useSettingsOpen();
   const [addressBookOpen, setAddressBookOpen] = useState(false);
   const [esimOpen, setEsimOpen] = useState(false);
+  const [connectedSitesOpen, setConnectedSitesOpen] = useState(false);
   // eSIM orders this wallet paid are claimed app-wide, not only while the eSIM
   // page is open: a paid order must always end up as an installable eSIM.
   useEffect(() => startEsimTracking(), []);
-  const supportUnread = useSupportUnreadCount();
   // The account email is pinned during Wirex onboarding; Settings lists it only
   // when there is one.
   const debugTapCountRef = useRef(0);
@@ -1997,7 +2002,12 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   // The wallet's one history on All balances: every Cash, Bitcoin and bank
   // payment, read the way a contact's page reads them (never a prompt), pending
   // first, then newest. Read on open and when a payment refreshes the lists.
+  // Money in flight shows as pending rows, from the same list the
+  // in-progress spinner reads (#2129); a pending swap opens its live detail.
+  const [historyOrderId, setHistoryOrderId] = useState<string | null>(null);
   const walletActivity = useContactActivity(true, true, {
+    inFlight: moneyInFlight,
+    onOpenOrder: setHistoryOrderId,
     onSendAgainCash: (address, rail) => {
       setActivityOpen(false);
       routeSendRef.current({ destinations: [baseDestination(address)], person: null }, [rail]);
@@ -2618,7 +2628,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
                       progress; it opens Transaction history and Settings. */}
                   <HomeMenuButton
                     paymentInProgress={paymentInProgress}
-                    supportUnread={supportUnread}
                     onHistory={() => setActivityOpen(true)}
                     onSettings={openSettings}
                   />
@@ -2761,6 +2770,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         }}
         onOpenAddressBook={() => setAddressBookOpen(true)}
         onOpenEsim={() => setEsimOpen(true)}
+        onOpenConnectedSites={() => setConnectedSitesOpen(true)}
         onLogout={() => setLogoutConfirmVisible(true)}
         onPickCashCurrency={(currency) => {
           closeSettings();
@@ -2780,6 +2790,11 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
 
       {/* An eSIM order's invoice opens the SAME Bitcoin send sheet a scanned
           Lightning invoice does, on top of the eSIM page. */}
+      <WalletConnectSessionsSheet
+        visible={connectedSitesOpen}
+        onClose={() => setConnectedSitesOpen(false)}
+      />
+
       <EsimScreen
         visible={esimOpen}
         onClose={() => setEsimOpen(false)}
@@ -3121,6 +3136,10 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         onClose={closeScanner}
         onResult={() => {}}
         onUnknown={async (raw) => {
+          // A WalletConnect code: a site wants to pay from this wallet.
+          if (isWalletConnectUri(raw)) {
+            return (await pairWalletConnect(raw)) ? null : "unrecognized";
+          }
           // An address or ENS name with its network named, like base:0x...
           const prefix = raw.trim().match(/^([a-z][a-z0-9]{1,11}):/i)?.[1];
           const named = prefix && networkOfPrefix(prefix) ? parseRecipientInput(raw) : null;
@@ -3432,6 +3451,11 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
           />
         </Scroll>
       </DsSheetHost>
+      <SwapStatusDetailSheet
+        visible={historyOrderId != null}
+        orderId={historyOrderId ?? ""}
+        onClose={() => setHistoryOrderId(null)}
+      />
 
       {/* Receive (home-receive-add.html), with From your bank among its
           choices. Before Bank & card is active, that row opens its activation. */}

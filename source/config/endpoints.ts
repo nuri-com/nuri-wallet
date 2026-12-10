@@ -64,6 +64,10 @@ export const TELEGRAM_URL = "https://t.me/nuridotcom";
 export const SIGNAL_URL =
   "https://signal.group/#CjQKICN6EHeIM5npt5GQNRPMR37TlK8eQQjLJjzgaaEmnajFEhDNfEVmvzI7F8mXxemdd37r";
 export const CALL_URL = "https://cal.com/em/talk-to-the-founder";
+// Our Estonian WhatsApp Business number.
+export const SUPPORT_WHATSAPP_NUMBER = "+372 5368 7271";
+export const SUPPORT_WHATSAPP_URL = "https://wa.me/37253687271";
+export const SUPPORT_EMAIL = "support@nuri.com";
 
 // ── Nostr relays ──────────────────────────────────────────────────────
 // Nuri's own relay (nuri-com/nuri-nostr-relay) is the durable copy: public

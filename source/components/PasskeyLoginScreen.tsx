@@ -13,6 +13,7 @@ import {
 import { useEffect } from "react";
 import { tintPage } from "../lib/web/pageTint";
 import BrandDisplayTitle from "./BrandDisplayTitle";
+import { SUPPORT_WHATSAPP_URL } from "../config/endpoints";
 import { t } from "../lib/i18n";
 import PasskeyLoginScreenNative from "./PasskeyLoginScreenNative";
 import PasskeyLoginScreenWebView from "./PasskeyLoginScreenWebView";
@@ -111,14 +112,13 @@ function PasskeyLoginScreenContent({
               own height, never against the top edge. */}
           <Topbar surface="transparent" layout="centered">
             <TopbarTrailing>
-              {/* ponytail: pre-auth support = WhatsApp deep link; swap for in-app
-               * nostr chat (ephemeral keypair) if we want to keep support in-app */}
+              {/* Before sign-in, support is our WhatsApp. */}
               {!targetedUsername ? (
                 <IconButton
                   icon="headphones"
                   variant="soft"
                   accessibilityLabel={t("screen.ScreenHeader.supportAccessibilityLabel")}
-                  onPress={() => Linking.openURL("https://wa.me/37253687271")}
+                  onPress={() => Linking.openURL(SUPPORT_WHATSAPP_URL)}
                 />
               ) : null}
             </TopbarTrailing>

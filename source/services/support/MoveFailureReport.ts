@@ -58,6 +58,5 @@ export function sendMoveFailureReport(attempt: MoveFailureAttempt): Promise<void
     error: unlock ? unlockFailureReportError(attempt.subject) : attempt.subject,
     subject: attempt.subject,
     userMessage: unlock ? UNLOCK_HELP_MESSAGE : MOVE_HELP_MESSAGE,
-    openChat: false,
   }).catch(() => {});
 }

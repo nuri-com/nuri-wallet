@@ -2,7 +2,7 @@
 // wallet with the transactions its ledger recorded (funding, settlement,
 // refund); a row whose transaction is one of them reads as that swap
 // ("Euro → Bitcoin") instead of an anonymous wallet.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ImageSourcePropType } from "react-native";
 import { BTC_LOGO, EUR_FLAG, USD_FLAG, VISA_LOGO } from "../../lib/railMarks";
 import { wirexAccountService } from "../wirex/WirexAccountService";
@@ -27,6 +27,8 @@ export type SwapLeg = {
   to: string;
   settleTarget: string;
   roles: SwapRole[];
+  /** The order this transaction belongs to (absent in copies saved before it was kept). */
+  orderId?: string;
   /** What left and what arrived, as the server's decimal strings (canonical unit). */
   sent?: string;
   received?: string;
@@ -39,12 +41,14 @@ const txKey = (hash: string) => hash.trim().toLowerCase().replace(/^0x/, "");
 // Everything is kept per wallet, in memory and on disk: a wallet replaced in
 // the same run never reads, reuses or publishes the previous wallet's swaps.
 const cacheKey = (owner: string) => `swap:legs:v2:${owner}`;
-type Entry = { legs: Legs; loadedAt: number; inFlight: Promise<Legs> | null };
+// `attemptedAt` is when the last read ended, answered or not: a read that
+// failed (e.g. before unlock) still spaces the next one out.
+type Entry = { legs: Legs; loadedAt: number; attemptedAt: number; inFlight: Promise<Legs> | null };
 const byOwner = new Map<string, Entry>();
 const entryFor = (owner: string): Entry => {
   let entry = byOwner.get(owner);
   if (!entry) {
-    entry = { legs: new Map(), loadedAt: 0, inFlight: null };
+    entry = { legs: new Map(), loadedAt: 0, attemptedAt: 0, inFlight: null };
     byOwner.set(owner, entry);
   }
   return entry;
@@ -80,6 +84,7 @@ async function loadSwapLegs(owner: string): Promise<Legs> {
     const sent = execution.depositAmount ?? accepted.acceptedDepositAmount;
     const received = execution.settleAmount ?? accepted.minimumSettleAmount;
     const base = {
+      ...(typeof order.orderId === "string" && order.orderId ? { orderId: order.orderId } : {}),
       from: String(accepted.from ?? ""),
       to: String(accepted.to ?? ""),
       settleTarget: String(accepted.settleTarget ?? "").toLowerCase(),
@@ -106,11 +111,66 @@ async function loadSwapLegs(owner: string): Promise<Legs> {
 // One request per wallet at a time, at most once a minute, and never waited on
 // forever: every open of a list used to start its own swap_list.
 const REFRESH_MS = 60_000;
+// An order the legs do not know yet (a swap started after the last read) is
+// asked for sooner, but still not more than every 15 seconds.
+const MISSING_ORDER_REFRESH_MS = 15_000;
 const TIMEOUT_MS = 20_000;
 
-export function refreshSwapLegs(owner: string): Promise<Legs> {
+/** Whether the legs name every one of these orders. */
+export function legsKnowOrders(legs: Legs, orderIds: readonly string[]): boolean {
+  if (orderIds.length === 0) return true;
+  const known = new Set<string>();
+  for (const leg of legs.values()) if (leg.orderId) known.add(leg.orderId);
+  return orderIds.every((id) => known.has(id));
+}
+
+// A missing order is asked for again on its own, but only for about two
+// minutes: an order the server never lists does not poll forever.
+const MISSING_ORDER_RETRIES = 8;
+
+export type MissingOrderRetries = { key: string; count: number };
+
+/**
+ * Whether one more read may be scheduled for orders the legs do not name yet.
+ * Only answers that still lack an order use up the retries: a read that failed
+ * (locked recovery key, offline) says nothing about the order, so it is asked
+ * again at the same 15 s spacing until the server answers. A new owner, order
+ * set or `refreshKey` starts the count over.
+ */
+export function nextMissingOrderRetry(
+  retries: MissingOrderRetries,
+  key: string,
+  answered: boolean,
+): { retries: MissingOrderRetries; schedule: boolean } {
+  const count = retries.key === key ? retries.count : 0;
+  if (count >= MISSING_ORDER_RETRIES) return { retries: { key, count }, schedule: false };
+  return { retries: { key, count: answered ? count + 1 : count }, schedule: true };
+}
+
+/**
+ * How long until the legs may be asked again for orders they do not name yet,
+ * or null when they name them all (nothing to schedule).
+ */
+export function missingOrderRetryInMs(
+  owner: string,
+  wantOrderIds: readonly string[],
+): number | null {
   const entry = entryFor(owner);
-  if (entry.legs.size > 0 && Date.now() - entry.loadedAt < REFRESH_MS) {
+  if (legsKnowOrders(entry.legs, wantOrderIds)) return null;
+  // Counted from the latest attempt, so failed reads do not burn the retries
+  // in a few hundred milliseconds.
+  const age = Date.now() - Math.max(entry.loadedAt, entry.attemptedAt);
+  return Math.max(0, MISSING_ORDER_REFRESH_MS - age) + 250;
+}
+
+export function refreshSwapLegs(
+  owner: string,
+  wantOrderIds: readonly string[] = [],
+): Promise<Legs> {
+  const entry = entryFor(owner);
+  const age = Date.now() - entry.loadedAt;
+  const reuseFor = legsKnowOrders(entry.legs, wantOrderIds) ? REFRESH_MS : MISSING_ORDER_REFRESH_MS;
+  if (entry.legs.size > 0 && age < reuseFor) {
     return Promise.resolve(entry.legs);
   }
   // The request stays the one in flight until the server answers, even when a
@@ -124,6 +184,7 @@ export function refreshSwapLegs(owner: string): Promise<Legs> {
       return map;
     })
     .finally(() => {
+      entry.attemptedAt = Date.now();
       entry.inFlight = null;
     });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -137,13 +198,41 @@ export function refreshSwapLegs(owner: string): Promise<Legs> {
  * The swap legs of the signed-in wallet: its saved copy at once, then the
  * server's answer when `active` turns on (the list is mounted before the wallet
  * is unlocked, so a load at mount knows nothing). An answer is published only
- * while the same wallet is still signed in.
+ * while the same wallet is still signed in. `refreshKey` reads again when it
+ * changes (e.g. a new swap in flight, or the history it is matched against
+ * loaded after unlock); `wantOrderIds` are orders the answer should name, so a
+ * swap started after the last read is not waited on for a whole minute.
  */
-export function useSwapLegs(active: boolean): Legs {
+export function useSwapLegs(
+  active: boolean,
+  wantOrderIds: readonly string[] = [],
+  refreshKey = "",
+): Legs {
   const [value, setValue] = useState<Legs>(() => new Map());
+  const wantRef = useRef(wantOrderIds);
+  wantRef.current = wantOrderIds;
+  const wantKey = [...wantOrderIds].sort().join(",");
+  // Bumped by a scheduled retry while an order is still missing from the answer.
+  const [retry, setRetry] = useState(0);
+  const retriesRef = useRef<MissingOrderRetries>({ key: "", count: 0 });
   useEffect(() => {
     if (!active) return;
     let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleMissing = (owner: string, answered: boolean) => {
+      const delay = missingOrderRetryInMs(owner, wantRef.current);
+      if (delay === null || !live) return;
+      const next = nextMissingOrderRetry(
+        retriesRef.current,
+        `${owner}|${wantKey}|${refreshKey}`,
+        answered,
+      );
+      retriesRef.current = next.retries;
+      if (!next.schedule) return;
+      timer = setTimeout(() => {
+        if (live) setRetry((n) => n + 1);
+      }, delay);
+    };
     void (async () => {
       const owner = await currentOwner();
       if (!live || !owner) return;
@@ -154,19 +243,23 @@ export function useSwapLegs(active: boolean): Legs {
         if (saved.size > 0 && entry.legs.size === 0) entry.legs = saved;
       }
       if (await still()) setValue(entry.legs);
+      let answered = false;
       try {
-        const map = await refreshSwapLegs(owner);
+        const map = await refreshSwapLegs(owner, wantRef.current);
+        answered = true;
         if (await still()) setValue(map);
       } catch (error) {
         logWithId(`${LOG_EMOJI.network} SwapLegs`, "not loaded", {
           error: String((error as Error)?.message ?? error),
         });
       }
+      if (await still()) scheduleMissing(owner, answered);
     })();
     return () => {
       live = false;
+      if (timer) clearTimeout(timer);
     };
-  }, [active]);
+  }, [active, wantKey, refreshKey, retry]);
   return value;
 }
 

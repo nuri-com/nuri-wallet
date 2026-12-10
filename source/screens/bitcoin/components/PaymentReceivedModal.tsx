@@ -54,9 +54,17 @@ type Props = {
   state: ArkadeReceiveUnlockState;
   onUnlock: () => Promise<ArkadeReceiveUnlockResult>;
   onClose: () => void;
+  /** Whose wallet this is, for the renewal's lock screen (avatar and @username). */
+  username?: string | null;
 };
 
-export default function PaymentReceivedModal({ visible, state, onUnlock, onClose }: Props) {
+export default function PaymentReceivedModal({
+  visible,
+  state,
+  onUnlock,
+  onClose,
+  username = null,
+}: Props) {
   // The amount in the display currency under the sats, from the price the home
   // already holds; left out while there is none.
   const home = useHomeCurrency();
@@ -311,7 +319,8 @@ export default function PaymentReceivedModal({ visible, state, onUnlock, onClose
     }
   }, [onClose, onUnlock, registerFailure]);
 
-  if (renewal) return <BiometricLockModal visible={visible} onAccess={handleRenewal} />;
+  if (renewal)
+    return <BiometricLockModal visible={visible} onAccess={handleRenewal} username={username} />;
 
   return (
     <FullscreenLayer

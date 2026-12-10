@@ -26,6 +26,7 @@ import { clearRecentRecipients } from "../send/recentRecipients";
 import { heldCurrencyService } from "../../lib/currency/HeldCurrencyService";
 import { resetEsims } from "../esim/EsimService";
 import { resetPayWallet } from "../../lib/pay/payWalletSessions";
+import { resetWalletConnect } from "../walletconnect/WalletConnectService";
 import {
   clearPushNotificationStorage,
   unregisterPushDevice,
@@ -107,6 +108,12 @@ export const performSoftLogoutForRelogin = async (opts?: {
     await resetPayWallet();
   } catch (e) {
     console.warn("[SoftLogout] resetPayWallet failed:", e);
+  }
+  // Connected sites belong to the wallet that approved them.
+  try {
+    await resetWalletConnect();
+  } catch (e) {
+    console.warn("[SoftLogout] resetWalletConnect failed:", e);
   }
   const extraKeychainServers = walletForEmailWipe
     ? [

@@ -442,13 +442,6 @@ function isNoisyRawLine(text: string): boolean {
   if (/^Closed$/i.test(s)) return true;
   if (/^\[UI\]\s+Press\b/i.test(s)) return true;
   if (/^\[UI\]\s+Close\b/i.test(s)) return true;
-  if (/^\[NostrChatModal\]\s+Relay connected\b/i.test(s)) return true;
-  if (/^\[NostrChatModal\]\s+Relay closed\b/i.test(s)) return true;
-  if (/^\[NostrChatModal\]\s+Subscribed dm\+giftwrap\b/i.test(s)) return true;
-  if (/^\[NostrChatModal\]\s+Outbound event snapshot\b/i.test(s)) return true;
-  if (/^\[NostrChatModal\]\s+Relay send attempt\b/i.test(s)) return true;
-  if (/^\[NostrChatModal\]\s+Sent encrypted DM\b/i.test(s)) return true;
-  if (/^\[NostrChatModal\]\s+Relay send summary\b/i.test(s)) return true;
   return false;
 }
 
