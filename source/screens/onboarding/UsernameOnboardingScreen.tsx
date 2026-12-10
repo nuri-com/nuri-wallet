@@ -7,7 +7,7 @@ import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, StyleSheet, View as RNView } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Button, ButtonText, Text, View } from "@ds";
+import { Button, ButtonIcon, ButtonText, Text, View } from "@ds";
 import PasskeyWebAuthnPrfView, {
   type PasskeyWebAuthnPrfAssertionResult,
 } from "../../components/PasskeyWebAuthnPrfView";
@@ -25,7 +25,10 @@ import {
   completeUsernamePasskeyAssertion,
 } from "../../lib/auth/usernamePasskeyAssertion";
 import { sanitizePasskeyError } from "../../lib/auth/passkeyError";
-import { getOrCreateArkadeIdentity } from "../../services/arkade/internal/identity";
+import {
+  cacheLnurlRegisterAssertion,
+  prepareLnurlRegisterPasskey,
+} from "../../services/arkade/ArkadeRemoteIdentity";
 
 type Props = {
   onSubmit: (name: string) => void;
@@ -86,10 +89,7 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
         // auth. Share one in-flight call across effect generations so a stale
         // request can never finish later and overwrite a newer pending token.
         if (!prefetchInFlightRef.current) {
-          const request = (async () => {
-            const identity = await getOrCreateArkadeIdentity();
-            return identity.prepareLnurlRegisterPasskey();
-          })();
+          const request = prepareLnurlRegisterPasskey();
           prefetchInFlightRef.current = request;
           void request
             .finally(() => {
@@ -172,8 +172,7 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
       setPasskeyError(null);
       void (async () => {
         try {
-          const identity = await getOrCreateArkadeIdentity();
-          const cached = identity.cacheLnurlRegisterAssertion({
+          const cached = cacheLnurlRegisterAssertion({
             clientDataB64u: result.clientDataB64u,
             authDataB64u: result.authDataB64u,
             sigB64u: result.sigB64u,
@@ -220,10 +219,7 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
         const result = await completeUsernamePasskeyAssertion({
           prepared: prefetch,
           getAssertion: getWalletPasskeyAssertion,
-          cacheAssertion: async (assertion) => {
-            const identity = await getOrCreateArkadeIdentity();
-            return identity.cacheLnurlRegisterAssertion(assertion);
-          },
+          cacheAssertion: (assertion) => cacheLnurlRegisterAssertion(assertion),
           submit: () => submitControl?.submit() ?? false,
         });
         if (result.ok === false) {
@@ -266,11 +262,11 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
   const footerBottomPadding =
     keyboardHeight > 0 ? keyboardHeight + FOOTER_KEYBOARD_GAP : bottomGapPx(insets.bottom);
   const submitLabel = submitControl?.label ?? t("screen.UsernamePicker.continue");
-  // Keep Continue actionable while native preparation is unavailable. The
-  // native handler reports the missing preparation and joins/restarts the
-  // serialized background fetch; hard-disabling here can strand the user on a
-  // grey button forever when preparation repeatedly fails.
   const submitDisabled = !(submitControl?.canSubmit ?? false);
+  // Until the passkey challenge is in, Continue says "Preparing…" like the
+  // send and swap buttons, instead of failing every tap on a slow connection.
+  // The background fetch keeps retrying, so the state always moves on.
+  const preparing = !passkeyPrefetch && !(submitControl?.loading ?? busy) && !nativeBusy;
 
   return (
     // Structural: fullscreen overlay above the app shell.
@@ -326,11 +322,18 @@ const UsernameOnboardingScreen: React.FC<Props> = ({ onSubmit, busy, externalErr
               size="lg"
               variant="solid"
               accent="lilac"
-              disabled={submitDisabled || nativeBusy}
+              disabled={submitDisabled || nativeBusy || preparing}
               onPress={nativePasskey ? handleNativeContinue : (submitControl?.submit ?? (() => {}))}
-              accessibilityLabel={submitControl?.accessibilityLabel ?? submitLabel}
+              accessibilityLabel={
+                preparing
+                  ? t("component.SendReviewSheet.preparing")
+                  : (submitControl?.accessibilityLabel ?? submitLabel)
+              }
             >
-              <ButtonText>{submitLabel}</ButtonText>
+              {preparing ? <ButtonIcon name="spinner" /> : null}
+              <ButtonText>
+                {preparing ? t("component.SendReviewSheet.preparing") : submitLabel}
+              </ButtonText>
             </Button>
             {!nativePasskey &&
             passkeyPrefetch &&

@@ -115,6 +115,36 @@ function assertExpectedSignerServerVersion(serverVersion: string, source: string
   );
 }
 
+// The assertion cache is module-wide, so a caller that holds no wallet yet
+// (the username claim screen right after sign-up) can fill it too.
+export function storeSharedAssertion(
+  meta: CredentialMetaForAssertion,
+  token: string,
+  assertion: PasskeyAssertionPayload,
+  reason: string,
+  promptKind: AssertionPromptKind = "passkey_assertion",
+): CachedAssertion {
+  const out: CachedAssertion = {
+    credIdB64u: meta.credIdB64u,
+    token,
+    clientDataB64u: assertion.clientDataB64u,
+    authDataB64u: assertion.authDataB64u,
+    sigB64u: assertion.sigB64u,
+    promptKind,
+    createdAtMs: Date.now(),
+  };
+  sharedAssertionCache = out;
+  logArkadeSignTrace("assertion_cache_store", {
+    src: "services/arkade/ArkadeRemoteIdentity.ts#cacheAssertion",
+    source: promptKind === "passkey_prf_assertion" ? "server_prf_assertion" : "server_assertion",
+    reason,
+    prompt_kind: promptKind,
+    assertion_material: "cached_not_logged",
+    expected_next: "reuse_assertion_until_ttl",
+  });
+  return out;
+}
+
 export class AssertionCache {
   constructor(private readonly deps: AssertionCacheDeps) {}
 
@@ -193,25 +223,7 @@ export class AssertionCache {
     reason: string,
     promptKind: AssertionPromptKind = "passkey_assertion",
   ): CachedAssertion {
-    const out: CachedAssertion = {
-      credIdB64u: meta.credIdB64u,
-      token,
-      clientDataB64u: assertion.clientDataB64u,
-      authDataB64u: assertion.authDataB64u,
-      sigB64u: assertion.sigB64u,
-      promptKind,
-      createdAtMs: Date.now(),
-    };
-    sharedAssertionCache = out;
-    logArkadeSignTrace("assertion_cache_store", {
-      src: "services/arkade/ArkadeRemoteIdentity.ts#cacheAssertion",
-      source: promptKind === "passkey_prf_assertion" ? "server_prf_assertion" : "server_assertion",
-      reason,
-      prompt_kind: promptKind,
-      assertion_material: "cached_not_logged",
-      expected_next: "reuse_assertion_until_ttl",
-    });
-    return out;
+    return storeSharedAssertion(meta, token, assertion, reason, promptKind);
   }
 
   toSigningAssertionPayload(assertion: CachedAssertion): SigningAssertionPayload {

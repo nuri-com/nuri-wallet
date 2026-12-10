@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_sha": "f38ddaa1b5202509e9a579c422bafb0bc2f705f0",
-  "release_id": "pwa-f38ddaa1b520",
+  "source_sha": "aea3c41f43dc695f1e8463a8e30d533d6409a091",
+  "release_id": "pwa-aea3c41f43dc",
   "app_version": "0.117.0",
   "origin": "https://app.nuri.com",
   "files": [
@@ -16,11 +16,6 @@
       "sha256": "b2fe317f5803e4f21a52e3459d29a41c94389338a4090c1d018516b6c7c3aaf3"
     },
     {
-      "path": "_expo/static/js/web/index-704a4aee31f08e00ef31ae6ffdd6bc5f.js",
-      "bytes": 11763091,
-      "sha256": "04167e6ab5c1b8e0f71bc626db417688d14f671c7371e0ebe003d9ae1db84c4f"
-    },
-    {
       "path": "_expo/static/js/web/index-e8c08d360811047f8bbd497c40a570df.js",
       "bytes": 8065,
       "sha256": "090fd9ad13929f8fe66e00f66e1268d05bbe539843c0331d980efb5939001e63"
@@ -29,6 +24,11 @@
       "path": "_expo/static/js/web/index-eaec51a1e160e67d25c5857f23295f1f.js",
       "bytes": 8065,
       "sha256": "c4df29f9284c7001e16717a205e845cf474503fcb9779edcedd4e0e3d8510c81"
+    },
+    {
+      "path": "_expo/static/js/web/index-f82ce1232f26c0793b671ba43e83192d.js",
+      "bytes": 11763408,
+      "sha256": "615fdf600d8c9223a34e76272bfc439ded3178967aaddb3d02defa14139f0fde"
     },
     {
       "path": "_expo/static/js/web/mine-1232bc30086c1f83ad32f6868ffebbd6.js",
@@ -263,7 +263,7 @@
     {
       "path": "deployment.json",
       "bytes": 665,
-      "sha256": "9674f6519b5cf710db0531da04e8dd7f86456c75e843b1adbb461ee966681178"
+      "sha256": "b46efe6baa488bd9454e7c394143679915ba2f6d1649a14dc7e6fbc204b09683"
     },
     {
       "path": "favicon-32.png",
@@ -298,7 +298,7 @@
     {
       "path": "index.html",
       "bytes": 11461,
-      "sha256": "3affb9b27ba0e8446e7bfd99e9fb61288411bc79e607466e5c283aa8c0572681"
+      "sha256": "024c25aeb190cdd7b9451b3524fa58fde8c71d867549493a5eedbe7ebe07b828"
     },
     {
       "path": "manifest.json",
@@ -316,9 +316,9 @@
       "sha256": "d5b82ecaf179e9b1378d3e7378441c67bd798994952ca08ed65cfd37acd28a6f"
     },
     {
-      "path": "waict/ir4R25O7WYQIvWic4vVjcp",
+      "path": "waict/cuEJSQ-XAMPM9V1kSbcJFS",
       "bytes": 8728,
-      "sha256": "8abe11db93bb598408bd689ce2f56372937c7851e6c4144c86bf09a556fb4600"
+      "sha256": "72e109490f9700c3ccf55d6449b709152ff30a8c2c03bd3e8566bc275bd18c3c"
     }
   ]
 }

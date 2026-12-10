@@ -36,7 +36,11 @@ import {
   formatArkadeVersionMatrix,
 } from "./ArkadeVersion";
 import { ArkadeRemoteSignerSession } from "./ArkadeRemoteSignerSession";
-import { AssertionCache, type SigningAssertionPayload } from "./internal/assertionCache";
+import {
+  AssertionCache,
+  type SigningAssertionPayload,
+  storeSharedAssertion,
+} from "./internal/assertionCache";
 import { ArkadeSpendApprovalFlow } from "./internal/ArkadeSpendApprovalFlow";
 import { type PreparedUnlockPasskey, takeArmedUnlockPasskey } from "./internal/armedUnlockPasskey";
 import { emitArkadeReceiveUnlockProgress } from "./internal/receiveUpdatedEvents";
@@ -267,6 +271,96 @@ logArkadeSignTrace("module_loaded", {
 // screen. Username-independent (challenge is bound to the credential, not name).
 let pendingLnurlRegisterAuth: { auth: ArkadeAuthResponse; meta: CredentialMeta } | null = null;
 
+type LnurlRegisterAssertion = {
+  clientDataB64u: string;
+  authDataB64u: string;
+  sigB64u: string;
+};
+
+// Pre-fetch the lnurl-register auth so the onboarding Continue button can run
+// the passkey ceremony on its own tap. Needs only the stored credential and one
+// server call: it never waits for the wallet to start, which on a slow
+// connection took long enough that every early Continue tap failed.
+// Returns the ceremony inputs, or null when the call failed.
+export async function prepareLnurlRegisterPasskey(): Promise<{
+  rpId: string;
+  challengeB64u: string;
+  credIdB64u: string;
+} | null> {
+  try {
+    const meta = readCredentialMeta();
+    const auth = await arkadeAuthBegin({
+      credIdB64u: meta.credIdB64u,
+      credPubkeyB64u: meta.credPubkeyB64u,
+      clientSignerPubkeyHex: meta.clientPk33,
+    });
+    assertExpectedSignerServerVersion(String(auth.server_version || ""), "lnurl_register_prefetch");
+    pendingLnurlRegisterAuth = { auth, meta };
+    return { rpId: auth.rp_id, challengeB64u: auth.challenge, credIdB64u: meta.credIdB64u };
+  } catch {
+    pendingLnurlRegisterAuth = null;
+    return null;
+  }
+}
+
+// Cache the assertion the Continue button produced so the subsequent
+// claimArkadeLnurlUsername reads it from the assertion cache (no second screen).
+// Returns false if there was no pre-fetch to bind it to.
+export function cacheLnurlRegisterAssertion(assertion: LnurlRegisterAssertion): boolean {
+  const pending = pendingLnurlRegisterAuth;
+  pendingLnurlRegisterAuth = null;
+  if (!pending) return false;
+  storeSharedAssertion(
+    pending.meta,
+    pending.auth.token,
+    assertion,
+    "lnurl_register",
+    "passkey_prf_assertion",
+  );
+  return true;
+}
+
+function readCredentialMeta(): CredentialMeta {
+  const authState = authStateManager.getState();
+  const walletPublicKeys = authState.walletPublicKeys;
+  const credIdB64u = String(walletPublicKeys?.walletPasskeyCredIdB64u || "").trim();
+  const credPubkeyB64u = String(walletPublicKeys?.walletPasskeyCredPubkeyB64u || "").trim();
+  const clientPk33 = normalizeHex(String(walletPublicKeys?.userExternal || ""));
+  const rawArkadeSignerContext = authState.arkadeSignerContext;
+  const storedArkadeSignerContext =
+    rawArkadeSignerContext &&
+    isHex(normalizeHex(String(rawArkadeSignerContext.clientPk33 || "")), 66) &&
+    isHex(normalizeHex(String(rawArkadeSignerContext.serverPk33 || "")), 66) &&
+    isHex(normalizeHex(String(rawArkadeSignerContext.aggregatedPk33 || "")), 66) &&
+    isHex(normalizeHex(String(rawArkadeSignerContext.aggregatedXonly32 || "")), 64)
+      ? {
+          clientPk33: normalizeHex(String(rawArkadeSignerContext.clientPk33 || "")),
+          serverPk33: normalizeHex(String(rawArkadeSignerContext.serverPk33 || "")),
+          aggregatedPk33: normalizeHex(String(rawArkadeSignerContext.aggregatedPk33 || "")),
+          aggregatedXonly32: normalizeHex(String(rawArkadeSignerContext.aggregatedXonly32 || "")),
+          signerUrl: normalizeSignerUrl(String(rawArkadeSignerContext.signerUrl || "")),
+          updatedAtMs:
+            typeof rawArkadeSignerContext.updatedAtMs === "number"
+              ? rawArkadeSignerContext.updatedAtMs
+              : 0,
+        }
+      : undefined;
+
+  if (!credIdB64u) {
+    throw new Error("missing wallet passkey credential id");
+  }
+  if (!isHex(clientPk33, 66)) {
+    throw new Error("missing user external compressed pubkey");
+  }
+
+  return {
+    credIdB64u,
+    credPubkeyB64u: credPubkeyB64u || undefined,
+    clientPk33,
+    storedArkadeSignerContext,
+  };
+}
+
 export class ArkadeRemoteIdentity implements Identity {
   private publicContextCache: PublicContext | null = null;
   private publicContextCacheKey: string | null = null;
@@ -442,49 +536,12 @@ export class ArkadeRemoteIdentity implements Identity {
     }
   }
 
-  // Pre-fetch the lnurl-register auth so the onboarding Continue button can run
-  // the WebView passkey ceremony on its own tap. Returns WebView inputs or null.
-  async prepareLnurlRegisterPasskey(): Promise<{
-    rpId: string;
-    challengeB64u: string;
-    credIdB64u: string;
-  } | null> {
-    try {
-      const meta = this.getCredentialMeta();
-      const pubCtx = await this.getPublicContext();
-      const auth = await this.assertionCache.beginCombinedAssertionAuth(
-        meta,
-        pubCtx,
-        "lnurl_register_prefetch",
-        "miss",
-      );
-      pendingLnurlRegisterAuth = { auth, meta };
-      return { rpId: auth.rp_id, challengeB64u: auth.challenge, credIdB64u: meta.credIdB64u };
-    } catch {
-      pendingLnurlRegisterAuth = null;
-      return null;
-    }
+  prepareLnurlRegisterPasskey(): ReturnType<typeof prepareLnurlRegisterPasskey> {
+    return prepareLnurlRegisterPasskey();
   }
 
-  // Cache the assertion the Continue-button WebView produced so the subsequent
-  // claimArkadeLnurlUsername reads it from the assertion cache (no second screen).
-  // Returns false if there was no pre-fetch to bind it to.
-  cacheLnurlRegisterAssertion(assertion: {
-    clientDataB64u: string;
-    authDataB64u: string;
-    sigB64u: string;
-  }): boolean {
-    const pending = pendingLnurlRegisterAuth;
-    pendingLnurlRegisterAuth = null;
-    if (!pending) return false;
-    this.assertionCache.cacheAssertion(
-      pending.meta,
-      pending.auth.token,
-      assertion,
-      "lnurl_register",
-      "passkey_prf_assertion",
-    );
-    return true;
+  cacheLnurlRegisterAssertion(assertion: LnurlRegisterAssertion): boolean {
+    return cacheLnurlRegisterAssertion(assertion);
   }
 
   async withReceiveClaimApproval<T>(
@@ -717,44 +774,7 @@ export class ArkadeRemoteIdentity implements Identity {
   }
 
   private getCredentialMeta(): CredentialMeta {
-    const authState = authStateManager.getState();
-    const walletPublicKeys = authState.walletPublicKeys;
-    const credIdB64u = String(walletPublicKeys?.walletPasskeyCredIdB64u || "").trim();
-    const credPubkeyB64u = String(walletPublicKeys?.walletPasskeyCredPubkeyB64u || "").trim();
-    const clientPk33 = normalizeHex(String(walletPublicKeys?.userExternal || ""));
-    const rawArkadeSignerContext = authState.arkadeSignerContext;
-    const storedArkadeSignerContext =
-      rawArkadeSignerContext &&
-      isHex(normalizeHex(String(rawArkadeSignerContext.clientPk33 || "")), 66) &&
-      isHex(normalizeHex(String(rawArkadeSignerContext.serverPk33 || "")), 66) &&
-      isHex(normalizeHex(String(rawArkadeSignerContext.aggregatedPk33 || "")), 66) &&
-      isHex(normalizeHex(String(rawArkadeSignerContext.aggregatedXonly32 || "")), 64)
-        ? {
-            clientPk33: normalizeHex(String(rawArkadeSignerContext.clientPk33 || "")),
-            serverPk33: normalizeHex(String(rawArkadeSignerContext.serverPk33 || "")),
-            aggregatedPk33: normalizeHex(String(rawArkadeSignerContext.aggregatedPk33 || "")),
-            aggregatedXonly32: normalizeHex(String(rawArkadeSignerContext.aggregatedXonly32 || "")),
-            signerUrl: normalizeSignerUrl(String(rawArkadeSignerContext.signerUrl || "")),
-            updatedAtMs:
-              typeof rawArkadeSignerContext.updatedAtMs === "number"
-                ? rawArkadeSignerContext.updatedAtMs
-                : 0,
-          }
-        : undefined;
-
-    if (!credIdB64u) {
-      throw new Error("missing wallet passkey credential id");
-    }
-    if (!isHex(clientPk33, 66)) {
-      throw new Error("missing user external compressed pubkey");
-    }
-
-    return {
-      credIdB64u,
-      credPubkeyB64u: credPubkeyB64u || undefined,
-      clientPk33,
-      storedArkadeSignerContext,
-    };
+    return readCredentialMeta();
   }
 
   private async getPublicContext(): Promise<PublicContext> {
