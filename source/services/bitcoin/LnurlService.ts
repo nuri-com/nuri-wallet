@@ -53,6 +53,9 @@ export function isLightningAddress(raw: string): boolean {
   if (!raw) return false;
   const value = raw.trim();
   if (!value || value.includes(" ")) return false;
+  // A name@domain never carries a scheme, path or query: a WalletConnect code
+  // (wc:<topic>@2?relay-protocol=...) has exactly one "@" and is not an address.
+  if (/[:?&=/]/.test(value)) return false;
   const parts = value.split("@");
   return parts.length === 2 && Boolean(parts[0]) && Boolean(parts[1]);
 }

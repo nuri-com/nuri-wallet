@@ -119,14 +119,12 @@ export default function BankCardPage({
                   key: "topup",
                   icon: "plus",
                   label: t("screen.MoveSheet.titleTopUp"),
-                  solid: true,
                   onPress: onTopUp,
                 },
                 {
                   key: "withdraw",
                   icon: "minus",
                   label: t("screen.HomeScreen.withdraw"),
-                  solid: true,
                   onPress: onWithdraw,
                 },
               ]}

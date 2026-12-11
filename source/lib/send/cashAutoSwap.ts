@@ -1,9 +1,10 @@
 // lib/send/cashAutoSwap.ts
-// One cash currency: money that arrives in the other stable (sent in it, or
-// held from before a switch) is swapped into the cash currency by itself. The
-// swap takes the balance cut down to whole cents; there is no minimum of our
-// own, but the swap providers have theirs, so a few cents may wait until more
-// arrives. One swap at a time, never twice for the same reading.
+// One cash currency: money that arrives in the other stable (sent in it,
+// withdrawn from the card, or held from before a switch) is offered as a
+// reviewed swap into the cash currency; nothing swaps without the user. The
+// offer takes the balance cut down to whole cents; there is no minimum of our
+// own, but the swap providers have theirs. Never while a review is open, never
+// twice for the same reading.
 
 function wholeCents(held: number | null | undefined): number {
   if (typeof held !== "number" || !Number.isFinite(held) || held <= 0) return 0;
@@ -20,8 +21,8 @@ export function cashSwapAmount(held: number | null | undefined): number | null {
 export type CashSwapStep = "wait" | "reset" | "start" | "idle";
 
 /**
- * What the other stable's latest reading calls for. Nothing while a swap runs
- * or money is already leaving it; a zero reading means the money left, so the
+ * What the other stable's latest reading calls for. Nothing while a review is
+ * open or money is already leaving it; a zero reading means the money left, so the
  * same amount arriving later is new money; a reading already tried is never
  * tried again (the caller asks anew when the balance changes).
  */

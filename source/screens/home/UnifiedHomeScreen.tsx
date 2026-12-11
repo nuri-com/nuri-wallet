@@ -99,7 +99,6 @@ import { useHeldCurrency, useHeldCurrencyChosen } from "../../lib/currency/useHe
 import { defaultHeldCurrency, heldCurrencyService } from "../../lib/currency/HeldCurrencyService";
 import type { DisplayCurrency } from "../../lib/currency/homeCurrencyStore";
 import { cashSwapAmount, cashSwapStep } from "../../lib/send/cashAutoSwap";
-import { autoSwapStable } from "../../services/swapkit/stableAutoSwap";
 import { t } from "../../lib/i18n";
 import { BASE_CHAIN_ID, BASE_EURC, BASE_USDC } from "../../config/network";
 
@@ -595,7 +594,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   const [movePreset, setMovePreset] = useState<number | undefined>(undefined);
   const [cashSwitch, setCashSwitch] = useState<DisplayCurrency | null>(null);
   // The relays were asked for this wallet's cash currency (newest choice wins
-  // on every device); nothing swaps by itself before that.
+  // on every device); no swap is offered before that.
   // Only a read that completed counts (sentinel review of #1875, 26 Nov
   // 2026): a timeout leaves it false, and the home asks again on its next
   // mount, so nothing swaps on a choice that may be stale.
@@ -1473,48 +1472,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     if (pick) void heldCurrencyService.adoptDefault(pick);
   }, [heldSynced, walletBalance, usdcBalance, fxRates]);
 
-  // Money in the other stable (sent in it, or held from before a switch) is
-  // swapped into the cash currency by itself: no row, no question. One swap at
-  // a time, never twice for the same reading, not while money already leaves
-  // it, and only once this wallet's cash currency was read from the relays.
-  // Only for a cash currency the user chose: a default never moves money
-  // (sentinel review of #1875, 26 Nov 2026).
   const otherCashReading = otherCash === "wallet" ? walletBalance : usdcBalance;
-  const cashSwapTakenRef = useRef<string | null>(null);
-  const cashSwapRunningRef = useRef(false);
-  const [cashSwapEnded, setCashSwapEnded] = useState(0);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `cashSwapEnded` re-checks when a swap ends
-  useEffect(() => {
-    if (!heldSynced || !heldChosen || cashSwitch) return;
-    const key = `${otherCash}:${otherCashReading ?? 0}`;
-    const step = cashSwapStep({
-      running: cashSwapRunningRef.current,
-      leaving: inFlightRowsFor(moneyInFlight, [otherCash]).length > 0,
-      reading: otherCashReading,
-      key,
-      taken: cashSwapTakenRef.current,
-    });
-    if (step === "reset") cashSwapTakenRef.current = null;
-    const amount = cashSwapAmount(otherCashReading);
-    const from = RAIL_SWAP_ASSET[otherCash];
-    const to = RAIL_SWAP_ASSET[mainCash];
-    if (step !== "start" || amount === null || !from || !to) return;
-    cashSwapTakenRef.current = key;
-    cashSwapRunningRef.current = true;
-    void autoSwapStable({ from, to, amount }).finally(() => {
-      cashSwapRunningRef.current = false;
-      setCashSwapEnded((n) => n + 1);
-    });
-  }, [
-    heldSynced,
-    heldChosen,
-    cashSwitch,
-    otherCash,
-    mainCash,
-    otherCashReading,
-    moneyInFlight,
-    cashSwapEnded,
-  ]);
 
   // Money on the card in the currency it does not settle in. It cannot be
   // spent through the card's one currency, so it is offered back as found
@@ -2135,7 +2093,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       to: RailKey,
       lock: "to" | "exchange" | null,
       sources: RailKey[] | null = null,
-      preset: { amount: number; cashSwitch: DisplayCurrency } | null = null,
+      preset: { amount: number; cashSwitch?: DisplayCurrency } | null = null,
     ) => {
       cancelMoveHandoff();
       moveHandoffTimerRef.current = setTimeout(() => {
@@ -2151,6 +2109,43 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
     },
     [cancelMoveHandoff, setMovePair],
   );
+
+  // Money in the other stable (sent in it, withdrawn from the card, or held
+  // from before a switch) is never swapped without the user: the whole balance
+  // opens the reviewed exchange into the cash currency, priced, and only an
+  // accepted quote runs. Asked once per reading (a closed review is not asked
+  // again until the balance changes), never while a Move is open or money
+  // already leaves it, and only once this wallet's cash currency was read from
+  // the relays. Only for a cash currency the user chose: a default never moves
+  // money (sentinel review of #1875, 26 Nov 2026).
+  const cashSwapTakenRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!heldSynced || !heldChosen || cashSwitch) return;
+    const key = `${otherCash}:${otherCashReading ?? 0}`;
+    const step = cashSwapStep({
+      running: swapVisible || cardFoundVisible,
+      leaving: inFlightRowsFor(moneyInFlight, [otherCash]).length > 0,
+      reading: otherCashReading,
+      key,
+      taken: cashSwapTakenRef.current,
+    });
+    if (step === "reset") cashSwapTakenRef.current = null;
+    const amount = cashSwapAmount(otherCashReading);
+    if (step !== "start" || amount === null) return;
+    cashSwapTakenRef.current = key;
+    openLockedMove(otherCash, mainCash, "to", [otherCash], { amount });
+  }, [
+    heldSynced,
+    heldChosen,
+    cashSwitch,
+    otherCash,
+    mainCash,
+    otherCashReading,
+    moneyInFlight,
+    swapVisible,
+    cardFoundVisible,
+    openLockedMove,
+  ]);
 
   // The moves with no exchange in them. The Move sheet prices and runs every
   // pair the swap contract names on both ends; what reaches here is the rest —
@@ -2542,24 +2537,20 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       key,
       image: key === "wallet" ? EUR_FLAG : USD_FLAG,
       label: t(key === "wallet" ? "screen.HomeScreen.railEuro" : "screen.HomeScreen.railDollar"),
-      // In a fiat unit the cash keeps the currency it is held in.
-      value: inBitcoin
-        ? held === null
-          ? UNKNOWN_FIGURE
-          : unitGlyph(toHome(held, code))
-        : heldGlyph(held, code),
+      // In the display unit like every other row: dollars read in euros when
+      // the display currency is euro.
+      value: held === null ? UNKNOWN_FIGURE : unitGlyph(toHome(held, code)),
     };
   };
-  // A wallet nobody chose a cash currency for keeps both stables (its other
-  // one is never swapped away), so money held in the other one stays on the
-  // home as its own row instead of being hidden.
+  // Money held in the other stable is never hidden: it keeps its own row until
+  // the user swaps it (or, with no cash currency chosen, spends it).
   // Highest value on top, as on dev (each row compared in the home currency).
   // The Lightning balance is always "Bitcoin Lightning", also when it is the
   // only bitcoin balance (#2122): "Move to Bitcoin first" names the onchain one.
   const onchainRowShown = onchainActive && onchainSats > 0;
   const walletBlockRowsUnsorted: (WalletBlockRow & { homeValue: number | null })[] = [
     cashRow(mainCash),
-    ...(!heldChosen && (otherCashReading ?? 0) > 0 ? [cashRow(otherCash)] : []),
+    ...((otherCashReading ?? 0) > 0 ? [cashRow(otherCash)] : []),
     {
       key: "arkade",
       homeValue: arkadeSats === 0 ? 0 : satsToHome(arkadeSats),

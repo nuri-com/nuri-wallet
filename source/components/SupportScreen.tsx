@@ -1,6 +1,6 @@
 // @screen app.support
 // Support: how to reach us (WhatsApp, email) and Share logs, which sends the
-// diagnostic dump to support. Opened app-wide over EventBus ("support:open")
+// diagnostic dump to support, with the app version at the bottom. Opened app-wide over EventBus ("support:open")
 // from the support buttons, eSIM order help, a swap's or failed move's details,
 // and by App after a blocked restore at sign-in.
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -13,12 +13,15 @@ import {
   ListActionTrailIcon,
   ListSeparator,
   Scroll,
+  Separator,
+  Text,
   View,
 } from "@ds";
 import DsSheetHost from "./DsSheetHost";
 import { HeadingTop } from "./receive/ReceiveParts";
 import { SUPPORT_EMAIL, SUPPORT_WHATSAPP_NUMBER, SUPPORT_WHATSAPP_URL } from "../config/endpoints";
 import { t } from "../lib/i18n";
+import { getAppVersion } from "../lib/loadedAppVersion";
 import { getOrCreateNostrKeypair, isUsableNostrKeypair } from "../lib/nostr/nostr";
 import { SUPPORT_PUBKEY } from "../lib/nostr/supportPubkey";
 import { getEthereumAddress } from "../lib/secureKeyStorage";
@@ -108,6 +111,17 @@ export default function SupportScreen({ visible, onClose }: Props) {
               <ListActionTrailIcon name={share === "sent" ? "check-circle" : "share"} />
             </ListAction>
           </List>
+
+          {/* The running version, the same value and footer as Settings (#2164),
+              so support can ask for it on the screen the user is already on. */}
+          <View paddingX="lg">
+            <Separator ySpace="none" />
+          </View>
+          <View paddingX="lg">
+            <Text size="sm" muted>
+              {t("screen.Settings.version", { version: getAppVersion() })}
+            </Text>
+          </View>
         </View>
       </Scroll>
     </DsSheetHost>

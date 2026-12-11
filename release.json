@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "source_sha": "8ac02e9f73656874252293d89fe0b0cb50c0effb",
-  "release_id": "pwa-8ac02e9f7365",
+  "source_sha": "08ea29acfb87565ef5cbbc642454e865b199ed59",
+  "release_id": "pwa-08ea29acfb87",
   "app_version": "0.117.0",
   "origin": "https://app.nuri.com",
   "files": [
     {
-      "path": "_expo/static/js/web/index-19c843da4624a9e59f1d91050799bf75.js",
-      "bytes": 11764764,
-      "sha256": "78e569181fbbd3f7ee94da1525c5b97d7e35b06244d9897477a7bf1020b18f78"
+      "path": "_expo/static/js/web/index-14a3e2ac40d5b6bb4e55f81376758bc0.js",
+      "bytes": 8065,
+      "sha256": "67019575d25e0fb6c154e88551eedc1cefc6d894a4f407c8694096b16f553464"
     },
     {
       "path": "_expo/static/js/web/index-2c96715e05b9167dd84f3b89c457b9d7.js",
@@ -16,14 +16,14 @@
       "sha256": "9b7a47cda12661efa6c2fda38d6c746dbab04400f8d9c7e0edbce80d56d1d651"
     },
     {
-      "path": "_expo/static/js/web/index-36fd94e9ece2cf16cb8824586931e9ee.js",
+      "path": "_expo/static/js/web/index-5b8616fc0ed4fd89881314766add8890.js",
       "bytes": 709,
-      "sha256": "b2fe317f5803e4f21a52e3459d29a41c94389338a4090c1d018516b6c7c3aaf3"
+      "sha256": "dcacc8f87f135d0b5f5340efeba14336ce360c6029b5abebb22fefc3c346bbd3"
     },
     {
-      "path": "_expo/static/js/web/index-e8c08d360811047f8bbd497c40a570df.js",
-      "bytes": 8065,
-      "sha256": "090fd9ad13929f8fe66e00f66e1268d05bbe539843c0331d980efb5939001e63"
+      "path": "_expo/static/js/web/index-7ecdaf89b39a70e61e27350bfa669051.js",
+      "bytes": 11764106,
+      "sha256": "19c239751e3daed859850e185aaaa232548fa26a6584d19bc695e9c0c3602a4c"
     },
     {
       "path": "_expo/static/js/web/index-eaec51a1e160e67d25c5857f23295f1f.js",
@@ -31,24 +31,24 @@
       "sha256": "c4df29f9284c7001e16717a205e845cf474503fcb9779edcedd4e0e3d8510c81"
     },
     {
-      "path": "_expo/static/js/web/mine-1232bc30086c1f83ad32f6868ffebbd6.js",
+      "path": "_expo/static/js/web/mine-856717df3b31ceab5951f6af298d0ad2.js",
       "bytes": 3568,
-      "sha256": "dc88bab3605998b7d3016ac3c511915cad25db77b40df28a0a9c7300c5454f22"
+      "sha256": "cc979364bb4fa7bffa4de73e81f46507115100695edb9fed1e82322cdd6cf788"
     },
     {
-      "path": "_expo/static/js/web/native-c66835f4f2e0c812ea1281cf1490cdf6.js",
+      "path": "_expo/static/js/web/native-fe2a890870288c06189d8356f50e17c4.js",
       "bytes": 620,
-      "sha256": "8f848e30a16e901ccf7a2246cf7ab402fd457669cc72f7a65578e5b4cbacc2bc"
+      "sha256": "cbeafcf4ec0f5288a4f8a79f4afa7f629a08ea59c4ee2d90f9484c53e67b1f85"
     },
     {
-      "path": "_expo/static/js/web/nostr-7268860eaf2c5276cb36521bf46e1769.js",
+      "path": "_expo/static/js/web/nostr-b7d981897be088deda851399a896ebe2.js",
       "bytes": 192565,
-      "sha256": "0b29a42405ff5f891697629576996dd87165fd3ca26c2c0a0e6b073fa685244f"
+      "sha256": "4570f285ee1cf2ec635b0bbfbd9e1be83fbb2de55ae4f2201780cc8ac402c789"
     },
     {
-      "path": "_expo/static/js/web/verify-PVTB4GQ6-e0a7a9c712f60f8e15537648790fe6e6.js",
+      "path": "_expo/static/js/web/verify-PVTB4GQ6-6667103583afc609314c10ad5ed6026f.js",
       "bytes": 7400,
-      "sha256": "e6cdc283ae9e4527ab15d6d22e8db669c951078425ad5c0890ccb7e6db2cab51"
+      "sha256": "c78414ef36475f6806bf72e125e1d8fe712a66206000b904cec9ce638a8b15b4"
     },
     {
       "path": "assets/assets/Harriet-v2-Display-Thin.cb5859be63e7e2505ec0f6aeacffe6c6.ttf",
@@ -263,7 +263,7 @@
     {
       "path": "deployment.json",
       "bytes": 665,
-      "sha256": "62260fdccfa036548d5b02e645032c98f42ecfd8228ebb1490d3e222b2a9b5d0"
+      "sha256": "4337ebd778511a72f5829747b2cc06cba02f4b362de9214ed4ce544199664a56"
     },
     {
       "path": "favicon-32.png",
@@ -298,7 +298,7 @@
     {
       "path": "index.html",
       "bytes": 11461,
-      "sha256": "00bf6d53e7e0cdec7b73b4c38927119d3319d7dc88ac7959ac1d424a5dd68248"
+      "sha256": "d72a0b1175ef5d7a0acba22233579068b299c658b5e793a1bbe876f1e22d9b87"
     },
     {
       "path": "manifest.json",
@@ -316,9 +316,9 @@
       "sha256": "d5b82ecaf179e9b1378d3e7378441c67bd798994952ca08ed65cfd37acd28a6f"
     },
     {
-      "path": "waict/EHzjcKxaPUgyeuYyvlIo3k",
+      "path": "waict/lHgYdMl2tkcADyrEYASm-i",
       "bytes": 8728,
-      "sha256": "107ce370ac5a3d48327ae632be5228de4296822a0a4e2cb1cf9d517c7cf7b189"
+      "sha256": "94781874c976b647000f2ac46004a6fa253e52c787d7b76915bdd2b83a35b820"
     }
   ]
 }

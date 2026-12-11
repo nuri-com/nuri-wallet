@@ -28,14 +28,14 @@
  * second ceremony. Re-run the device check (docs/passkey-prf.md) whenever this
  * file changes — unit tests cannot see a browser regression.
  *
- * The Android quirk that shaped this file: a get() with a non-empty
- * allowCredentials NEVER SETTLES there. No UI, no resolve, no reject, its own
- * `timeout` ignored; AbortController does not release it; `transports` hints
- * only turn the hang into an instant NotAllowedError. The hung request then
- * fails every later WebAuthn call on the page with "OperationError: A request
- * is already pending" until a reload, which in the app reads as a permanently
- * disabled button and no error message. Do not "simplify" the allowCredentials
- * handling in getAssertion back to always naming the credential.
+ * The Android quirk that shaped this file: on Chrome 153 before 153.0.8010.47,
+ * a get() whose allowCredentials entries carry no `transports` NEVER SETTLES.
+ * No UI, no resolve, no reject, its own `timeout` ignored; AbortController does
+ * not release it, and every later WebAuthn call on the page then fails with
+ * "OperationError: A request is already pending" until a reload. That was a
+ * Chrome regression (crbug.com/555599813), fixed in 153.0.8010.47; Google's
+ * workaround for affected builds is a `transports` hint on every entry, which
+ * getAssertion sends on Android. Never send a named credential there without it.
  * ---------------------------------------------------------------------------
  */
 
@@ -110,10 +110,21 @@ function base64UrlToBytes(value: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+// Every transport a wallet passkey can live on: the phone, another device by
+// QR code, or a hardware key over USB, NFC or Bluetooth. Android Chrome only
+// offers authenticators on the listed transports, so leaving one out locks out
+// the wallets whose passkey lives there.
+const ANDROID_TRANSPORT_HINT: AuthenticatorTransport[] = [
+  "internal",
+  "hybrid",
+  "usb",
+  "nfc",
+  "ble",
+];
+
 // Every Android browser shares Chrome's WebAuthn stack and Google's Credential
-// Manager, so the allowCredentials hang is assumed for all of them rather than
-// sniffed per browser.
-function hangsOnAllowCredentials(): boolean {
+// Manager, so Android is detected as a whole rather than per browser.
+function isAndroidBrowser(): boolean {
   try {
     return /Android/.test(
       (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent || "",
@@ -143,26 +154,31 @@ async function getAssertion(opts: {
 }): Promise<PublicKeyCredential> {
   ensureWebAuthn();
   opts.signal?.throwIfAborted();
-  // Naming the credential is what we want everywhere it works: the browser
-  // goes straight to the wallet's passkey with no chooser. Android Chrome is
-  // the exception — measured on Android 15 / Chrome 153, a get() with a
-  // non-empty allowCredentials never settles (no UI, no resolve, no reject,
-  // its own `timeout` ignored), and the hung request then fails every later
-  // WebAuthn call on the page with "OperationError: A request is already
-  // pending" until a reload. AbortController does not release it, and adding
-  // `transports` hints only turns the hang into an immediate NotAllowedError.
-  // Wallet passkeys are created with residentKey "required", so there a
-  // discoverable get() reaches the same credential; either way the result is
-  // pinned below by comparing rawId.
+  // Naming the credential sends the browser straight to the wallet's passkey,
+  // with no chooser listing every nuri.com passkey on the device. On Android
+  // the entry carries a `transports` hint listing every transport: Chrome 153
+  // before 153.0.8010.47 never settles a named get() without one
+  // (crbug.com/555599813). The one
+  // exception is the plain restore on Android, which keeps the full chooser
+  // so the user can pick any of their passkeys there. Either way the result
+  // is pinned below by comparing rawId.
+  const android = isAndroidBrowser();
   const expectedCredIdB64u = typeof opts.credIdB64u === "string" ? opts.credIdB64u.trim() : "";
-  const nameCredential = expectedCredIdB64u && !hangsOnAllowCredentials();
+  const acceptPick = Boolean(opts.acceptPickedCredential) && android;
+  const nameCredential = Boolean(expectedCredIdB64u) && !acceptPick;
   const publicKey: PublicKeyCredentialRequestOptions = {
     challenge: opts.challenge,
     rpId: effectiveRpId(opts.rpId),
     userVerification: "required",
     timeout: 60000,
     allowCredentials: nameCredential
-      ? [{ id: base64UrlToBytes(expectedCredIdB64u), type: "public-key" }]
+      ? [
+          {
+            id: base64UrlToBytes(expectedCredIdB64u),
+            type: "public-key",
+            ...(android ? { transports: ANDROID_TRANSPORT_HINT } : {}),
+          },
+        ]
       : [],
   };
   if (opts.prfSalt) {
@@ -172,7 +188,7 @@ async function getAssertion(opts: {
   }
   // Logs only, so a prompt that never appears leaves a trace in the support report.
   console.log(
-    `[passkey.web] get start named=${nameCredential ? 1 : 0} android=${hangsOnAllowCredentials() ? 1 : 0} prf=${opts.prfSalt ? 1 : 0} visible=${typeof document !== "undefined" ? document.visibilityState : "n/a"} focus=${typeof document !== "undefined" && document.hasFocus() ? 1 : 0} activation=${(navigator as { userActivation?: { isActive?: boolean } }).userActivation?.isActive ? 1 : 0}`,
+    `[passkey.web] get start named=${nameCredential ? 1 : 0} android=${android ? 1 : 0} prf=${opts.prfSalt ? 1 : 0} visible=${typeof document !== "undefined" ? document.visibilityState : "n/a"} focus=${typeof document !== "undefined" && document.hasFocus() ? 1 : 0} activation=${(navigator as { userActivation?: { isActive?: boolean } }).userActivation?.isActive ? 1 : 0}`,
   );
   let assertion: PublicKeyCredential | null;
   try {
@@ -188,18 +204,12 @@ async function getAssertion(opts: {
   console.log(`[passkey.web] get settled empty=${assertion ? 0 : 1}`);
   if (!assertion) throw new Error("empty_assertion");
   // The exact credential is enforced by default. One shape relaxes it, and only
-  // for the plain restore where the platform cannot filter the picker (Android
-  // shows every nuri.com passkey because allowCredentials is dropped above):
-  // there the pick IS the user's choice, the PRF derives the wallet, and the
-  // server recovery gate decides validity. Registration, the username claim,
-  // signing and every recovery read keep the strict check: pairing one
-  // credential's metadata with another credential's seed is unrecoverable.
-  const acceptedByPick = Boolean(opts.acceptPickedCredential) && hangsOnAllowCredentials();
-  if (
-    expectedCredIdB64u &&
-    !acceptedByPick &&
-    toBase64Url(assertion.rawId) !== expectedCredIdB64u
-  ) {
+  // for the plain restore on Android, which shows the full chooser above: there
+  // the pick IS the user's choice, the PRF derives the wallet, and the server
+  // recovery gate decides validity. Registration, the username claim, signing
+  // and every recovery read keep the strict check: pairing one credential's
+  // metadata with another credential's seed is unrecoverable.
+  if (expectedCredIdB64u && !acceptPick && toBase64Url(assertion.rawId) !== expectedCredIdB64u) {
     throw new Error("assertion_credential_mismatch");
   }
   return assertion;
@@ -257,11 +267,7 @@ export const createWalletPasskey = async (
   // Prefer the PRF the provider already evaluated during create(). Verified on
   // Android 15 / Chrome 153 against app.nuri.com: the create-time value is
   // byte-identical to the one an assertion returns for the same credential and
-  // salt, and skipping the second ceremony avoids a hard hang — a get() with a
-  // non-empty allowCredentials never shows UI and never settles there (its own
-  // `timeout` is ignored), which leaves the onboarding button disabled forever
-  // and makes every later WebAuthn call on the page fail with
-  // "OperationError: A request is already pending".
+  // salt, so skipping the second ceremony saves the user a prompt.
   if (created.prfB64) return { ...created, prfB64: created.prfB64 };
   // Providers that omit PRF at create() time still need the extra assertion.
   const assertion = await getAssertion({
