@@ -151,9 +151,9 @@ export function getChainTransport(
 
 // One attempt per URL: a failure moves to the fallback URL instead of retrying
 // the same endpoint, so an outage costs one timeout, not several.
-function makeClient(url: string) {
+function makeClient(url: string, timeout: number = RPC_REQUEST_TIMEOUT_MS) {
   return createPublicClient({
-    transport: http(url, { timeout: RPC_REQUEST_TIMEOUT_MS, retryCount: 0 }),
+    transport: http(url, { timeout, retryCount: 0 }),
   });
 }
 
@@ -167,14 +167,15 @@ export type RpcClient = ReturnType<typeof makeClient>;
 export async function withFallback<T>(
   chainId: ChainId,
   fn: (client: RpcClient) => Promise<T>,
+  timeout?: number,
 ): Promise<T> {
   const config = CHAIN_RPC[chainId];
   if (!config) throw new Error(`No RPC configured for chain ${chainId}`);
 
   try {
-    return await fn(makeClient(config.primary));
+    return await fn(makeClient(config.primary, timeout));
   } catch (primaryErr) {
     if (!config.fallback) throw primaryErr;
-    return await fn(makeClient(config.fallback));
+    return await fn(makeClient(config.fallback, timeout));
   }
 }

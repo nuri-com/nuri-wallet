@@ -139,17 +139,21 @@ export function InfoCard({ children }: { children: ReactNode }) {
 
 export type RowAction = { icon: IconName; onPress: () => void; a11y: string };
 
-/** Label over value, an optional note under it, a round action on the right. */
+/** Label over value, an optional note under it, a round action on the right.
+ *  `wrap` lets the value run over as many lines as it needs instead of one
+ *  truncated line — an address must be readable in full on a narrow phone. */
 export function DetailRow({
   label,
   value,
   note,
   action,
+  wrap = false,
 }: {
   label: string;
-  value: string;
+  value: ReactNode;
   note?: string | null;
   action?: RowAction | null;
+  wrap?: boolean;
 }) {
   return (
     <View direction="row" align="center" gap="md" paddingY="md">
@@ -157,9 +161,15 @@ export function DetailRow({
         <Text size="sm" muted>
           {label}
         </Text>
-        <Text size="md" flow="truncate" lines={1}>
-          {value}
-        </Text>
+        {wrap ? (
+          <Text size="md" chrome="transparent" flow="wrap">
+            {value}
+          </Text>
+        ) : (
+          <Text size="md" flow="truncate" lines={1}>
+            {value}
+          </Text>
+        )}
         {note ? (
           <Text size="sm" muted>
             {note}
@@ -243,11 +253,22 @@ export function Segmented<K extends string>({
 }
 
 /** The QR on its soft square, the kind of payment marked in the middle. */
-export function QrSquare({ value, mark }: { value: string; mark?: IconName }) {
+export function QrSquare({
+  value,
+  mark,
+  errorCorrection = "H",
+  large = false,
+}: {
+  value: string;
+  mark?: IconName;
+  errorCorrection?: "M" | "H";
+  large?: boolean;
+}) {
   const theme = useNuriTheme();
   const { width, height } = useWindowDimensions();
-  // Fits a 375×667 screen with the rows and the button under it.
-  const side = Math.round(Math.min(width * 0.42, height * 0.24, 200));
+  // The compact size leaves room for Receive's rows and button. Dense
+  // invoices need more pixels per square to scan on low-resolution screens.
+  const side = Math.round(Math.min(width * 0.42, height * 0.24, 200) * (large ? 1.5 : 1));
   const badge = Math.round(side * 0.2);
   return (
     <View align="center">
@@ -258,7 +279,7 @@ export function QrSquare({ value, mark }: { value: string; mark?: IconName }) {
           <QRCode
             value={value}
             size={side}
-            ecl="H"
+            ecl={errorCorrection}
             color={theme.chrome.canvas.fg}
             backgroundColor="transparent"
           />

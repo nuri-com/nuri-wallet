@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_sha": "08ea29acfb87565ef5cbbc642454e865b199ed59",
-  "release_id": "pwa-08ea29acfb87",
+  "source_sha": "477e81db394523640983d6a1817d355955398d3b",
+  "release_id": "pwa-477e81db3945",
   "app_version": "0.117.0",
   "origin": "https://app.nuri.com",
   "files": [
@@ -21,14 +21,14 @@
       "sha256": "dcacc8f87f135d0b5f5340efeba14336ce360c6029b5abebb22fefc3c346bbd3"
     },
     {
-      "path": "_expo/static/js/web/index-7ecdaf89b39a70e61e27350bfa669051.js",
-      "bytes": 11764106,
-      "sha256": "19c239751e3daed859850e185aaaa232548fa26a6584d19bc695e9c0c3602a4c"
-    },
-    {
       "path": "_expo/static/js/web/index-eaec51a1e160e67d25c5857f23295f1f.js",
       "bytes": 8065,
       "sha256": "c4df29f9284c7001e16717a205e845cf474503fcb9779edcedd4e0e3d8510c81"
+    },
+    {
+      "path": "_expo/static/js/web/index-fe62588288ec15e479c3b492a109de01.js",
+      "bytes": 11778201,
+      "sha256": "dc9279ea144729125905bad3025d15f3b8828e541b245c878ac6f12ad6c8dba2"
     },
     {
       "path": "_expo/static/js/web/mine-856717df3b31ceab5951f6af298d0ad2.js",
@@ -263,7 +263,7 @@
     {
       "path": "deployment.json",
       "bytes": 665,
-      "sha256": "4337ebd778511a72f5829747b2cc06cba02f4b362de9214ed4ce544199664a56"
+      "sha256": "ffa7fbdfcc021b933c296b11941daa6de1cb6a47a9d6b63cbae5f991481ae464"
     },
     {
       "path": "favicon-32.png",
@@ -298,7 +298,7 @@
     {
       "path": "index.html",
       "bytes": 11461,
-      "sha256": "d72a0b1175ef5d7a0acba22233579068b299c658b5e793a1bbe876f1e22d9b87"
+      "sha256": "6e39479c0fb033d0b1a6b05283d020780d123b8130dcf83013abd56c48eba38b"
     },
     {
       "path": "manifest.json",
@@ -316,9 +316,9 @@
       "sha256": "d5b82ecaf179e9b1378d3e7378441c67bd798994952ca08ed65cfd37acd28a6f"
     },
     {
-      "path": "waict/lHgYdMl2tkcADyrEYASm-i",
+      "path": "waict/1Yn62S3Tr3dhRB-E9Pwwa-",
       "bytes": 8728,
-      "sha256": "94781874c976b647000f2ac46004a6fa253e52c787d7b76915bdd2b83a35b820"
+      "sha256": "d589fad92dd3af7761441f84f4fc306be5f9821ee1187a1be7cc91c4cc73116c"
     }
   ]
 }

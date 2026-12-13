@@ -2,8 +2,8 @@
  * A nuri username → the rails that can pay it.
  *
  * The directory is already public: `<username>.nuri.eth` resolves through the
- * arkade CCIP-Read gateway, which serves four text records — lightning, evm,
- * arkade, btc — signed off an offchain resolver on mainnet. Nothing here talks
+ * arkade CCIP-Read gateway, which serves signed text records through an
+ * offchain resolver on mainnet. Nothing here talks
  * to the arkade server directly, and nothing here needs a session: the pay page
  * is opened by strangers.
  *
@@ -65,6 +65,7 @@ export type PayRecipient = {
  */
 const INNER = parseAbi(["function text(bytes32,string) view returns (string)"]);
 const OUTER = parseAbi(["function resolve(bytes,bytes) view returns (bytes)"]);
+const MULTICALL = parseAbi(["function multicall(bytes[]) view returns (bytes[])"]);
 
 /**
  * EIP-3668, walked by hand instead of through a library's CCIP-Read client.
@@ -147,6 +148,7 @@ async function callThroughGateway(client: RpcClient, to: Hex, data: Hex): Promis
     }
 
     const [sender, urls, callData, callbackFunction, extraData] = parsed.args;
+    if (sender.toLowerCase() !== to.toLowerCase()) throw error;
     const answer = await fetchOffchainAnswer(urls, sender, callData);
     const callback = concat([
       callbackFunction,
@@ -172,7 +174,10 @@ function ethCall(client: RpcClient, to: Hex, data: Hex): Promise<Hex> {
  * (null) and "we could not check" (throw) apart: showing an outage as an unknown
  * username sends the payer away from a link that is perfectly valid.
  */
-export async function resolvePayRecipient(username: string): Promise<PayRecipient | null> {
+export async function resolvePayRecipient(
+  username: string,
+  scope: "all" | "pay-link" = "all",
+): Promise<PayRecipient | null> {
   const normalized = String(username || "")
     .trim()
     .toLowerCase();
@@ -182,37 +187,62 @@ export async function resolvePayRecipient(username: string): Promise<PayRecipien
   const node = namehash(name);
   const dnsName = toHex(packetToBytes(name));
 
-  return await withFallback(ENS_CHAIN_ID, async (client) => {
-    const resolver = await client.getEnsResolver({
-      name,
-      universalResolverAddress: ENS_UNIVERSAL_RESOLVER,
-    });
-    if (!resolver || resolver === zeroAddress) return null;
+  return await withFallback(
+    ENS_CHAIN_ID,
+    async (client) => {
+      const resolver = await client.getEnsResolver({
+        name,
+        universalResolverAddress: ENS_UNIVERSAL_RESOLVER,
+      });
+      if (!resolver || resolver === zeroAddress) return null;
 
-    // One key at a time, NOT Promise.all: four concurrent lookups make the
-    // gateway answer some of them with a 500, which turns a registered user into
-    // "cannot be paid". Four sequential round-trips is the cost of four answers.
-    const entries: Array<readonly [string, string | null]> = [];
-    for (const [field, key] of Object.entries(TEXT_KEYS)) {
-      const wrapped = await callThroughGateway(
-        client,
-        resolver,
-        encodeFunctionData({
-          abi: OUTER,
-          functionName: "resolve",
-          args: [
-            dnsName,
-            encodeFunctionData({ abi: INNER, functionName: "text", args: [node, key] }),
-          ],
-        }),
-      );
-      const inner = decodeFunctionResult({ abi: OUTER, functionName: "resolve", data: wrapped });
-      const value = decodeFunctionResult({ abi: INNER, functionName: "text", data: inner });
-      entries.push([field, cleaned(String(value ?? ""))] as const);
-    }
+      const textCall = (key: string) =>
+        encodeFunctionData({ abi: INNER, functionName: "text", args: [node, key] });
+      const readText = (data: Hex) =>
+        cleaned(decodeFunctionResult({ abi: INNER, functionName: "text", data }));
+      const resolve = async (query: Hex) => {
+        const wrapped = await callThroughGateway(
+          client,
+          resolver,
+          encodeFunctionData({ abi: OUTER, functionName: "resolve", args: [dnsName, query] }),
+        );
+        return decodeFunctionResult({ abi: OUTER, functionName: "resolve", data: wrapped });
+      };
 
-    const rails = Object.fromEntries(entries) as Omit<PayRecipient, "username">;
-    const hasAnyRail = Object.values(rails).some((value) => value !== null);
-    return hasAnyRail ? { username: normalized, ...rails } : null;
-  });
+      // A public pay link only needs three records. Ask the same resolver for
+      // them together: one signed gateway round trip instead of five. Never
+      // expose partial results or use the gateway response before verification.
+      if (scope === "pay-link") {
+        const calls = [TEXT_KEYS.evmAddress, TEXT_KEYS.btcAddress, TEXT_KEYS.lightningAddress].map(
+          textCall,
+        );
+        const data = await resolve(
+          encodeFunctionData({ abi: MULTICALL, functionName: "multicall", args: [calls] }),
+        );
+        const answers = decodeFunctionResult({ abi: MULTICALL, functionName: "multicall", data });
+        if (answers.length !== calls.length) throw new Error("Incomplete payment addresses");
+        const [evmAddress, btcAddress, lightningAddress] = answers.map(readText);
+        if (!evmAddress && !btcAddress && !lightningAddress) return null;
+        return {
+          username: normalized,
+          evmAddress,
+          btcAddress,
+          lightningAddress,
+          arkadeAddress: null,
+          onchainAddress: null,
+        };
+      }
+
+      // Wallet callers also need both internal records. Keep their individual
+      // lookups sequential: the gateway drops concurrent requests.
+      const entries: Array<readonly [string, string | null]> = [];
+      for (const [field, key] of Object.entries(TEXT_KEYS)) {
+        entries.push([field, readText(await resolve(textCall(key)))]);
+      }
+      const rails = Object.fromEntries(entries) as Omit<PayRecipient, "username">;
+      const hasAnyRail = Object.values(rails).some((value) => value !== null);
+      return hasAnyRail ? { username: normalized, ...rails } : null;
+    },
+    scope === "pay-link" ? 10_000 : undefined,
+  );
 }

@@ -1,11 +1,8 @@
 /**
  * The one thing a payer has to pay.
  *
- * Every rail ends here — a bitcoin address, an EVM address, a swap's BOLT11 —
- * so the page renders one component and
- * knows one shape. Phase 2's "connect wallet" toggle changes HOW this is paid,
- * never WHAT: it hangs off this value, so adding it needs no change to the
- * resolver or the rail selector.
+ * Direct payments use the recipient's Bitcoin address, EVM address or
+ * LNURL invoice. Connected-wallet payments have their own flow.
  *
  * AMOUNTS ARE INTEGERS HERE, in the asset's smallest unit — sats, or the token's
  * base units. Everything the payer sees and everything the QR encodes is derived
@@ -29,6 +26,11 @@ const SOURCE_TOKENS: Partial<Record<PaySourceAsset, Erc20Token>> = {
   EURC_BASE: BASE_EURC,
 };
 
+// TRC-20 USDT has six decimals but is never a direct ERC-20 transfer.
+function stableDecimals(source: PaySourceAsset): number | null {
+  return source === "USDT_TRON" ? 6 : (SOURCE_TOKENS[source]?.decimals ?? null);
+}
+
 /**
  * How many smallest units make one of what the payer is sending. The Bitcoin
  * rails count in sats and have no sub-unit, so they are 0.
@@ -37,7 +39,23 @@ export function paySourceDecimals(source: PaySourceAsset): number {
   // The in-wallet swap takes a decimal figure in whichever token the payer
   // names; its exact units are fixed later, from that token's own decimals.
   if (source === "EVM_WALLET") return 18;
-  return SOURCE_TOKENS[source]?.decimals ?? 0;
+  return stableDecimals(source) ?? 0;
+}
+
+/**
+ * The figure a payer can explicitly confirm on a Pay from row. Each stable
+ * row states its own token and amount (not an FX quote). Bitcoin rows count
+ * sats; never turn a dollar figure into sats, or sats into whole tokens.
+ */
+export function payAmountForChoice(
+  from: PaySourceAsset,
+  to: PaySourceAsset,
+  typed: string,
+): string | null {
+  const bothStable = stableDecimals(from) !== null && stableDecimals(to) !== null;
+  const bothSats = (from === "BTC" || from === "BTC_LN") && (to === "BTC" || to === "BTC_LN");
+  if (!bothStable && !bothSats) return null;
+  return exactBaseUnits(typed, paySourceDecimals(to)) === null ? null : typed;
 }
 
 /**
@@ -94,7 +112,7 @@ export type PayTarget = {
    * the chain, token and amount instead of copying only the bare address.
    */
   uri: string;
-  /** SwapKit asset id the payer is sending, for display and for Phase 2. */
+  /** The asset the payer is sending. */
   asset: string;
   /**
    * The exact figure to send, in the asset's smallest unit — sats, or the
@@ -150,7 +168,11 @@ function addressUri(rail: PayRail, address: string, units: bigint | null): strin
   return address;
 }
 
-export function addressTarget(rail: PayRail, value: string, units: bigint | null): PayTarget {
+export function addressTarget(
+  rail: Exclude<PayRail, { kind: "tron-swap" }>,
+  value: string,
+  units: bigint | null,
+): PayTarget {
   return {
     kind: "address",
     value,

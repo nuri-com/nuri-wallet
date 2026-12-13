@@ -9,13 +9,14 @@
 import { type ReactNode, useRef } from "react";
 import type { LayoutChangeEvent } from "react-native";
 
-import { NuriIcon, Pressable, Text, View } from "@ds";
+import { NuriIcon, Pressable, Text, type TypeSize, View } from "@ds";
 
 import type { AmountMessage } from "../AmountDisplay";
 
 type Props = {
   /** "€ 20.00", "₿ 21 210". */
   figure: string;
+  figureSize?: TypeSize;
   /** How a screen reader says the figure (with its unit). */
   figureA11y: string;
   /** The other unit, tapping it types in that unit. */
@@ -29,6 +30,7 @@ type Props = {
 
 export default function SendAmountHero({
   figure,
+  figureSize = "3xl",
   figureA11y,
   toggle,
   from,
@@ -54,7 +56,7 @@ export default function SendAmountHero({
     <View direction="column" align="center" justify="center" fill="grow" onLayout={onBox}>
       <View direction="column" align="center" gap="sm" onLayout={onInner}>
         <View direction="column" align="center">
-          <Text size="3xl" align="center" accessibilityLabel={figureA11y}>
+          <Text size={figureSize} align="center" accessibilityLabel={figureA11y}>
             {figure}
           </Text>
           {toggle ? (

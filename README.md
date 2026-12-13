@@ -4,7 +4,7 @@ This repository contains a **specific web release and the source needed to rebui
 It is not the development repository, a demo, or a copy of the native applications.
 
 **Result for this snapshot:** all **63 release files** matched the live site when
-checked on **2026-12-11**. Building the reduced web source reproduced all **61
+checked on **2026-12-13**. Building the reduced web source reproduced all **61
 application files byte for byte**. The remaining two files are deployment metadata and
 the WAICT integrity manifest.
 
@@ -46,9 +46,9 @@ JavaScript, connect a wallet, sign transactions or deploy anything.
 For this snapshot, success prints:
 
 ```text
-PASS: 63 live files match release 08ea29acfb87565ef5cbbc642454e865b199ed59
-WAICT manifest: /waict/lHgYdMl2tkcADyrEYASm-i
-Release manifest SHA-256: 308226b5d06d3bf0c3b162005af7a8f36992d52203bb73ded96ec1a950bd7351
+PASS: 63 live files match release 477e81db394523640983d6a1817d355955398d3b
+WAICT manifest: /waict/1Yn62S3Tr3dhRB-E9Pwwa-
+Release manifest SHA-256: ba48f03e40f60b89e5b06b3e45a6a247941aa7d55e5d0aa1a6f9bdbc1ab37875
 ```
 
 A failed request or mismatch produces a nonzero exit status. It is not proof of an
@@ -70,7 +70,7 @@ freshly downloaded from the same server. First identify the intended release.
 
 The release contains **9 Expo JavaScript chunks**, 1 other JavaScript files
 (nuri-service-worker.js), HTML, CSS, assets, 3 JSON files and the WAICT integrity manifest.
-The full inventory is **63 files / 19,246,658 bytes**. Checking only the main
+The full inventory is **63 files / 19,260,753 bytes**. Checking only the main
 JavaScript file would leave other executable code and resources unchecked.
 
 The source subset was selected from Metro's emitted module graph, not by guessing
@@ -94,7 +94,7 @@ There are three distinct identifiers:
 **Release manifest SHA-256:**
 
 ```text
-308226b5d06d3bf0c3b162005af7a8f36992d52203bb73ded96ec1a950bd7351
+ba48f03e40f60b89e5b06b3e45a6a247941aa7d55e5d0aa1a6f9bdbc1ab37875
 ```
 
 Compute it independently with Node.js:
@@ -104,17 +104,17 @@ node -e 'const fs=require("node:fs"),crypto=require("node:crypto"); console.log(
 ```
 
 The main application bundle is
-[`index-7ecdaf89b39a70e61e27350bfa669051.js`](web/_expo/static/js/web/index-7ecdaf89b39a70e61e27350bfa669051.js).
+[`index-fe62588288ec15e479c3b492a109de01.js`](web/_expo/static/js/web/index-fe62588288ec15e479c3b492a109de01.js).
 Its SHA-256 is:
 
 ```text
-19c239751e3daed859850e185aaaa232548fa26a6584d19bc695e9c0c3602a4c
+dc9279ea144729125905bad3025d15f3b8828e541b245c878ac6f12ad6c8dba2
 ```
 
 To compare it with the live site without cloning anything:
 
 ```sh
-curl -s https://app.nuri.com/_expo/static/js/web/index-7ecdaf89b39a70e61e27350bfa669051.js | shasum -a 256
+curl -s https://app.nuri.com/_expo/static/js/web/index-fe62588288ec15e479c3b492a109de01.js | shasum -a 256
 ```
 
 This checks one file. `node verify.mjs` checks all of them.
@@ -179,7 +179,7 @@ flowchart LR
 ### Why 61 rebuilt files but 63 release files?
 
 `web/deployment.json` records deployment-time information, including the source SHA,
-release ID and timestamp. `web/waict/lHgYdMl2tkcADyrEYASm-i` is the WAICT integrity manifest written
+release ID and timestamp. `web/waict/1Yn62S3Tr3dhRB-E9Pwwa-` is the WAICT integrity manifest written
 at deploy time. Expo produces neither file. Rebuild mode excludes **only those two
 files** from the expected build output; it does not silently ignore arbitrary
 differences. The WAICT manifest is then recomputed from the rebuilt files and must match
@@ -193,10 +193,10 @@ the resulting application bytes were then checked, not assumed to be unchanged.
 | Recorded evidence | Value |
 | --- | --- |
 | Application version | `0.117.0` |
-| Deployment ID | `pwa-08ea29acfb87` |
-| Original deployment source | `08ea29acfb87565ef5cbbc642454e865b199ed59` |
-| Deployment timestamp | `2026-12-11T14:43:15Z` |
-| Last complete live comparison for this snapshot | `2026-12-11` |
+| Deployment ID | `pwa-477e81db3945` |
+| Original deployment source | `477e81db394523640983d6a1817d355955398d3b` |
+| Deployment timestamp | `2026-12-13T22:03:15Z` |
+| Last complete live comparison for this snapshot | `2026-12-13` |
 | Rebuild environment | GitHub Actions, Node `22.23.5`, npm `10.9.9`, clean directory |
 | Original production CI | nuri-expo Deploy PWA, Node 22 |
 | Rebuild result | All 61 application files byte-identical |
