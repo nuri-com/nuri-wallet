@@ -15,6 +15,7 @@ import { assertInvoicePrefixForNetwork } from "./internal/lightningHelpers";
 import { emitTrace } from "./internal/logging";
 import { inferArkadeNetwork } from "./internal/network";
 import { ArkadeReceiveAmountError, checkReceiveAmountSats } from "./internal/receiveLimits";
+import { refreshArkadeLightningLimits } from "./lightningLimits";
 import { truncateForLog, withTimeout } from "./internal/utils";
 
 function asString(value: unknown): string {
@@ -41,7 +42,10 @@ export async function createArkadeLightningInvoice(_params: {
   // bounds belong. Outside them the solver refuses the quote and the payer's
   // wallet only ever sees an opaque HTTP 400; failing here means the user is
   // told before an unpayable invoice exists. A caller that wants to pre-check
-  // (to disable a button, say) uses the same predicate.
+  // (to disable a button, say) uses the same predicate. The limits are read
+  // first (a no-op when fresh): with no live solver card there are none, and
+  // the receive is refused as unavailable rather than checked against a guess.
+  await refreshArkadeLightningLimits();
   const limitProblem = checkReceiveAmountSats(amountSats);
   if (limitProblem) {
     throw new ArkadeReceiveAmountError(limitProblem, Math.trunc(amountSats));

@@ -430,7 +430,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
   // bank, or the payment link; Back returns to the Receive menu.
   const [receiveScreen, setReceiveScreen] = useState<"bitcoin" | "link" | "bank" | null>(null);
   // The Lightning corridor's live limits, read while the bitcoin receive screen is up.
-  const receiveLimits = useArkadeLightningLimits(receiveScreen === "bitcoin").receive;
+  const lightningLimits = useArkadeLightningLimits(receiveScreen === "bitcoin");
   const [evmAddress, setEvmAddress] = useState<string | null>(null);
 
   const [fxRates, setFxRates] = useState<FxRates | null>(null);
@@ -2838,15 +2838,22 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         lightningProblem={(sats) => {
           // The corridor refuses amounts outside its range, and the payer's
           // wallet only sees an opaque error: said before the invoice is made.
+          // Before the server's first answer nothing is known yet; the invoice
+          // request reads the limits itself and refuses if there are none.
+          if (!lightningLimits.loaded) return null;
           const problem = checkReceiveAmountSats(sats);
-          const limits = receiveLimits;
-          return problem === "below_min"
-            ? t("screen.LightningInvoiceSheet.amountBelowMin", { sats: groupCount(limits.minSats) })
-            : problem === "above_max"
-              ? t("screen.LightningInvoiceSheet.amountAboveMax", {
-                  sats: groupCount(limits.maxSats),
+          const limits = lightningLimits.receive;
+          return problem === "unavailable" || !limits
+            ? t("screen.LightningInvoiceSheet.lightningUnavailable")
+            : problem === "below_min"
+              ? t("screen.LightningInvoiceSheet.amountBelowMin", {
+                  sats: groupCount(limits.minSats),
                 })
-              : null;
+              : problem === "above_max"
+                ? t("screen.LightningInvoiceSheet.amountAboveMax", {
+                    sats: groupCount(limits.maxSats),
+                  })
+                : null;
         }}
       />
       {receivePayLink ? (

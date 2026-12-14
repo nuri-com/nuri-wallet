@@ -9,6 +9,7 @@ import { isValidArkAddress } from "@arkade-os/sdk";
 import { decodeBolt11Facts } from "../../lib/bitcoin/lightning";
 import { lightningSendStartedFor } from "../arkade/lightningSendStarted";
 import { getArkadeLightningLimits } from "../arkade/internal/lightningLimitsStore";
+import { refreshArkadeLightningLimits } from "../arkade/lightningLimits";
 import { getEthereumAddress } from "../../lib/secureKeyStorage";
 import {
   asSwapKitV2OrderId,
@@ -66,8 +67,10 @@ export type ArkadeIntentsLightningSend = {
  */
 export function isArkadeLightningAmountInRange(sats: number): boolean {
   const amount = Math.trunc(Number(sats));
-  const { minSats, maxSats } = getArkadeLightningLimits().send;
-  return Number.isFinite(amount) && amount >= minSats && amount <= maxSats;
+  // No live solver card (or no answer yet): no range, so nothing is in it.
+  const send = getArkadeLightningLimits().send;
+  if (!send) return false;
+  return Number.isFinite(amount) && amount >= send.minSats && amount <= send.maxSats;
 }
 
 function lightningQuoteRequest(args: {
@@ -227,9 +230,16 @@ export async function createArkadeIntentsLightningSend(params: {
   if (Number.isFinite(expiresAt) && expiresAt > 0 && Date.now() / 1000 >= expiresAt) {
     throw new Error("lightning invoice has expired");
   }
+  // The limits are read first (a no-op when fresh), so a send is never refused
+  // only because this device has not asked yet.
+  await refreshArkadeLightningLimits();
+  const sendLimits = getArkadeLightningLimits().send;
+  if (!sendLimits) {
+    throw new Error("Lightning send is unavailable right now");
+  }
   if (!isArkadeLightningAmountInRange(invoiceSats)) {
     throw new Error(
-      `lightning invoice amount must be between ${getArkadeLightningLimits().send.minSats} and ${getArkadeLightningLimits().send.maxSats} sats`,
+      `lightning invoice amount must be between ${sendLimits.minSats} and ${sendLimits.maxSats} sats`,
     );
   }
 

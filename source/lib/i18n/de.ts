@@ -155,6 +155,7 @@ export const de = {
         "Der Sendepartner ist gerade ausgelastet. Deine Bitcoin sind sicher. Bitte später erneut versuchen.",
       lightningAlreadyPaid: "Diese Rechnung ist schon bezahlt.",
       lightningAlreadyPaying: "Diese Rechnung wird schon bezahlt. Du siehst sie in deinem Verlauf.",
+      errorLightningUnavailable: "Lightning ist gerade nicht verfügbar",
       errorLightningLockupUnavailable: "Lightning nicht verfügbar. Nichts gesendet.",
       errorLightningSendStillRunning:
         "Deine letzte Lightning-Zahlung läuft noch. Warte, bis sie fertig ist, und sende dann erneut.",
@@ -248,6 +249,7 @@ export const de = {
       error: "Rechnung konnte nicht erstellt werden",
       amountBelowMin: "Mindestens %{sats} Sats",
       amountAboveMax: "Höchstens %{sats} Sats",
+      lightningUnavailable: "Lightning ist gerade nicht verfügbar",
       paidTitle: "Bezahlt",
       paidBody: "Die Zahlung ist in deiner Wallet angekommen.",
       detectedTitle: "Zahlung eingegangen",

@@ -175,7 +175,14 @@ export default function BitcoinSendScreen({
   onLeaveScanner,
 }: Props) {
   // The solver's live limits (lightningLimits.ts); a re-render follows a change.
-  const lightningSendLimits = useArkadeLightningLimits(visible).send;
+  // There is no fallback: once the server has answered without a send range,
+  // Lightning send is unavailable. Before its first answer nothing is gated
+  // here, and the send service reads the limits itself before it quotes.
+  const lightningLimits = useArkadeLightningLimits(visible);
+  const lightningSendLimits = lightningLimits.send;
+  const lightningSendUnavailable = lightningLimits.loaded && !lightningSendLimits;
+  const lightningSendMinSats = lightningSendLimits?.minSats ?? 0;
+  const lightningSendMaxSats = lightningSendLimits?.maxSats ?? Number.POSITIVE_INFINITY;
   // Above that ceiling an Arkade payment to a Bitcoin address leaves by a
   // collaborative exit; what it costs, from the operator's live fees.
   // Bumped when an exit is refused as repriced, so the review shows the new cost.
@@ -1078,10 +1085,14 @@ export default function BitcoinSendScreen({
       // than the corridor has already declared a larger amount invalid.
       // A Bitcoin address is paid by a collaborative exit, which this ceiling
       // does not bind.
+      if ((isBolt11 || isLnurl) && lightningSendUnavailable) {
+        setErrorMessage(t("screen.BitcoinSendScreen.errorLightningUnavailable"));
+        return;
+      }
       if (isBolt11 || isLnurl) {
         const ceiling = Math.min(
-          isLnurl ? (lnurlMaxSats ?? lightningSendLimits.maxSats) : lightningSendLimits.maxSats,
-          lightningSendLimits.maxSats,
+          isLnurl ? (lnurlMaxSats ?? lightningSendMaxSats) : lightningSendMaxSats,
+          lightningSendMaxSats,
         );
         if (currentSats > ceiling) {
           setErrorMessage(
@@ -1543,7 +1554,8 @@ export default function BitcoinSendScreen({
     bitcoinAddressMinSats,
     arkMinSats,
     lnurlMaxSats,
-    lightningSendLimits.maxSats,
+    lightningSendMaxSats,
+    lightningSendUnavailable,
     spendForAmount,
     spendRoute.exitSpend,
     exitDebitCeiling,
@@ -1708,9 +1720,9 @@ export default function BitcoinSendScreen({
   // three places for them to disagree about what is payable.
   const lightningBounds = resolveLightningBounds({
     corridorMinSats: isRecipientLnurl
-      ? Math.max(BITCOIN_LNURL_MIN_SEND_SATS, lightningSendLimits.minSats)
-      : lightningSendLimits.minSats,
-    corridorMaxSats: lightningSendLimits.maxSats,
+      ? Math.max(BITCOIN_LNURL_MIN_SEND_SATS, lightningSendMinSats)
+      : lightningSendMinSats,
+    corridorMaxSats: lightningSendMaxSats,
     // A BOLT11 states an amount rather than a band, so only an LNURL recipient
     // contributes one.
     providerMinSats: isRecipientLnurl ? lnurlMinSats : null,
@@ -1722,6 +1734,7 @@ export default function BitcoinSendScreen({
     lnurlMinFloorSats != null && currentSats > 0 && currentSats < lnurlMinFloorSats;
   const lightningMaxCeilingSats = lightningBounds.maxSats;
   const isAboveLightningMaximum = onLightningBand && currentSats > lightningMaxCeilingSats;
+  const isLightningUnavailable = onLightningBand && lightningSendUnavailable;
 
   // A locked scanned amount that exceeds spendable funds would strand the
   // user on a disabled confirm with a non-editable field. Release the lock
@@ -1775,30 +1788,32 @@ export default function BitcoinSendScreen({
               ? "screen.BitcoinSendScreen.errorInvoiceAmountMissing"
               : "screen.BitcoinSendScreen.errorNotLightningLink",
           )
-        : // More than this send can use: the button says so, like a limit.
-          overBalanceMessage
-          ? overBalanceMessage
-          : isBelowArkadeOnchainMinimum
-            ? t("screen.BitcoinSendScreen.minimumSatsLabel", {
-                amount: String(bitcoinAddressMinSats),
-              })
-            : isBelowArkSendMinimum && arkMinSats !== null
+        : isLightningUnavailable
+          ? t("screen.BitcoinSendScreen.errorLightningUnavailable")
+          : // More than this send can use: the button says so, like a limit.
+            overBalanceMessage
+            ? overBalanceMessage
+            : isBelowArkadeOnchainMinimum
               ? t("screen.BitcoinSendScreen.minimumSatsLabel", {
-                  amount: String(arkMinSats),
+                  amount: String(bitcoinAddressMinSats),
                 })
-              : isBelowLnurlMinimum && lnurlMinFloorSats != null
+              : isBelowArkSendMinimum && arkMinSats !== null
                 ? t("screen.BitcoinSendScreen.minimumSatsLabel", {
-                    amount: String(lnurlMinFloorSats),
+                    amount: String(arkMinSats),
                   })
-                : isAboveLightningMaximum
-                  ? t("screen.BitcoinSendScreen.maximumSatsLabel", {
-                      amount: groupCount(lightningMaxCeilingSats),
+                : isBelowLnurlMinimum && lnurlMinFloorSats != null
+                  ? t("screen.BitcoinSendScreen.minimumSatsLabel", {
+                      amount: String(lnurlMinFloorSats),
                     })
-                  : currentSats > 0
-                    ? t("screen.BitcoinSendScreen.ctaConfirmWithFee", {
-                        total: groupCount(currentSats + estimatedFeeSats),
+                  : isAboveLightningMaximum
+                    ? t("screen.BitcoinSendScreen.maximumSatsLabel", {
+                        amount: groupCount(lightningMaxCeilingSats),
                       })
-                    : t("screen.BitcoinSendScreen.ctaConfirm");
+                    : currentSats > 0
+                      ? t("screen.BitcoinSendScreen.ctaConfirmWithFee", {
+                          total: groupCount(currentSats + estimatedFeeSats),
+                        })
+                      : t("screen.BitcoinSendScreen.ctaConfirm");
 
   const primaryAmount = isSatsMode ? groupCount(currentSats) : fiatDigits || "0";
   const fiatGlyph = fiatCode === "USD" ? "$" : "\u20ac";
@@ -1861,6 +1876,7 @@ export default function BitcoinSendScreen({
     isBelowArkSendMinimum ||
     isBelowLnurlMinimum ||
     isAboveLightningMaximum ||
+    isLightningUnavailable ||
     invoiceUnpayable ||
     linkUnpayable ||
     (currentSats <= 0 && !isRecipientBolt11);

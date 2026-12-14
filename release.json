@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_sha": "477e81db394523640983d6a1817d355955398d3b",
-  "release_id": "pwa-477e81db3945",
+  "source_sha": "40e75060f971457e435cfe33ba47be6a4b813a4e",
+  "release_id": "pwa-40e75060f971",
   "app_version": "0.117.0",
   "origin": "https://app.nuri.com",
   "files": [
@@ -21,14 +21,14 @@
       "sha256": "dcacc8f87f135d0b5f5340efeba14336ce360c6029b5abebb22fefc3c346bbd3"
     },
     {
+      "path": "_expo/static/js/web/index-a4e3fde1d560935637e4ea8f56551d96.js",
+      "bytes": 11779704,
+      "sha256": "9b1d910aaff4e0e40aae7ff328bea6f2ffd51731ae4de3087705966eec9cf313"
+    },
+    {
       "path": "_expo/static/js/web/index-eaec51a1e160e67d25c5857f23295f1f.js",
       "bytes": 8065,
       "sha256": "c4df29f9284c7001e16717a205e845cf474503fcb9779edcedd4e0e3d8510c81"
-    },
-    {
-      "path": "_expo/static/js/web/index-fe62588288ec15e479c3b492a109de01.js",
-      "bytes": 11778201,
-      "sha256": "dc9279ea144729125905bad3025d15f3b8828e541b245c878ac6f12ad6c8dba2"
     },
     {
       "path": "_expo/static/js/web/mine-856717df3b31ceab5951f6af298d0ad2.js",
@@ -41,14 +41,14 @@
       "sha256": "cbeafcf4ec0f5288a4f8a79f4afa7f629a08ea59c4ee2d90f9484c53e67b1f85"
     },
     {
-      "path": "_expo/static/js/web/nostr-b7d981897be088deda851399a896ebe2.js",
+      "path": "_expo/static/js/web/nostr-8bc649f0c904e30b7fe422f0a2751cf7.js",
       "bytes": 192565,
-      "sha256": "4570f285ee1cf2ec635b0bbfbd9e1be83fbb2de55ae4f2201780cc8ac402c789"
+      "sha256": "bbdb39392c704fddfeda7eb83eba5cb6b22e26dc6f5930a2e1a21413ab6fd6ff"
     },
     {
-      "path": "_expo/static/js/web/verify-PVTB4GQ6-6667103583afc609314c10ad5ed6026f.js",
+      "path": "_expo/static/js/web/verify-PVTB4GQ6-a014400d7001ee9fc1c3d68b70d7895b.js",
       "bytes": 7400,
-      "sha256": "c78414ef36475f6806bf72e125e1d8fe712a66206000b904cec9ce638a8b15b4"
+      "sha256": "f5420c51c0935075f5068769bd936b3ed95c242d1f6c853b3f54dd2e5781c4f1"
     },
     {
       "path": "assets/assets/Harriet-v2-Display-Thin.cb5859be63e7e2505ec0f6aeacffe6c6.ttf",
@@ -263,7 +263,7 @@
     {
       "path": "deployment.json",
       "bytes": 665,
-      "sha256": "ffa7fbdfcc021b933c296b11941daa6de1cb6a47a9d6b63cbae5f991481ae464"
+      "sha256": "06d557519fb980a34a048b1d407e163cd1fae8e60639dbf4ba2ba7b63a5cf03e"
     },
     {
       "path": "favicon-32.png",
@@ -298,7 +298,7 @@
     {
       "path": "index.html",
       "bytes": 11461,
-      "sha256": "6e39479c0fb033d0b1a6b05283d020780d123b8130dcf83013abd56c48eba38b"
+      "sha256": "86beb47461f9e5f3471f8c7b257ddd348a37a85e0d8d38cb159c6aaa04b79cd4"
     },
     {
       "path": "manifest.json",
@@ -316,9 +316,9 @@
       "sha256": "d5b82ecaf179e9b1378d3e7378441c67bd798994952ca08ed65cfd37acd28a6f"
     },
     {
-      "path": "waict/1Yn62S3Tr3dhRB-E9Pwwa-",
+      "path": "waict/bi__EMI8J4oyPJPCiRKgcW",
       "bytes": 8728,
-      "sha256": "d589fad92dd3af7761441f84f4fc306be5f9821ee1187a1be7cc91c4cc73116c"
+      "sha256": "6e2fff10c23c278a323c93c28912a0716928217df0b5ba490d1b1141db98cae2"
     }
   ]
 }

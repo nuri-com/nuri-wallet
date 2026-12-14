@@ -6,29 +6,29 @@
 // highest amount that minted):
 //   floor   = card min + 5
 //   ceiling = card max - fee at the cap - 20
-// server-arkade-v4 derives the same bounds from its configured card
-// (`receiveLimitsFromCards`); these mirror the current 500..100000 sat card.
+// server-arkade-v4 derives them from the solver's live card and serves them at
+// /arkade/lightning/limits (lightningLimitsStore). There is no fallback: with
+// no live card, receive is unavailable.
 //
 // Enforcing them in the wallet turns a useless "HTTP 400" from the payer's
 // wallet into a bound the user can see BEFORE they hand out an invoice.
-// The live limits follow the solver's card (lightningLimitsStore); these
-// constants are their fallback.
-import { ARKADE_RECEIVE_MAX_SATS, ARKADE_RECEIVE_MIN_SATS } from "../../../config/constants";
 import { getArkadeLightningLimits } from "./lightningLimitsStore";
 
-export { ARKADE_RECEIVE_MAX_SATS, ARKADE_RECEIVE_MIN_SATS };
+export type ReceiveAmountProblem = "below_min" | "above_max" | "unavailable" | null;
 
-export type ReceiveAmountProblem = "below_min" | "above_max" | null;
-
-/** Why this amount cannot be invoiced, or null when it can. */
+/**
+ * Why this amount cannot be invoiced, or null when it can. "unavailable" when
+ * the server has not answered yet or reports no live solver card.
+ */
 export function checkReceiveAmountSats(sats: number): ReceiveAmountProblem {
+  const receive = getArkadeLightningLimits().receive;
+  if (!receive) return "unavailable";
   if (Number.isNaN(sats)) return "below_min";
   if (!Number.isFinite(sats)) return sats > 0 ? "above_max" : "below_min";
   if (sats <= 0) return "below_min";
   const whole = Math.trunc(sats);
-  const { minSats, maxSats } = getArkadeLightningLimits().receive;
-  if (whole < minSats) return "below_min";
-  if (whole > maxSats) return "above_max";
+  if (whole < receive.minSats) return "below_min";
+  if (whole > receive.maxSats) return "above_max";
   return null;
 }
 
@@ -43,15 +43,20 @@ export function isReceivableAmountSats(sats: number): boolean {
 export class ArkadeReceiveAmountError extends Error {
   readonly problem: Exclude<ReceiveAmountProblem, null>;
   readonly amountSats: number;
-  readonly minSats: number;
-  readonly maxSats: number;
+  /** Null when receive is unavailable. */
+  readonly minSats: number | null;
+  readonly maxSats: number | null;
 
   constructor(problem: Exclude<ReceiveAmountProblem, null>, amountSats: number) {
-    const { minSats, maxSats } = getArkadeLightningLimits().receive;
+    const receive = getArkadeLightningLimits().receive;
+    const minSats = receive?.minSats ?? null;
+    const maxSats = receive?.maxSats ?? null;
     super(
-      problem === "below_min"
-        ? `amount_sats ${amountSats} is below the corridor minimum of ${minSats}`
-        : `amount_sats ${amountSats} is above the corridor maximum of ${maxSats}`,
+      problem === "unavailable"
+        ? "Lightning receive is unavailable right now"
+        : problem === "below_min"
+          ? `amount_sats ${amountSats} is below the corridor minimum of ${minSats}`
+          : `amount_sats ${amountSats} is above the corridor maximum of ${maxSats}`,
     );
     this.minSats = minSats;
     this.maxSats = maxSats;

@@ -153,6 +153,7 @@ export const sw = {
         "Mshirika wa kutuma amejaa kwa sasa. Bitcoin zako ziko salama. Tafadhali jaribu tena baadaye.",
       lightningAlreadyPaid: "Ankara hii tayari imelipwa.",
       lightningAlreadyPaying: "Ankara hii tayari inalipwa. Inaonekana kwenye historia yako.",
+      errorLightningUnavailable: "Lightning haipatikani kwa sasa",
       errorLightningLockupUnavailable: "Lightning haipatikani. Hakuna kilichotumwa.",
       errorLightningSendStillRunning:
         "Malipo yako ya mwisho ya Lightning bado yanaendelea. Subiri yamalizike, kisha tuma tena.",
@@ -248,6 +249,7 @@ export const sw = {
       error: "Imeshindwa kuunda ankara",
       amountBelowMin: "Kiwango cha chini %{sats} sats",
       amountAboveMax: "Kiwango cha juu %{sats} sats",
+      lightningUnavailable: "Lightning haipatikani kwa sasa",
       paidTitle: "Imelipwa",
       paidBody: "Malipo yamefika kwenye pochi yako.",
       detectedTitle: "Malipo yamefika",

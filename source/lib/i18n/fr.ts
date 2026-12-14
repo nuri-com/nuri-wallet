@@ -161,6 +161,7 @@ export const fr = {
       lightningAlreadyPaid: "Cette facture est déjà payée.",
       lightningAlreadyPaying:
         "Cette facture est déjà en cours de paiement. Elle apparaît dans ton historique.",
+      errorLightningUnavailable: "Lightning est indisponible pour le moment",
       errorLightningLockupUnavailable: "Lightning indisponible. Rien n'a été envoyé.",
       errorLightningSendStillRunning:
         "Ton dernier paiement Lightning est encore en cours. Attends qu'il se termine, puis renvoie.",
@@ -252,6 +253,7 @@ export const fr = {
       error: "Impossible de créer la facture",
       amountBelowMin: "Minimum %{sats} sats",
       amountAboveMax: "Maximum %{sats} sats",
+      lightningUnavailable: "Lightning est indisponible pour le moment",
       paidTitle: "Payé",
       paidBody: "Le paiement est arrivé dans ton portefeuille.",
       detectedTitle: "Paiement reçu",

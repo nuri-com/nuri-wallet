@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "release_id": "pwa-477e81db3945",
+  "release_id": "pwa-40e75060f971",
   "app_version": "0.117.0",
   "source_ref": "origin/dev",
-  "source_sha": "477e81db394523640983d6a1817d355955398d3b",
-  "upstream_dev_sha": "477e81db394523640983d6a1817d355955398d3b",
-  "previous_source_sha": "08ea29acfb87565ef5cbbc642454e865b199ed59",
-  "asset": "_expo/static/js/web/index-fe62588288ec15e479c3b492a109de01.js",
-  "asset_sha256": "dc9279ea144729125905bad3025d15f3b8828e541b245c878ac6f12ad6c8dba2",
-  "deployed_at": "2026-12-13T22:03:15Z",
-  "waict_manifest": "waict/1Yn62S3Tr3dhRB-E9Pwwa-",
-  "waict_manifest_sha256": "d589fad92dd3af7761441f84f4fc306be5f9821ee1187a1be7cc91c4cc73116c"
+  "source_sha": "40e75060f971457e435cfe33ba47be6a4b813a4e",
+  "upstream_dev_sha": "40e75060f971457e435cfe33ba47be6a4b813a4e",
+  "previous_source_sha": "477e81db394523640983d6a1817d355955398d3b",
+  "asset": "_expo/static/js/web/index-a4e3fde1d560935637e4ea8f56551d96.js",
+  "asset_sha256": "9b1d910aaff4e0e40aae7ff328bea6f2ffd51731ae4de3087705966eec9cf313",
+  "deployed_at": "2026-12-14T12:29:04Z",
+  "waict_manifest": "waict/bi__EMI8J4oyPJPCiRKgcW",
+  "waict_manifest_sha256": "6e2fff10c23c278a323c93c28912a0716928217df0b5ba490d1b1141db98cae2"
 }

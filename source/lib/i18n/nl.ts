@@ -158,6 +158,7 @@ export const nl = {
         "De verzendpartner is tijdelijk overbelast. Je bitcoins zijn veilig. Probeer het later opnieuw.",
       lightningAlreadyPaid: "Deze factuur is al betaald.",
       lightningAlreadyPaying: "Deze factuur wordt al betaald. Je ziet hem in je geschiedenis.",
+      errorLightningUnavailable: "Lightning is nu niet beschikbaar",
       errorLightningLockupUnavailable: "Lightning niet beschikbaar. Er is niets verstuurd.",
       errorLightningSendStillRunning:
         "Je laatste Lightning-betaling loopt nog. Wacht tot die klaar is en verstuur dan opnieuw.",
@@ -248,6 +249,7 @@ export const nl = {
       error: "Factuur kon niet worden gemaakt",
       amountBelowMin: "Minimaal %{sats} sats",
       amountAboveMax: "Maximaal %{sats} sats",
+      lightningUnavailable: "Lightning is nu niet beschikbaar",
       paidTitle: "Betaald",
       paidBody: "De betaling is in je wallet aangekomen.",
       detectedTitle: "Betaling ontvangen",

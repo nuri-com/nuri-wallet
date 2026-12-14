@@ -155,6 +155,7 @@ export const uk = {
         "Партнер із відправлення тимчасово перевантажений. Ваші біткоїни в безпеці. Будь ласка, спробуйте пізніше.",
       lightningAlreadyPaid: "Цей рахунок уже оплачено.",
       lightningAlreadyPaying: "Цей рахунок уже оплачується. Він є у твоїй історії.",
+      errorLightningUnavailable: "Lightning зараз недоступний",
       errorLightningLockupUnavailable: "Lightning недоступний. Нічого не надіслано.",
       errorLightningSendStillRunning:
         "Твій останній платіж Lightning ще триває. Зачекай, поки він завершиться, і надішли знову.",
@@ -244,6 +245,7 @@ export const uk = {
       error: "Не вдалося створити рахунок",
       amountBelowMin: "Мінімум %{sats} sats",
       amountAboveMax: "Максимум %{sats} sats",
+      lightningUnavailable: "Lightning зараз недоступний",
       paidTitle: "Оплачено",
       paidBody: "Платіж надійшов у твій гаманець.",
       detectedTitle: "Платіж надійшов",

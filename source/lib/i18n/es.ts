@@ -152,6 +152,7 @@ export const es = {
         "El socio de envío está temporalmente saturado. Tus bitcoins están seguros. Vuelve a intentarlo más tarde.",
       lightningAlreadyPaid: "Esta factura ya está pagada.",
       lightningAlreadyPaying: "Esta factura ya se está pagando. Aparece en tu historial.",
+      errorLightningUnavailable: "Lightning no está disponible ahora mismo",
       errorLightningLockupUnavailable:
         "No se envió nada y no se ha movido ningún fondo. Los pagos Lightning no están disponibles ahora mismo.",
       errorLightningSendStillRunning:
@@ -245,6 +246,7 @@ export const es = {
       error: "No se pudo crear la factura",
       amountBelowMin: "Mínimo %{sats} sats",
       amountAboveMax: "Máximo %{sats} sats",
+      lightningUnavailable: "Lightning no está disponible ahora mismo",
       paidTitle: "Pagado",
       paidBody: "El pago ha llegado a tu monedero.",
       detectedTitle: "Pago recibido",

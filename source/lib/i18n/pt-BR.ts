@@ -157,6 +157,7 @@ export const ptBR = {
         "O parceiro de envio está temporariamente lotado. Seus bitcoins estão seguros. Tente novamente mais tarde.",
       lightningAlreadyPaid: "Esta fatura já foi paga.",
       lightningAlreadyPaying: "Esta fatura já está sendo paga. Ela aparece no seu histórico.",
+      errorLightningUnavailable: "Lightning está indisponível no momento",
       errorLightningLockupUnavailable: "Lightning indisponível. Nada foi enviado.",
       errorLightningSendStillRunning:
         "Seu último pagamento Lightning ainda está em andamento. Espere terminar e envie de novo.",
@@ -247,6 +248,7 @@ export const ptBR = {
       error: "Não foi possível criar a fatura",
       amountBelowMin: "Mínimo de %{sats} sats",
       amountAboveMax: "Máximo de %{sats} sats",
+      lightningUnavailable: "Lightning está indisponível no momento",
       paidTitle: "Pago",
       paidBody: "O pagamento chegou na sua carteira.",
       detectedTitle: "Pagamento recebido",

@@ -152,6 +152,7 @@ export const en = {
         "Send partner is temporarily full. Your bitcoin is safe. Please try again later.",
       lightningAlreadyPaid: "This invoice is already paid.",
       lightningAlreadyPaying: "This invoice is already being paid. It shows in your history.",
+      errorLightningUnavailable: "Lightning is unavailable right now",
       errorLightningLockupUnavailable: "Lightning unavailable. Nothing was sent.",
       errorLightningSendStillRunning:
         "Your last Lightning payment is still running. Wait for it to finish, then send again.",
@@ -243,6 +244,7 @@ export const en = {
       error: "Couldn't create invoice",
       amountBelowMin: "Minimum %{sats} sats",
       amountAboveMax: "Maximum %{sats} sats",
+      lightningUnavailable: "Lightning is unavailable right now",
       paidTitle: "Paid",
       paidBody: "The payment arrived in your wallet.",
       detectedTitle: "Payment arrived",

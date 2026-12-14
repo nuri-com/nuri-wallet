@@ -158,6 +158,7 @@ export const pl = {
         "Partner wysyłający jest chwilowo przeciążony. Twoje bitcoiny są bezpieczne. Spróbuj ponownie później.",
       lightningAlreadyPaid: "Ta faktura jest już opłacona.",
       lightningAlreadyPaying: "Ta faktura jest już opłacana. Widzisz ją w swojej historii.",
+      errorLightningUnavailable: "Lightning jest teraz niedostępny",
       errorLightningLockupUnavailable: "Lightning jest niedostępny. Nic nie zostało wysłane.",
       errorLightningSendStillRunning:
         "Twoja ostatnia płatność Lightning wciąż trwa. Poczekaj, aż się zakończy, i wyślij ponownie.",
@@ -247,6 +248,7 @@ export const pl = {
       error: "Nie udało się utworzyć faktury",
       amountBelowMin: "Minimum %{sats} sats",
       amountAboveMax: "Maksimum %{sats} sats",
+      lightningUnavailable: "Lightning jest teraz niedostępny",
       paidTitle: "Zapłacono",
       paidBody: "Płatność dotarła do Twojego portfela.",
       detectedTitle: "Płatność otrzymana",

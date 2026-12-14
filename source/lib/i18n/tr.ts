@@ -156,6 +156,7 @@ export const tr = {
         "Gönderim ortağı geçici olarak dolu. Bitcoinleriniz güvende. Lütfen daha sonra tekrar deneyin.",
       lightningAlreadyPaid: "Bu fatura zaten ödendi.",
       lightningAlreadyPaying: "Bu fatura zaten ödeniyor. Geçmişinde görünüyor.",
+      errorLightningUnavailable: "Lightning şu anda kullanılamıyor",
       errorLightningLockupUnavailable: "Lightning kullanılamıyor. Hiçbir şey gönderilmedi.",
       errorLightningSendStillRunning:
         "Son Lightning ödemen hâlâ sürüyor. Bitmesini bekle, sonra tekrar gönder.",
@@ -244,6 +245,7 @@ export const tr = {
       error: "Fatura oluşturulamadı",
       amountBelowMin: "En az %{sats} sats",
       amountAboveMax: "En fazla %{sats} sats",
+      lightningUnavailable: "Lightning şu anda kullanılamıyor",
       paidTitle: "Ödendi",
       paidBody: "Ödeme cüzdanına ulaştı.",
       detectedTitle: "Ödeme geldi",
