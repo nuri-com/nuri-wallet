@@ -9,6 +9,9 @@ const webViewWebShim = path.resolve(__dirname, "lib/web/WebViewWeb.tsx");
 // react-native-keychain has no web build; direct callers would hit undefined
 // methods. Alias to a localStorage-backed shim on web.
 const keychainWebShim = path.resolve(__dirname, "lib/web/ReactNativeKeychainWeb.ts");
+// Node's `ws` needs `stream`, which native bundles cannot resolve; native builds
+// get React Native's global WebSocket under that name instead.
+const wsNativeShim = path.resolve(__dirname, "lib/native/wsReactNative.ts");
 
 // Enable package exports so Metro can resolve @bufbuild/protobuf/wire.
 config.resolver.unstable_enablePackageExports = true;
@@ -64,6 +67,13 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     return {
       type: "sourceFile",
       filePath: keychainWebShim,
+    };
+  }
+
+  if (platform !== "web" && moduleName === "ws") {
+    return {
+      type: "sourceFile",
+      filePath: wsNativeShim,
     };
   }
 

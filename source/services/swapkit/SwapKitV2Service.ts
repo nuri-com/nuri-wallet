@@ -54,7 +54,6 @@ export const SWAPKIT_V2_ACTION_KINDS = [
   "pay_lightning_invoice",
   "htlc_material",
   "arkade_send",
-  "arkade_claim",
   "arkade_intents_fund",
   "arkade_refund_material",
   "arkade_intents_refund",

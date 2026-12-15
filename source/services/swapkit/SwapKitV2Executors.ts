@@ -26,12 +26,9 @@ import {
   warmArkadeSend,
 } from "../arkade/ArkadeSendService";
 import { setV2FundingWarmup } from "./SwapKitV2FundingWarmup";
-import { getArkadeReceiveAddress } from "../arkade/ArkadeAddressService";
 import { deriveSwapKitHtlcMaterial } from "./SwapKitHtlcKeyService";
 import { approvalCeiling } from "./SwapKitV2ApprovalBounds";
 import { materializeSwapKitHtlcPreimage } from "./SwapKitHtlcSecretService";
-import { claimSwapKitArkadeVhtlc } from "./SwapKitArkadeVhtlcService";
-import type { SwapKitArkadeVhtlcParams } from "./SwapKitArkadeVhtlcService";
 import {
   rebuildLockupPkScript,
   parseLockupParams,
@@ -701,49 +698,6 @@ export async function executeV2ArkadeIntentsFund(
   });
 }
 
-// ── arkade_claim ────────────────────────────────────────────────────
-
-/** Claim the bound VHTLC to THIS wallet's own Arkade address — the bound
- * destination must equal our derived address; a claim to any other address is
- * refused before signing (v1 rule: never claim to a server-named address).
- * Wallet material resolves through the wallet-minted keyRef; a server-owned
- * preimage (Phase B) is allowed — the VHTLC hashLock binding still gates it. */
-export async function executeV2ArkadeClaim(
-  request: Record<string, unknown>,
-  _ctx: SwapKitV2ActionContext,
-): Promise<{ arkTxid: string }> {
-  if (request.outpoint != null) {
-    throw new SwapKitV2Error(
-      "v2 arkade_claim outpoint form is not wired for this wallet; expected the provider VHTLC descriptor form",
-    );
-  }
-  const keyRef = requireKeyRef(request);
-  const localAddress = await getArkadeReceiveAddress();
-  const destination = String(request.destinationAddress || "");
-  if (destination !== localAddress) {
-    throw new SwapKitV2Error("v2 arkade_claim destination is not this wallet's own Arkade address");
-  }
-  const serverPreimage = String(request.preimage || "");
-  // Wallet-owned preimage path verifies our derivation; server-owned preimage
-  // (Phase B) still needs OUR swap key for the claim signature, so the ref
-  // must be ours either way — only the hash check differs (the claim service
-  // binds the server preimage to the VHTLC hashLock before signing).
-  const parsed = parseWalletKeyRef(keyRef.walletKeyRef);
-  if (!parsed || parsed.provider !== keyRef.provider) {
-    throw new SwapKitV2Error("v2 keyRef was not minted by this wallet — refusing to claim");
-  }
-  if (!serverPreimage) await resolveOwnKeyRef(keyRef);
-  const arkTxid = await claimSwapKitArkadeVhtlc({
-    provider: parsed.provider,
-    keyIndex: parsed.keyIndex,
-    preimageHash: keyRef.preimageHash,
-    ...(serverPreimage ? { serverPreimageHex: serverPreimage } : {}),
-    vhtlc: request.vhtlc as SwapKitArkadeVhtlcParams,
-    destinationAddress: destination,
-  });
-  return { arkTxid };
-}
-
 // ── arkade_refund_material ──────────────────────────────────────────
 
 // The same material, sent with the commit when the server takes it (swapkit #421).
@@ -841,8 +795,8 @@ export async function executeV2ArkadeIntentsRefund(
  * `arkade_intents_fund`, so a server response (or a mistaken route) asking for
  * one would have been honoured. Those three FUNDING kinds are removed here.
  *
- * The receive-side kinds stay: `arkade_claim`, `htlc_material` and both refunds
- * move the wallet's own money HOME (a settled claim, or a timelocked refund) and
+ * The receive-side kinds stay: `htlc_material` and both refunds move the
+ * wallet's own money HOME (a timelocked refund) and
  * a stable→BTC route can legitimately need them.
  */
 const EVM_SOURCE_FORBIDDEN_KINDS = [
@@ -896,7 +850,6 @@ export function standardEvmLoopOptions(
  */
 export function makeRecoveryOnlyV2Executors(): SwapKitV2Executors {
   return {
-    arkade_claim: executeV2ArkadeClaim,
     arkade_refund_material: executeV2ArkadeRefundMaterial,
     arkade_intents_refund: executeV2ArkadeIntentsRefund,
   };
@@ -973,7 +926,6 @@ export function makeStandardV2Executors(options?: {
     htlc_material: executeV2HtlcMaterial,
     arkade_send: executeV2ArkadeSend,
     arkade_intents_fund: executeV2ArkadeIntentsFund,
-    arkade_claim: executeV2ArkadeClaim,
     // Both refund kinds are safe in the standard set: they move the wallet's
     // OWN funds home after a timelock, never funding a server-named address.
     arkade_refund_material: executeV2ArkadeRefundMaterial,

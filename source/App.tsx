@@ -27,7 +27,6 @@ import { useArkadeReceiveUnlockMonitor } from "./screens/bitcoin/hooks/useArkade
 import { ARKADE_OPEN_UNLOCK_WALLET_EVENT } from "./services/arkade/ArkadeReceiveUnlockService";
 import { useNetworkStatus } from "./lib/useNetworkStatus";
 import { resumeSwapKitV2Orders } from "./services/swapkit/SwapKitV2PendingTracker";
-import { runLegacyArkadeRefunds } from "./services/swapkit/SwapKitLegacyArkadeRefundRunner";
 import { discardUnsignedV2CommitIntents } from "./services/swapkit/SwapKitV2OrderStore";
 import { observeAppViewportHeight } from "./lib/web/appViewportHeight";
 import { revealFocusedField } from "./lib/web/focusedFieldReveal";
@@ -181,7 +180,6 @@ import {
 import PleaseUpdateAppModal from "./components/PleaseUpdateAppModal";
 import { logWithId, LOG_EMOJI } from "./lib/OperationLogUtils";
 import { IOS_APP_STORE_URL } from "./config/constants";
-import { SWAPKIT_ENABLED } from "./config/network";
 import {
   deriveNostrKeypairFromBitcoinKey,
   getOrCreateNostrKeypair,
@@ -634,9 +632,6 @@ function WalletApp() {
     void discardUnsignedV2CommitIntents()
       .catch(() => {})
       .finally(() => void resumeSwapKitV2Orders());
-    // Sats still locked in a pre-v2 Satora Arkade swap come back here: the
-    // due refund is signed with the swap key and paid to this wallet.
-    if (SWAPKIT_ENABLED) void runLegacyArkadeRefunds();
   }, [isSignedInWithPRF, isAppActive, biometricLockVisible]);
 
   // Rows an older version left in stores of removed features can never finish:

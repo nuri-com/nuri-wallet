@@ -16,7 +16,7 @@
 // Arkade SDK deps are loaded through dynamic import() inside the handler so
 // pulling this module into a service (or a node-side test that mocks the swap
 // layer) never drags native modules into the parse-time graph.
-import { bytesToHex, hexToBytes } from "../../lib/bytes";
+import { bytesToHex } from "../../lib/bytes";
 import { LOG_EMOJI, logWithId } from "../../lib/OperationLogUtils";
 // Static app-module imports. The web export is a single bundle, so an async
 // require has no chunk to resolve and each of these threw "Requiring unknown
@@ -34,11 +34,16 @@ import { createArkadeServerSwapIntent } from "../arkade/internal/swapIntents";
 // is the swap client only.
 import { ArkAddress, contractSigner, provisionRefundKey } from "@arkade-os/sdk";
 import {
-  lightningSendContract,
   findLockupVtxos,
   pushRefundWithoutReceiver,
   registerLockupContract,
 } from "@arkade-os/swap/protocol";
+import {
+  parseUnifiedLockupTerms,
+  unifiedLockupScript,
+  unifiedRefundPkScriptHex,
+  type UnifiedLockupTerms,
+} from "./arkadeUnifiedLockup";
 import { getOrCreateWallet } from "../arkade/internal/walletCache";
 import {
   ARKADE_INTENTS_KEY_REF_PREFIX,
@@ -48,46 +53,11 @@ import {
 
 const SOURCE = "services/swapkit/SwapKitArkadeIntentsActionService.ts";
 
-type LockupParams = {
-  solverPubkey: string;
-  serverPubkey: string;
-  emulatorPubkey: string;
-  senderPubkey: string;
-  receiverPkScript: string;
-  refundPkScript: string;
-  paymentHash: string;
-  claimDelay: number;
-  refundLocktime: number;
-  // The solver's quoted delay, bound into the current covenant. Dropping it
-  // rebuilds a different address; the server verifier carries it the same way.
-  refundWithoutReceiverDelay?: number;
-};
+type LockupParams = UnifiedLockupTerms;
 
 /**
- * The covenant shapes a funded Arkade Intents lockup can carry, newest first.
- *
- * `undefined` is the current nine-leaf covenant, whose ninth leaf is the
- * timelocked `nonInteractiveRefundWithoutReceiver`; `"preTimelockedRefund"` is
- * the shape lockups funded before that leaf shipped still have. Which one a
- * given lockup used is not in the action's parameters and cannot be derived
- * from them — the two differ only in the covenant the solver quoted — so both
- * are built and the funded address decides.
- *
- * Mirrors the SDK's own `LOCKUP_SHAPE_VARIANTS`, which it keeps internal to
- * `matchQuotedLockup`.
- */
-const LOCKUP_SHAPE_VARIANTS: readonly (undefined | "preTimelockedRefund")[] = [
-  undefined,
-  "preTimelockedRefund",
-];
-
-/**
- * Rebuild the covenant from its public parameters and report the Arkade address
- * it derives to, or null when nothing rebuilds.
- *
- * Both shapes are tried because a lockup created before the timelocked-refund
- * leaf shipped still carries the old one. The shape is chosen by the money —
- * the address being checked — never asserted.
+ * Rebuild the lockup from its public terms and report the Arkade address it
+ * derives to, or null when it does not derive `expectedAddress`.
  *
  * This is the refund path's own gate, lifted out so the FUNDING path proves the
  * destination with the same code. A second implementation would be free to
@@ -97,37 +67,16 @@ const LOCKUP_SHAPE_VARIANTS: readonly (undefined | "preTimelockedRefund")[] = [
 export function rebuildLockupPkScript(
   params: LockupParams,
   expectedAddress: string,
-): { pkScript: string; contract: ReturnType<typeof lightningSendContract> } | null {
-  const contractParams = {
-    solverPubkey: hexToBytes(params.solverPubkey),
-    refundLocktime: params.refundLocktime,
-    // The wire spells this `serverPubkey`; the covenant builder calls the same key
-    // `operatorPubkey`.
-    operatorPubkey: hexToBytes(params.serverPubkey),
-    paymentHash: params.paymentHash,
-    claimDelay: params.claimDelay,
-    emulatorPubkey: hexToBytes(params.emulatorPubkey),
-    refundPkScript: hexToBytes(params.refundPkScript),
-    senderPubkey: hexToBytes(params.senderPubkey),
-    receiverPkScript: hexToBytes(params.receiverPkScript),
-    ...(params.refundWithoutReceiverDelay !== undefined
-      ? { refundWithoutReceiverDelay: params.refundWithoutReceiverDelay }
-      : {}),
-  };
+): { pkScript: string; contract: ReturnType<typeof unifiedLockupScript> } | null {
   let expected: string;
   try {
     expected = bytesToHex(ArkAddress.decode(expectedAddress).pkScript).toLowerCase();
   } catch {
     return null;
   }
-  for (const legacy of LOCKUP_SHAPE_VARIANTS) {
-    const contract = lightningSendContract(
-      legacy === undefined ? contractParams : { ...contractParams, legacy },
-    );
-    const pkScript = bytesToHex(contract.pkScript).toLowerCase();
-    if (pkScript === expected) return { pkScript, contract };
-  }
-  return null;
+  const contract = unifiedLockupScript(params);
+  const pkScript = bytesToHex(contract.pkScript).toLowerCase();
+  return pkScript === expected ? { pkScript, contract } : null;
 }
 
 function log(message: string, data?: Record<string, unknown>, action = "refund"): void {
@@ -148,47 +97,12 @@ function xOnly(pubkeyHex: string): string {
 }
 
 /**
- * Parse and validate a lockup covenant's PUBLIC parameters. Exported so the v2
- * `arkade_intents_refund` executor can reuse the exact same fail-closed hex/int
- * checks before rebuilding the covenant.
+ * Parse and validate a lockup's PUBLIC terms. Exported so the v2
+ * `arkade_intents_fund` / `arkade_intents_refund` executors reuse the exact
+ * same fail-closed checks before rebuilding the lockup.
  */
 export function parseLockupParams(lockup: Record<string, unknown>): LockupParams {
-  const hex = (value: unknown, field: string): string => {
-    const raw = String(value || "")
-      .trim()
-      .toLowerCase();
-    if (!/^[0-9a-f]+$/.test(raw)) {
-      throw new Error(`arkade_intents refund lockup.${field} is not hex`);
-    }
-    return raw;
-  };
-  const int = (value: unknown, field: string): number => {
-    const num = Math.trunc(Number(value));
-    if (!Number.isFinite(num) || num <= 0) {
-      throw new Error(`arkade_intents refund lockup.${field} is missing`);
-    }
-    return num;
-  };
-  return {
-    solverPubkey: hex(lockup.solverPubkey, "solverPubkey"),
-    serverPubkey: hex(lockup.serverPubkey, "serverPubkey"),
-    emulatorPubkey: hex(lockup.emulatorPubkey, "emulatorPubkey"),
-    senderPubkey: hex(lockup.senderPubkey, "senderPubkey"),
-    receiverPkScript: hex(lockup.receiverPkScript, "receiverPkScript"),
-    refundPkScript: hex(lockup.refundPkScript, "refundPkScript"),
-    paymentHash: hex(lockup.paymentHash, "paymentHash"),
-    claimDelay: int(lockup.claimDelay, "claimDelay"),
-    refundLocktime: int(lockup.refundLocktime, "refundLocktime"),
-    ...(lockup.refundWithoutReceiverDelay !== undefined &&
-    lockup.refundWithoutReceiverDelay !== null
-      ? {
-          refundWithoutReceiverDelay: int(
-            lockup.refundWithoutReceiverDelay,
-            "refundWithoutReceiverDelay",
-          ),
-        }
-      : {}),
-  };
+  return parseUnifiedLockupTerms(lockup);
 }
 
 /**
@@ -318,8 +232,8 @@ export type ArkadeIntentsRefundResult = {
 /**
  * The refund CORE behind the v2 `arkade_intents_refund` executor. It binds the refund to a swap THIS
  * wallet funded (owner key → record by rfqId), refuses a substituted lockup /
- * destination / sender key / payout script, rebuilds the covenant across both
- * shape variants and confirms it rebuilds to the FUNDED address, then signs
+ * destination / sender key / payout script, rebuilds the lockup from its terms
+ * and confirms it rebuilds to the FUNDED address, then signs
  * `refundWithoutReceiver` with the key provisioned at payment time. No new
  * derivation or crypto: the sender signer comes from the funded record's
  * descriptor. Journaling, replay and evidence submission are the caller's job.
@@ -360,7 +274,7 @@ export async function refundArkadeIntentsLockup(
 
   // Compared x-only on both sides: the covenant binds 32 bytes, and a record
   // written with a compressed key must not read as a different wallet's.
-  if (xOnly(params.senderPubkey) !== xOnly(record.senderPublicKey)) {
+  if (xOnly(params.sender) !== xOnly(record.senderPublicKey)) {
     throw new Error("arkade_intents refund names another wallet's sender key");
   }
 
@@ -370,7 +284,7 @@ export async function refundArkadeIntentsLockup(
   const recordedRefundPkScript = bytesToHex(
     ArkAddress.decode(record.refundAddress).pkScript,
   ).toLowerCase();
-  if (String(params.refundPkScript || "").toLowerCase() !== recordedRefundPkScript) {
+  if (unifiedRefundPkScriptHex(params) !== recordedRefundPkScript) {
     throw new Error("arkade_intents refund pays a script that is not this wallet's");
   }
   // The covenant the server described must be the one that was funded. Same

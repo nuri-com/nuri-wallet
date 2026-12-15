@@ -101,11 +101,6 @@ export type SwapKitV2Executors = {
     request: Record<string, unknown>,
     ctx: SwapKitV2ActionContext,
   ) => Promise<{ arkTxid: string; outpoint: { txid: string; vout: number } }>;
-  /** Claim the bound VHTLC to the wallet's own address; return the Arkade txid. */
-  arkade_claim?: (
-    request: Record<string, unknown>,
-    ctx: SwapKitV2ActionContext,
-  ) => Promise<{ arkTxid: string }>;
   /** Provide Arkade Intents refund PUBLIC material: the x-only sender pubkey +
    * a wallet-minted opaque `walletKeyRef` the server stores and echoes verbatim.
    * No money moves; the wallet resolves the ref locally at refund time. */
@@ -283,39 +278,6 @@ export function validateArkadeIntentsFund(request: Record<string, unknown>): voi
   if (!Number.isSafeInteger(sats) || sats < 1) {
     throw new SwapKitV2Error("v2 arkade_intents_fund has an invalid amountSats.");
   }
-}
-
-/** arkade_claim (provider-descriptor form): the complete VHTLC descriptor must
- * be present, and the preimage must be either server-supplied or locally
- * materializable via keyRef — a claim without either can never build a witness. */
-export function validateArkadeClaim(request: Record<string, unknown>): void {
-  if (request.outpoint != null || request.claimScript != null) {
-    // Outpoint/claimScript form: the server hands an opaque tapleaf script and
-    // an outpoint with no VHTLC descriptor. This wallet cannot verify the
-    // money-critical bindings (hashLock = RIPEMD160(SHA256(our preimage)),
-    // receiver = our swap key) from an opaque script, so it must NOT sign it.
-    // None of this wallet's advertised corridors require this form (BTC_ARKADE→
-    // stable uses arkade_intents_fund/refund; EVM→Arkade uses the descriptor
-    // claim below), so refuse it fail-closed HERE — consistently with the
-    // executor — rather than accept it and strand at execution.
-    throw new SwapKitV2Error(
-      "v2 arkade_claim outpoint/claimScript form is not supported by this wallet; expected the VHTLC descriptor form.",
-    );
-  }
-  const vhtlc = request.vhtlc as Record<string, unknown> | undefined;
-  if (!vhtlc || !asString(vhtlc.address).startsWith("ark1")) {
-    throw new SwapKitV2Error("v2 arkade_claim is missing its bound VHTLC descriptor.");
-  }
-  if (!asString(request.destinationAddress)) {
-    throw new SwapKitV2Error("v2 arkade_claim is missing its destination address.");
-  }
-  const hasServerPreimage = /^0x[0-9a-fA-F]{64}$/.test(asString(request.preimage));
-  if (!hasServerPreimage && request.needsPreimage !== true) {
-    throw new SwapKitV2Error(
-      "v2 arkade_claim has neither a server preimage nor a keyRef preimage binding.",
-    );
-  }
-  if (request.needsPreimage === true) assertKeyRef(request.keyRef);
 }
 
 /** arkade_refund_material: order-scoped material exchange. A missing scope
@@ -935,12 +897,6 @@ async function executeV2Action(
       // The exact created outpoint rides the evidence result — the server
       // verifies {txid, vout} against the indexer before arming the refund.
       return { txHash: arkTxid, result: { actionId: ctx.actionId, arkTxid, outpoint } };
-    }
-    case "arkade_claim": {
-      if (!executors.arkade_claim) throw missing();
-      validateArkadeClaim(request);
-      const { arkTxid } = await executors.arkade_claim(request, ctx);
-      return { txHash: arkTxid, result: { actionId: ctx.actionId, arkTxid } };
     }
     case "arkade_refund_material": {
       if (!executors.arkade_refund_material) throw missing();
