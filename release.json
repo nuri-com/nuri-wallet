@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_sha": "cceaf20b4bd2d1e47ea5bf6379b2d4ca159d5fed",
-  "release_id": "pwa-cceaf20b4bd2",
+  "source_sha": "bf777e210d91bbaabf219bc1ac9d13ab97a5ef02",
+  "release_id": "pwa-bf777e210d91",
   "app_version": "0.117.0",
   "origin": "https://app.nuri.com",
   "files": [
@@ -283,7 +283,7 @@
     {
       "path": "deployment.json",
       "bytes": 665,
-      "sha256": "5a6b50ef0c692e2e87effd34be476e58d211536da88cc606b1da826632a469a8"
+      "sha256": "78e4950c8bca295e48a7a084f7e7d99a612b6821efc4483a6f2c020a065e78a4"
     },
     {
       "path": "favicon-32.png",

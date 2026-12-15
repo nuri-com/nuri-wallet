@@ -46,9 +46,9 @@ JavaScript, connect a wallet, sign transactions or deploy anything.
 For this snapshot, success prints:
 
 ```text
-PASS: 67 live files match release cceaf20b4bd2d1e47ea5bf6379b2d4ca159d5fed
+PASS: 67 live files match release bf777e210d91bbaabf219bc1ac9d13ab97a5ef02
 WAICT manifest: /waict/8EmGjE-ro7RNAbzuZozVNy
-Release manifest SHA-256: 10c29aab47a6ba42693ba2c0a01fae925ac30846185012d2c479e5a989b4dd34
+Release manifest SHA-256: bc32a55cb3bedc4685678b7f1e6960929aeed59aed9fd59bfd2aa8a3e4da1b23
 ```
 
 A failed request or mismatch produces a nonzero exit status. It is not proof of an
@@ -94,7 +94,7 @@ There are three distinct identifiers:
 **Release manifest SHA-256:**
 
 ```text
-10c29aab47a6ba42693ba2c0a01fae925ac30846185012d2c479e5a989b4dd34
+bc32a55cb3bedc4685678b7f1e6960929aeed59aed9fd59bfd2aa8a3e4da1b23
 ```
 
 Compute it independently with Node.js:
@@ -193,9 +193,9 @@ the resulting application bytes were then checked, not assumed to be unchanged.
 | Recorded evidence | Value |
 | --- | --- |
 | Application version | `0.117.0` |
-| Deployment ID | `pwa-cceaf20b4bd2` |
-| Original deployment source | `cceaf20b4bd2d1e47ea5bf6379b2d4ca159d5fed` |
-| Deployment timestamp | `2026-12-15T15:49:38Z` |
+| Deployment ID | `pwa-bf777e210d91` |
+| Original deployment source | `bf777e210d91bbaabf219bc1ac9d13ab97a5ef02` |
+| Deployment timestamp | `2026-12-15T20:05:17Z` |
 | Last complete live comparison for this snapshot | `2026-12-15` |
 | Rebuild environment | GitHub Actions, Node `22.23.5`, npm `10.9.9`, clean directory |
 | Original production CI | nuri-expo Deploy PWA, Node 22 |

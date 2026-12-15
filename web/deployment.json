@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "release_id": "pwa-cceaf20b4bd2",
+  "release_id": "pwa-bf777e210d91",
   "app_version": "0.117.0",
   "source_ref": "origin/dev",
-  "source_sha": "cceaf20b4bd2d1e47ea5bf6379b2d4ca159d5fed",
-  "upstream_dev_sha": "cceaf20b4bd2d1e47ea5bf6379b2d4ca159d5fed",
-  "previous_source_sha": "40e75060f971457e435cfe33ba47be6a4b813a4e",
+  "source_sha": "bf777e210d91bbaabf219bc1ac9d13ab97a5ef02",
+  "upstream_dev_sha": "bf777e210d91bbaabf219bc1ac9d13ab97a5ef02",
+  "previous_source_sha": "cceaf20b4bd2d1e47ea5bf6379b2d4ca159d5fed",
   "asset": "_expo/static/js/web/index-5da6e67ceebd030d10908f832aa102bc.js",
   "asset_sha256": "9af8174116e90328c92d3bea394d5521ef2f3423b5ff90e5fc06293051feeceb",
-  "deployed_at": "2026-12-15T15:49:38Z",
+  "deployed_at": "2026-12-15T20:05:17Z",
   "waict_manifest": "waict/8EmGjE-ro7RNAbzuZozVNy",
   "waict_manifest_sha256": "f049868c4faba3b44d01bcee668cd5372becb856bc1f2a6698611d93300bdd64"
 }
