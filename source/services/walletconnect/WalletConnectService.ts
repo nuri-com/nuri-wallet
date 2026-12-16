@@ -9,7 +9,7 @@ import { Core } from "@walletconnect/core";
 import { buildApprovedNamespaces, getSdkError } from "@walletconnect/utils";
 import { WalletKit, type WalletKitTypes } from "@reown/walletkit";
 import { AppState } from "react-native";
-import { decodeFunctionResult, encodeFunctionData, parseAbi } from "viem";
+import { decodeFunctionResult, encodeFunctionData, keccak256, parseAbi } from "viem";
 import { IS_MAINNET } from "../../config/network";
 import { getEthereumAddress } from "../../lib/secureKeyStorage";
 import { withFallback } from "../../lib/rpc/chainRpc";
@@ -27,7 +27,11 @@ import {
   type WcRequest,
 } from "../../lib/walletconnect/wcPolicy";
 import { log } from "../logging/LoggerService";
-import { eoaWalletConnectSigner, type WalletConnectSigner } from "./WalletConnectSigner";
+import {
+  eoaWalletConnectSigner,
+  type PreparedWcTx,
+  type WalletConnectSigner,
+} from "./WalletConnectSigner";
 import {
   walletConnectStore,
   type WcSessionInfo,
@@ -91,20 +95,97 @@ const REJECTION_KEY: Record<WcRejection, string> = {
   invalid_params: "INVALID_METHOD",
 };
 
+// A signed payment is stored before it is broadcast, per request, so a retry
+// (or the same request restored after an app restart) re-broadcasts those exact
+// bytes instead of signing a second payment with a new nonce. It is kept until
+// the site has actually been answered.
+const PREPARED_TX_PREFIX = "wc-prepared:";
+const HEX = /^0x[0-9a-f]+$/i;
+
+type PreparedRecord = { key: string; account: string; prepared: PreparedWcTx };
+
+/** Same-process copy of records already stored: a retry never depends on reading storage back. */
+const preparedInMemory = new Map<string, PreparedRecord>();
+
+/**
+ * The payment already signed for this request, or null only when storage
+ * verifiably holds none. A failed read, unparsable data, or a record for
+ * another request, wallet or chain throws: approval then stops instead of
+ * signing a second payment.
+ */
+async function loadPreparedTx(
+  key: string,
+  account: string,
+  chainId: number,
+): Promise<PreparedWcTx | null> {
+  let record: unknown = preparedInMemory.get(key);
+  if (record === undefined) {
+    const raw = await AsyncStorage.getItem(`${PREPARED_TX_PREFIX}${key}`);
+    if (raw === null) return null;
+    record = JSON.parse(raw);
+  }
+  const r = record as Partial<PreparedRecord> | null;
+  const p = r?.prepared as Partial<PreparedWcTx> | undefined;
+  if (
+    !r ||
+    r.key !== key ||
+    typeof r.account !== "string" ||
+    r.account.toLowerCase() !== account.toLowerCase() ||
+    !p ||
+    p.chainId !== chainId ||
+    typeof p.raw !== "string" ||
+    !HEX.test(p.raw) ||
+    typeof p.hash !== "string" ||
+    keccak256(p.raw as `0x${string}`) !== p.hash
+  ) {
+    throw new Error("Stored payment for this request is unreadable; not signing another");
+  }
+  return p as PreparedWcTx;
+}
+
+async function savePreparedTx(
+  key: string,
+  account: string,
+  prepared: PreparedWcTx,
+): Promise<PreparedWcTx> {
+  const record: PreparedRecord = { key, account, prepared };
+  // Stored durably before anything is broadcast. If this write fails nothing is
+  // cached or sent, so a retry starts from a clean, never-broadcast state.
+  await AsyncStorage.setItem(`${PREPARED_TX_PREFIX}${key}`, JSON.stringify(record));
+  preparedInMemory.set(key, record);
+  return prepared;
+}
+
+async function forgetPreparedTx(key: string): Promise<void> {
+  preparedInMemory.delete(key);
+  try {
+    await AsyncStorage.removeItem(`${PREPARED_TX_PREFIX}${key}`);
+  } catch {}
+}
+
 async function respond(
   topic: string,
   id: number,
   outcome: { result: unknown } | { error: { code: number; message: string } },
 ) {
-  if (!kit) return;
   try {
-    await kit.respondSessionRequest({
-      topic,
-      response: { id, jsonrpc: "2.0", ...outcome } as never,
-    });
+    await respondOrThrow(topic, id, outcome);
   } catch (e) {
     log("[WalletConnect] respond failed", String(e));
   }
+}
+
+/** Answers the site, or throws when the answer did not go out. */
+async function respondOrThrow(
+  topic: string,
+  id: number,
+  outcome: { result: unknown } | { error: { code: number; message: string } },
+) {
+  if (!kit) throw new Error("WalletConnect is not running");
+  await kit.respondSessionRequest({
+    topic,
+    response: { id, jsonrpc: "2.0", ...outcome } as never,
+  });
 }
 
 /** A session ended: the requests it still had waiting can no longer be answered or signed. */
@@ -329,32 +410,61 @@ async function onRequest(event: SessionRequestEvent): Promise<void> {
   };
   handlers.set(key, {
     approve: async () => {
-      // The session and the wallet are checked again at the moment of signing.
-      const current = await getEthereumAddress();
-      if (
-        gen !== generation ||
-        kit !== k ||
-        !k.getActiveSessions()[topic] ||
-        !current ||
-        current.toLowerCase() !== address.toLowerCase()
-      ) {
+      // The session and the wallet are checked at the moment of signing, and
+      // again right before a payment is sent: preparing one can take a while
+      // (gas drip, RPC), and a disconnect or reset in between must win.
+      const stillAllowed = async () => {
+        const current = await getEthereumAddress();
+        return (
+          gen === generation &&
+          kit === k &&
+          !!k.getActiveSessions()[topic] &&
+          !!current &&
+          current.toLowerCase() === address.toLowerCase()
+        );
+      };
+      if (!(await stillAllowed())) {
         finish();
         return { ok: false, message: "gone" };
       }
       try {
         let result: string;
         switch (request.method) {
-          case "eth_sendTransaction":
-            result = await signer.sendTransaction(request.chainId, request.tx);
+          case "eth_sendTransaction": {
+            // Signed once, then only ever re-broadcast: a retry after a lost
+            // answer sends the same bytes (same nonce), so it cannot pay twice.
+            // A failure before signing leaves nothing stored and stays retryable.
+            let prepared = await loadPreparedTx(key, address, request.chainId);
+            let fresh = false;
+            if (!prepared) {
+              const signed = await signer.prepareTransaction(request.chainId, request.tx);
+              if (!(await stillAllowed())) {
+                finish();
+                return { ok: false, message: "gone" };
+              }
+              prepared = await savePreparedTx(key, address, signed);
+              fresh = true;
+            }
+            if (!(await stillAllowed())) {
+              finish();
+              // Signed here and never sent: its record must not outlive the revocation.
+              if (fresh) await forgetPreparedTx(key);
+              return { ok: false, message: "gone" };
+            }
+            result = await signer.broadcastTransaction(prepared);
             break;
+          }
           case "eth_signTypedData_v4":
             result = await signer.signTypedData(request.typedData);
             break;
           default:
             result = await signer.signMessage(request.message);
         }
-        await respond(topic, id, { result });
+        // The stored payment is dropped only once the site has the answer: a
+        // request restored after a failed answer re-sends the same payment.
+        await respondOrThrow(topic, id, { result });
         finish();
+        await forgetPreparedTx(key);
         return { ok: true };
       } catch (e) {
         log(
@@ -367,6 +477,7 @@ async function onRequest(event: SessionRequestEvent): Promise<void> {
     },
     reject: async () => {
       finish();
+      // A stored payment may already be onchain: its record stays until reset.
       await refuse("USER_REJECTED");
     },
   });
@@ -509,6 +620,7 @@ export async function resetWalletConnect(): Promise<void> {
   // First, before anything is awaited: pending prompts die and in-flight work is fenced off.
   generation += 1;
   handlers.clear();
+  preparedInMemory.clear();
   walletConnectStore.reset();
   const instance = kit ?? (await starting);
   if (instance) {
@@ -521,10 +633,13 @@ export async function resetWalletConnect(): Promise<void> {
   }
   kit = null;
   handlers.clear();
+  preparedInMemory.clear();
   walletConnectStore.reset();
   try {
     const keys = await AsyncStorage.getAllKeys();
-    await AsyncStorage.multiRemove(keys.filter((k) => k.startsWith(WC_STORAGE_PREFIX)));
+    await AsyncStorage.multiRemove(
+      keys.filter((k) => k.startsWith(WC_STORAGE_PREFIX) || k.startsWith(PREPARED_TX_PREFIX)),
+    );
   } catch {}
 }
 

@@ -259,6 +259,9 @@ export function checkWcRequest(input: {
       if (typeof target !== "string" || !QUANTITY.test(target)) return fail("invalid_params");
       const targetId = Number(BigInt(target));
       if (!supportedChains.includes(targetId)) return fail("unsupported_chain");
+      // Switching only to a chain the user approved for this session: reporting
+      // success for any other would leave the site's next request refused.
+      if (!sessionChains.includes(targetId)) return fail("chain_not_in_session");
       return {
         ok: true,
         request: { method: "wallet_switchEthereumChain", chainId, target: targetId },
