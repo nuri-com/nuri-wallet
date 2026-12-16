@@ -41,8 +41,6 @@ export const es = {
       tronScan: "Selecciona USDT en TRON antes de escanear.",
       walletUnavailable: "No se abrió ninguna cartera. Escanea el QR o copia los datos de pago.",
       sendExactly: "Envía exactamente %{amount}",
-      anyTokenHint:
-        "Envía cualquier token verificado en Ethereum, Arbitrum, Optimism, Polygon o Gnosis a esta dirección. Se convierte en euros o dólares al llegar.",
       wallet: {
         connect: "Conectar cartera",
         unavailable:
@@ -91,7 +89,6 @@ export const es = {
         USDC_BASE: "USDC en Base",
         EURC_BASE: "EURC en Base",
         EVM_WALLET: "Cualquier token (conectar cartera)",
-        EVM_ANY: "Cualquier token (enviar a una dirección)",
       },
       tronRefundAddress: "Tu dirección de reembolso en TRON",
       tronRefundHint: "Usa una dirección TRON que controles para los reembolsos.",

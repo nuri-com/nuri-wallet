@@ -42,8 +42,6 @@ export const en = {
       walletUnavailable: "No wallet opened. Scan the QR or copy the payment details.",
       sendExactly: "Send exactly %{amount}",
       continue: "Continue",
-      anyTokenHint:
-        "Send any verified token on Ethereum, Arbitrum, Optimism, Polygon or Gnosis to this address. It is converted to euros or dollars on arrival.",
       wallet: {
         connect: "Connect wallet",
         unavailable:
@@ -91,7 +89,6 @@ export const en = {
         USDC_BASE: "USDC on Base",
         EURC_BASE: "EURC on Base",
         EVM_WALLET: "Any token (connect wallet)",
-        EVM_ANY: "Any token (send to address)",
       },
       tronRefundAddress: "Your TRON refund address",
       tronRefundHint: "Use a TRON address you control for refunds.",

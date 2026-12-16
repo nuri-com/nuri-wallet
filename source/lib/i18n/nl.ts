@@ -47,8 +47,6 @@ export const nl = {
       walletUnavailable: "Er is geen wallet geopend. Scan de QR-code of kopieer de betaalgegevens.",
       sendExactly: "Stuur precies %{amount}",
       continue: "Doorgaan",
-      anyTokenHint:
-        "Stuur een geverifieerde token op Ethereum, Arbitrum, Optimism, Polygon of Gnosis naar dit adres. Bij aankomst wordt hij omgezet in euro of dollar.",
       wallet: {
         connect: "Wallet koppelen",
         unavailable:
@@ -96,7 +94,6 @@ export const nl = {
         USDC_BASE: "USDC op Base",
         EURC_BASE: "EURC op Base",
         EVM_WALLET: "Elke token (wallet koppelen)",
-        EVM_ANY: "Elke token (naar adres sturen)",
       },
       tronRefundAddress: "Je TRON-terugbetalingsadres",
       tronRefundHint: "Gebruik een TRON-adres dat je zelf beheert voor terugbetalingen.",

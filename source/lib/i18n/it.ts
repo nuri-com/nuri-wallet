@@ -47,8 +47,6 @@ export const it = {
       walletUnavailable: "Nessun wallet si è aperto. Scansiona il QR o copia i dati di pagamento.",
       sendExactly: "Invia esattamente %{amount}",
       continue: "Continua",
-      anyTokenHint:
-        "Invia a questo indirizzo qualsiasi token verificato su Ethereum, Arbitrum, Optimism, Polygon o Gnosis. All'arrivo viene convertito in euro o dollari.",
       wallet: {
         connect: "Collega wallet",
         unavailable:
@@ -97,7 +95,6 @@ export const it = {
         USDC_BASE: "USDC su Base",
         EURC_BASE: "EURC su Base",
         EVM_WALLET: "Qualsiasi token (collega wallet)",
-        EVM_ANY: "Qualsiasi token (invia a un indirizzo)",
       },
       tronRefundAddress: "Il tuo indirizzo di rimborso TRON",
       tronRefundHint: "Usa un indirizzo TRON che controlli per i rimborsi.",

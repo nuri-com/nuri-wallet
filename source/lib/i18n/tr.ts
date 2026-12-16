@@ -46,8 +46,6 @@ export const tr = {
       walletUnavailable: "Hiçbir cüzdan açılmadı. QR kodunu tara veya ödeme bilgilerini kopyala.",
       sendExactly: "Tam olarak %{amount} gönder",
       continue: "Devam et",
-      anyTokenHint:
-        "Ethereum, Arbitrum, Optimism, Polygon veya Gnosis üzerindeki doğrulanmış herhangi bir tokeni bu adrese gönder. Ulaştığında euro veya dolara çevrilir.",
       wallet: {
         connect: "Cüzdan bağla",
         unavailable:
@@ -96,7 +94,6 @@ export const tr = {
         USDC_BASE: "Base üzerinde USDC",
         EURC_BASE: "Base üzerinde EURC",
         EVM_WALLET: "Herhangi bir token (cüzdan bağla)",
-        EVM_ANY: "Herhangi bir token (adrese gönder)",
       },
       tronRefundAddress: "TRON iade adresin",
       tronRefundHint: "İadeler için kontrolündeki bir TRON adresi kullan.",

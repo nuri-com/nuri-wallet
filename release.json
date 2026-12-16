@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_sha": "67e2a53221e3d109d8390c9fb7ae379d62162b42",
-  "release_id": "pwa-67e2a53221e3",
+  "source_sha": "4517ac5575d6ea51e15d414b934fdb97675d73fe",
+  "release_id": "pwa-4517ac5575d6",
   "app_version": "0.118.0",
   "origin": "https://app.nuri.com",
   "files": [
@@ -21,9 +21,9 @@
       "sha256": "f77529a0867d9668074a536a19e3aff8af361e72bb2ea70f012fa9dd9cac10dd"
     },
     {
-      "path": "_expo/static/js/web/index-3705e1cdac8eddeeeb9b434c82a4bd29.js",
-      "bytes": 11642037,
-      "sha256": "8dfceaa720fdcc173960091f9f0d4838b8b0ed123124db1147d6363b549b69b7"
+      "path": "_expo/static/js/web/index-61c7a71e3f1e1bcd2f21eadba57ffd55.js",
+      "bytes": 11638745,
+      "sha256": "ee00be3ae3725d75958e32a747f6b3c753403a7c59ba265466776f1590dd444a"
     },
     {
       "path": "_expo/static/js/web/index-7c99b3a15a3fd74fad33a3f9d7ae7ac9.js",
@@ -283,7 +283,7 @@
     {
       "path": "deployment.json",
       "bytes": 665,
-      "sha256": "b434f7c924b36667432918ada8b40352602ba3e80528bacf07bfe4bd2dc70475"
+      "sha256": "f73424622cb2650d2164c082e150f75f58bbe3506cf8d57d3c313444b5edc248"
     },
     {
       "path": "favicon-32.png",
@@ -318,7 +318,7 @@
     {
       "path": "index.html",
       "bytes": 11663,
-      "sha256": "8ae877cc9baa6dd0e96285cf17c43446e9d4d93fcb3e47c43a9622ffb4c80a5f"
+      "sha256": "f2fb9d50335cdb1927b66968bef98476c9c86b59f736ded59faf08d43e29f750"
     },
     {
       "path": "manifest.json",
@@ -336,9 +336,9 @@
       "sha256": "d5b82ecaf179e9b1378d3e7378441c67bd798994952ca08ed65cfd37acd28a6f"
     },
     {
-      "path": "waict/4yiS5iAzyl02XsWyglIpk7",
+      "path": "waict/_0MYZtNPgdTHl4WxqKfz9W",
       "bytes": 9282,
-      "sha256": "e32892e62033ca5d365ec5b282522993b3a84128bd1be3a318f590324ff03dc3"
+      "sha256": "ff431866d34f81d4c79785b1a8a7f3f56523f353150e9bab6c56b7814479dd69"
     }
   ]
 }

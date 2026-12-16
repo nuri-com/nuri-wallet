@@ -43,8 +43,6 @@ export const de = {
         "Keine Wallet geöffnet. Scanne den QR-Code oder kopiere die Zahlungsdaten.",
       sendExactly: "Genau %{amount} senden",
       continue: "Weiter",
-      anyTokenHint:
-        "Sende einen beliebigen verifizierten Token auf Ethereum, Arbitrum, Optimism, Polygon oder Gnosis an diese Adresse. Er wird bei Eingang in Euro oder Dollar umgewandelt.",
       wallet: {
         connect: "Wallet verbinden",
         unavailable:
@@ -93,7 +91,6 @@ export const de = {
         USDC_BASE: "USDC auf Base",
         EURC_BASE: "EURC auf Base",
         EVM_WALLET: "Beliebiger Token (Wallet verbinden)",
-        EVM_ANY: "Beliebiger Token (an Adresse senden)",
       },
       tronRefundAddress: "Deine TRON-Rückerstattungsadresse",
       tronRefundHint: "Nutze eine TRON-Adresse, die dir gehört, für Rückerstattungen.",

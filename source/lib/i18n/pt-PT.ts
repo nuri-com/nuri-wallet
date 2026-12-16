@@ -47,8 +47,6 @@ export const ptPT = {
       walletUnavailable: "Nenhuma carteira abriu. Lê o QR ou copia os dados de pagamento.",
       sendExactly: "Envia exatamente %{amount}",
       continue: "Continuar",
-      anyTokenHint:
-        "Envia para este endereço qualquer token verificado na Ethereum, Arbitrum, Optimism, Polygon ou Gnosis. É convertido em euros ou dólares quando chega.",
       wallet: {
         connect: "Ligar carteira",
         unavailable:
@@ -97,7 +95,6 @@ export const ptPT = {
         USDC_BASE: "USDC na Base",
         EURC_BASE: "EURC na Base",
         EVM_WALLET: "Qualquer token (ligar carteira)",
-        EVM_ANY: "Qualquer token (enviar para endereço)",
       },
       tronRefundAddress: "O teu endereço de reembolso TRON",
       tronRefundHint: "Usa um endereço TRON que controles para reembolsos.",

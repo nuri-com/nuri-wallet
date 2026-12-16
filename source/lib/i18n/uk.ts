@@ -46,8 +46,6 @@ export const uk = {
       walletUnavailable: "Жоден гаманець не відкрився. Відскануй QR-код або скопіюй платіжні дані.",
       sendExactly: "Надішли рівно %{amount}",
       continue: "Продовжити",
-      anyTokenHint:
-        "Надішли на цю адресу будь-який перевірений токен в Ethereum, Arbitrum, Optimism, Polygon або Gnosis. Після надходження його буде конвертовано в євро або долари.",
       wallet: {
         connect: "Під'єднати гаманець",
         unavailable:
@@ -95,7 +93,6 @@ export const uk = {
         USDC_BASE: "USDC у Base",
         EURC_BASE: "EURC у Base",
         EVM_WALLET: "Будь-який токен (під'єднати гаманець)",
-        EVM_ANY: "Будь-який токен (надіслати на адресу)",
       },
       tronRefundAddress: "Твоя адреса повернення TRON",
       tronRefundHint: "Використовуй адресу TRON, яку контролюєш, для повернень.",

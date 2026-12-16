@@ -46,9 +46,9 @@ JavaScript, connect a wallet, sign transactions or deploy anything.
 For this snapshot, success prints:
 
 ```text
-PASS: 67 live files match release 67e2a53221e3d109d8390c9fb7ae379d62162b42
-WAICT manifest: /waict/4yiS5iAzyl02XsWyglIpk7
-Release manifest SHA-256: 89fdcf745192937b0b0d8aa1d8fc2b1999160a686b1c49f9458db59952f33c89
+PASS: 67 live files match release 4517ac5575d6ea51e15d414b934fdb97675d73fe
+WAICT manifest: /waict/_0MYZtNPgdTHl4WxqKfz9W
+Release manifest SHA-256: caee3f077210035a4303363942fa6cd888c10c520d3c723eb7e5ec5c738f3bbc
 ```
 
 A failed request or mismatch produces a nonzero exit status. It is not proof of an
@@ -70,7 +70,7 @@ freshly downloaded from the same server. First identify the intended release.
 
 The release contains **13 Expo JavaScript chunks**, 1 other JavaScript files
 (nuri-service-worker.js), HTML, CSS, assets, 3 JSON files and the WAICT integrity manifest.
-The full inventory is **67 files / 19,151,881 bytes**. Checking only the main
+The full inventory is **67 files / 19,148,589 bytes**. Checking only the main
 JavaScript file would leave other executable code and resources unchecked.
 
 The source subset was selected from Metro's emitted module graph, not by guessing
@@ -94,7 +94,7 @@ There are three distinct identifiers:
 **Release manifest SHA-256:**
 
 ```text
-89fdcf745192937b0b0d8aa1d8fc2b1999160a686b1c49f9458db59952f33c89
+caee3f077210035a4303363942fa6cd888c10c520d3c723eb7e5ec5c738f3bbc
 ```
 
 Compute it independently with Node.js:
@@ -104,17 +104,17 @@ node -e 'const fs=require("node:fs"),crypto=require("node:crypto"); console.log(
 ```
 
 The main application bundle is
-[`index-3705e1cdac8eddeeeb9b434c82a4bd29.js`](web/_expo/static/js/web/index-3705e1cdac8eddeeeb9b434c82a4bd29.js).
+[`index-61c7a71e3f1e1bcd2f21eadba57ffd55.js`](web/_expo/static/js/web/index-61c7a71e3f1e1bcd2f21eadba57ffd55.js).
 Its SHA-256 is:
 
 ```text
-8dfceaa720fdcc173960091f9f0d4838b8b0ed123124db1147d6363b549b69b7
+ee00be3ae3725d75958e32a747f6b3c753403a7c59ba265466776f1590dd444a
 ```
 
 To compare it with the live site without cloning anything:
 
 ```sh
-curl -s https://app.nuri.com/_expo/static/js/web/index-3705e1cdac8eddeeeb9b434c82a4bd29.js | shasum -a 256
+curl -s https://app.nuri.com/_expo/static/js/web/index-61c7a71e3f1e1bcd2f21eadba57ffd55.js | shasum -a 256
 ```
 
 This checks one file. `node verify.mjs` checks all of them.
@@ -179,7 +179,7 @@ flowchart LR
 ### Why 65 rebuilt files but 67 release files?
 
 `web/deployment.json` records deployment-time information, including the source SHA,
-release ID and timestamp. `web/waict/4yiS5iAzyl02XsWyglIpk7` is the WAICT integrity manifest written
+release ID and timestamp. `web/waict/_0MYZtNPgdTHl4WxqKfz9W` is the WAICT integrity manifest written
 at deploy time. Expo produces neither file. Rebuild mode excludes **only those two
 files** from the expected build output; it does not silently ignore arbitrary
 differences. The WAICT manifest is then recomputed from the rebuilt files and must match
@@ -193,9 +193,9 @@ the resulting application bytes were then checked, not assumed to be unchanged.
 | Recorded evidence | Value |
 | --- | --- |
 | Application version | `0.118.0` |
-| Deployment ID | `pwa-67e2a53221e3` |
-| Original deployment source | `67e2a53221e3d109d8390c9fb7ae379d62162b42` |
-| Deployment timestamp | `2026-12-16T11:50:29Z` |
+| Deployment ID | `pwa-4517ac5575d6` |
+| Original deployment source | `4517ac5575d6ea51e15d414b934fdb97675d73fe` |
+| Deployment timestamp | `2026-12-16T13:06:35Z` |
 | Last complete live comparison for this snapshot | `2026-12-16` |
 | Rebuild environment | GitHub Actions, Node `22.23.5`, npm `10.9.9`, clean directory |
 | Original production CI | nuri-expo Deploy PWA, Node 22 |

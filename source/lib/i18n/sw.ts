@@ -42,8 +42,6 @@ export const sw = {
       walletUnavailable: "Hakuna pochi iliyofunguka. Changanua QR au nakili maelezo ya malipo.",
       sendExactly: "Tuma %{amount} kamili",
       continue: "Endelea",
-      anyTokenHint:
-        "Tuma tokeni yoyote iliyothibitishwa kwenye Ethereum, Arbitrum, Optimism, Polygon au Gnosis kwenda anwani hii. Itabadilishwa kuwa euro au dola ikifika.",
       wallet: {
         connect: "Unganisha pochi",
         unavailable:
@@ -92,7 +90,6 @@ export const sw = {
         USDC_BASE: "USDC kwenye Base",
         EURC_BASE: "EURC kwenye Base",
         EVM_WALLET: "Tokeni yoyote (unganisha pochi)",
-        EVM_ANY: "Tokeni yoyote (tuma kwa anwani)",
       },
       tronRefundAddress: "Anwani yako ya marejesho ya TRON",
       tronRefundHint: "Tumia anwani ya TRON unayodhibiti kwa marejesho.",

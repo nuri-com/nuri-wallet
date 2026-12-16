@@ -48,8 +48,6 @@ export const fr = {
         "Aucun portefeuille ne s'est ouvert. Scanne le QR code ou copie les détails du paiement.",
       sendExactly: "Envoie exactement %{amount}",
       continue: "Continuer",
-      anyTokenHint:
-        "Envoie n'importe quel token vérifié sur Ethereum, Arbitrum, Optimism, Polygon ou Gnosis à cette adresse. Il est converti en euros ou en dollars à l'arrivée.",
       wallet: {
         connect: "Connecter un portefeuille",
         unavailable:
@@ -98,7 +96,6 @@ export const fr = {
         USDC_BASE: "USDC sur Base",
         EURC_BASE: "EURC sur Base",
         EVM_WALLET: "N'importe quel token (connecter un portefeuille)",
-        EVM_ANY: "N'importe quel token (envoyer à une adresse)",
       },
       tronRefundAddress: "Ton adresse de remboursement TRON",
       tronRefundHint: "Utilise une adresse TRON que tu contrôles pour les remboursements.",
