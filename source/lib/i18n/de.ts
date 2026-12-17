@@ -426,6 +426,10 @@ export const de = {
       swiftAccountLabel: "Konto für Auslandsüberweisungen (SWIFT)",
       swiftCodeLabel: "SWIFT-Code",
       swiftReferenceLabel: "Verwendungszweck, den der Absender angeben muss",
+      railPickerLabel: "Empfangen in",
+      railSepa: "EUR (\u20AC) · SEPA",
+      railUk: "GBP (£) · UK Faster Payments",
+      railSwift: "International · SWIFT",
       ownNameDepositsOnly:
         "Der Name auf deinem Bankkonto muss genau mit dem Namen auf deinem Nuri-Konto übereinstimmen.",
       detailsError: "Kartendetails konnten nicht geladen werden. Bitte erneut versuchen.",
@@ -599,7 +603,6 @@ export const de = {
       kindInvoice: "Lightning-Rechnung",
       kindNotBitcoin: "Keine Bitcoin-Adresse und kein Lightning-Name",
       invalidUsername: "Kein gültiger Nutzername",
-      needsNetwork: "Kein Nuri-Nutzer. Schreib das Netzwerk davor, z. B. base:0x…",
     },
     WalletSendStablecoinModal: {
       recipientLabel: "Wallet-Adresse",
@@ -614,7 +617,10 @@ export const de = {
       ensNotFound: "Dieser Name f\u00fchrt zu keiner Adresse.",
       lookupFailed: "Name konnte nicht gepr\u00fcft werden. Bitte erneut versuchen.",
       addressReplaced: "Zahlung an %{paid}, die aktuelle Nuri-Adresse (nicht %{scanned}).",
+      assumedBase:
+        "Versand über Base. Stelle sicher, dass diese Adresse im Base-Netzwerk empfangen kann, sonst kann das Geld verloren gehen.",
       exceedsBalanceHint: "\u00dcbersteigt das verf\u00fcgbare Guthaben",
+      tooManyDecimals: "%{symbol} erlaubt bis zu %{decimals} Nachkommastellen",
     },
     Receive: {
       lightningLimitsNote: "Lightning hat ein Minimum und ein Maximum, festgelegt vom Swap-Dienst",
@@ -788,6 +794,8 @@ export const de = {
       shareLogsSending: "Senden\u2026",
       shareLogsSent: "Logs gesendet",
       shareLogsFailed: "Senden fehlgeschlagen",
+      whatsappDraft: "Hallo, hier ist %{handle}. Ich habe eine Frage.",
+      whatsappDraftNeutral: "Hallo, ich habe eine Frage.",
     },
     Settings: {
       payLink: "Zahlungslink",

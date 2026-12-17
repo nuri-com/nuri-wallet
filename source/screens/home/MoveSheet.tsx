@@ -83,7 +83,7 @@ import {
 import { usePreparedReview } from "../../components/send/usePreparedReview";
 import ReviewPasskeyOverlay from "../../components/send/ReviewPasskeyOverlay";
 import SwapProviderNote from "../../components/send/SwapProviderNote";
-import SwapRouteChoices from "../../components/SwapRouteChoices";
+import SwapRouteChoices, { SwapRouteToggle } from "../../components/SwapRouteChoices";
 import { swapRouteCardDetail } from "../../lib/formatting";
 import type { SwapQuote } from "../../services/swapkit/SwapContract";
 import { useMoveSwapBounds } from "./hooks/useMoveSwapBounds";
@@ -249,6 +249,8 @@ type Props = {
   presetAmount?: number;
   /** A send to someone the user named on the way in: saved as a contact once it went out. */
   saveContact?: SaveContactOffer | null;
+  /** A line over the button, e.g. that a plain 0x... is paid on Base (#2173). */
+  note?: string | null;
   /** Arkade to EURC or USDC has no route (swapkit #467): opens the Lightning to Onchain move. */
   onMoveOnchainFirst?: () => void;
 };
@@ -281,6 +283,7 @@ const MoveSheet: React.FC<Props> = ({
   exactReceive,
   presetAmount,
   saveContact,
+  note,
   onMoveOnchainFirst,
 }) => {
   // Which side the keypad is typing into. The other side shows its value small
@@ -988,6 +991,14 @@ const MoveSheet: React.FC<Props> = ({
         etaSeconds: quote.etaSeconds,
       }),
     }));
+  // The other routes, opened from the provider sentence and closed in place.
+  // Only shown or hidden: the selection, the prices and the prepared order are
+  // untouched. Held here so a fresh pricing under the open review keeps it.
+  const [routesShown, setRoutesShown] = useState(false);
+  useEffect(() => {
+    if (!quoting) setRoutesShown(false);
+  }, [quoting]);
+  const canShowRoutes = quoting && routeChoices.length > 1;
   // Carried out by a third-party swap: every priced move, and Arkade to
   // Onchain below the exit ceiling (the Lightning corridor). The exit and
   // Onchain to Arkade are no swap.
@@ -1125,6 +1136,11 @@ const MoveSheet: React.FC<Props> = ({
             {t("swap.arkadeToStableUnavailable")}
           </Text>
         ) : null}
+        {note ? (
+          <Text size="sm" muted align="center">
+            {note}
+          </Text>
+        ) : null}
         {/* Pricing: the button waits with its pending circle; the review rises once the price is in. */}
         <Button
           size="lg"
@@ -1176,8 +1192,19 @@ const MoveSheet: React.FC<Props> = ({
                 </Fragment>
               ))}
             </List>
-            {viaSwap ? <SwapProviderNote /> : null}
-            {quoting && routeChoices.length > 1 ? (
+            {viaSwap ? (
+              <SwapProviderNote
+                action={
+                  canShowRoutes && !routesShown ? (
+                    <SwapRouteToggle
+                      label={t("swap.route.showMore")}
+                      onPress={() => setRoutesShown(true)}
+                    />
+                  ) : null
+                }
+              />
+            ) : null}
+            {canShowRoutes && routesShown ? (
               <SwapRouteChoices
                 options={routeChoices}
                 selectedId={swap.selectedId}
@@ -1185,6 +1212,7 @@ const MoveSheet: React.FC<Props> = ({
                 onSelect={(id) => {
                   if (!pending) swap.selectQuote(id);
                 }}
+                onCollapse={() => setRoutesShown(false)}
               />
             ) : null}
           </View>

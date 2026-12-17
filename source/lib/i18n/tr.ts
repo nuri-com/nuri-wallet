@@ -412,6 +412,10 @@ export const tr = {
       swiftAccountLabel: "Uluslararası havaleler için hesap (SWIFT)",
       swiftCodeLabel: "SWIFT kodu",
       swiftReferenceLabel: "Gönderenin yazması gereken açıklama",
+      railPickerLabel: "Alınacak hesap",
+      railSepa: "EUR (\u20AC) · SEPA",
+      railUk: "GBP (£) · UK Faster Payments",
+      railSwift: "Uluslararası · SWIFT",
       ownNameDepositsOnly:
         "Banka hesabındaki isim, Nuri hesabındaki isimle tam olarak aynı olmalıdır.",
       detailsError: "Kart ayrıntıları yüklenemedi. Tekrar dene.",
@@ -577,7 +581,6 @@ export const tr = {
       kindInvoice: "Lightning faturası",
       kindNotBitcoin: "Bitcoin adresi veya Lightning adı değil",
       invalidUsername: "Geçerli bir kullanıcı adı değil",
-      needsNetwork: "Nuri kullanıcısı değil. Ağı başa ekle, örneğin base:0x…",
     },
     WalletSendStablecoinModal: {
       recipientLabel: "Cüzdan adresi",
@@ -591,7 +594,10 @@ export const tr = {
       ensNotFound: "Bu ad bir adrese karşılık gelmiyor.",
       lookupFailed: "Bu ad aranamadı. Tekrar dene.",
       addressReplaced: "Ödeme %{paid} adresine, Nuri'deki güncel adres (%{scanned} değil).",
+      assumedBase:
+        "Base üzerinden gönderiliyor. Bu adresin Base ağında alım yapabildiğinden emin ol, yoksa para kaybolabilir.",
       exceedsBalanceHint: "Kullanılabilir bakiyeyi aşıyor",
+      tooManyDecimals: "%{symbol} en fazla %{decimals} ondalık basamak destekler",
     },
     Receive: {
       lightningLimitsNote: "Lightning'in takas hizmetinin belirlediği bir alt ve üst sınırı var",
@@ -761,6 +767,8 @@ export const tr = {
       shareLogsSending: "Gönderiliyor…",
       shareLogsSent: "Kayıtlar gönderildi",
       shareLogsFailed: "Gönderilemedi",
+      whatsappDraft: "Merhaba, ben %{handle}. Bir sorum var.",
+      whatsappDraftNeutral: "Merhaba, bir sorum var.",
     },
     Settings: {
       payLink: "Ödeme bağlantısı",

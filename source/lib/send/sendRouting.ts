@@ -54,6 +54,9 @@ export type SendRecipient = {
    * among their addresses now: the send pays their current address instead,
    * and the send sheet names both (#1897). */
   replacedAddress?: string;
+  /** A plain 0x... of no Nuri user, paid on Base (#2173): the amount screens
+   * warn that it must be able to receive on Base. */
+  assumedBase?: string;
 };
 
 export const isSwapRoute = (

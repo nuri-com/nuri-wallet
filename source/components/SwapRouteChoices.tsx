@@ -1,17 +1,17 @@
 /**
  * The app's way of offering a priced swap's alternatives: the best one stands
- * alone, and "Show more" opens the rest.
+ * alone, and "Show more" at the end of the provider sentence opens the rest.
  *
  * The Move sheet's price list: a list that is open by default is a different
  * screen, not a variation of this one.
  *
- * Stateless about the selection (the caller owns that); the expanded/collapsed
- * state belongs to the control itself.
+ * Stateless: the caller owns the selection and whether the list is open, so
+ * opening and closing it only shows or hides it, in place.
  */
 
-import { useState, type FC } from "react";
-import { Text as RNText, StyleSheet } from "react-native";
-import { NuriIcon, Pressable, Text, View } from "@ds";
+import type { FC } from "react";
+import { Text as RNText } from "react-native";
+import { NuriIcon, NuriScope, Pressable, Text, useNuriTheme, View } from "@ds";
 import { t } from "../lib/i18n";
 
 export type SwapRouteChoice = {
@@ -28,18 +28,36 @@ type Props = {
   onSelect?: (id: string) => void;
   /** Provider limits text — only shown inside the expanded list. */
   limitsText?: string | null;
+  /** "Show less": hides the list again and nothing else. */
+  onCollapse: () => void;
 };
 
-const SwapRouteChoices: FC<Props> = ({ options, selectedId, onSelect, limitsText }) => {
-  const [showAll, setShowAll] = useState(false);
+const AccentText: FC<{ label: string; onPress: () => void }> = ({ label, onPress }) => {
+  const theme = useNuriTheme();
+  return (
+    <RNText
+      accessibilityRole="button"
+      onPress={onPress}
+      suppressHighlighting
+      style={{ color: theme.surface.solid.bg }}
+    >
+      {label}
+    </RNText>
+  );
+};
+
+/**
+ * "Show more" / "Show less" in the app's accent. Raw text so it flows inline at
+ * the end of the sentence it sits in, in that sentence's type.
+ */
+export const SwapRouteToggle: FC<{ label: string; onPress: () => void }> = (props) => (
+  <NuriScope accent="lilac">
+    <AccentText {...props} />
+  </NuriScope>
+);
+
+const SwapRouteChoices: FC<Props> = ({ options, selectedId, onSelect, limitsText, onCollapse }) => {
   if (options.length < 2) return null;
-  if (!showAll) {
-    return (
-      <Pressable onPress={() => setShowAll(true)} paddingY="xs" align="center">
-        <RNText style={styles.showMoreLink}>{t("swap.route.showMore")}</RNText>
-      </Pressable>
-    );
-  }
   return (
     <View direction="column" align="stretch" gap="sm">
       {limitsText ? (
@@ -83,19 +101,11 @@ const SwapRouteChoices: FC<Props> = ({ options, selectedId, onSelect, limitsText
           </Pressable>
         );
       })}
-      <Pressable onPress={() => setShowAll(false)} paddingY="xs" align="center">
-        <RNText style={styles.showMoreLink}>{t("swap.route.showLess")}</RNText>
-      </Pressable>
+      <Text size="sm" align="center">
+        <SwapRouteToggle label={t("swap.route.showLess")} onPress={onCollapse} />
+      </Text>
     </View>
   );
 };
-
-const styles = StyleSheet.create({
-  showMoreLink: {
-    fontSize: 17,
-    color: "#8E8E93",
-    textDecorationLine: "underline",
-  },
-});
 
 export default SwapRouteChoices;

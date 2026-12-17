@@ -1,9 +1,8 @@
 // lib/send/evmRecipientCheck.ts
-// Who may be paid at a plain `0x...` (#1783). A Nuri user is paid from any
-// balance; anyone else only at an address whose network is named (`base:0x...`),
-// at a Bitcoin address or over Lightning. A plain `0x...` (network "evm") names
-// no network, so it is paid only when it belongs to a Nuri user, asked now, and
-// then as that user. Pure: the lookups are injected.
+// Who is paid at a plain `0x...` (#1783, #2173). A plain `0x...` (network
+// "evm") names no network: when it belongs to a Nuri user, asked now, it is
+// paid as that user; anyone else's is paid on Base, and the amount screens warn
+// that the address must take Base. Pure: the lookups are injected.
 import type { Destination } from "../addressBook/contact";
 import { shortAddress } from "../formatting";
 import type { SendRecipient } from "./sendRouting";
@@ -24,6 +23,19 @@ export function paidAddressNote(
   return { scanned: shortAddress(scanned), paid: shortAddress(paid) };
 }
 
+/**
+ * Whether the send pays the plain 0x... that was taken to be on Base (#2173),
+ * so its amount screen warns. Compared case-insensitively against the address
+ * actually paid, so it holds whichever rail picked that address.
+ */
+export function paysAssumedBase(
+  assumedBase: string | null | undefined,
+  paidAddress: string,
+): boolean {
+  const assumed = assumedBase?.trim().toLowerCase() ?? "";
+  return assumed !== "" && assumed === paidAddress.trim().toLowerCase();
+}
+
 /** An EVM address with no network named. */
 export const isUnnamedEvm = (destination: Destination): boolean =>
   destination.type === "crypto" && destination.network === "evm";
@@ -37,14 +49,13 @@ export type EvmRecipientLookup = {
 };
 
 /**
- * The recipient to pay, or null when it is refused: an outside address with no
- * network named, and nothing else to pay them at. A recipient just looked up
- * by username is already current and need not come through here.
+ * The recipient to pay. A recipient just looked up by username is already
+ * current and need not come through here.
  */
 export async function checkEvmRecipient(
   recipient: SendRecipient,
   lookup: EvmRecipientLookup,
-): Promise<SendRecipient | null> {
+): Promise<SendRecipient> {
   const unnamed = recipient.destinations.filter(isUnnamedEvm);
   if (unnamed.length === 0) return recipient;
 
@@ -74,7 +85,15 @@ export async function checkEvmRecipient(
       ...(replaced ? { replacedAddress: replaced } : {}),
     };
   }
-  // Nobody's: their other addresses (Bitcoin, Lightning, a named network) stay.
-  const rest = recipient.destinations.filter((destination) => !isUnnamedEvm(destination));
-  return rest.length > 0 ? { ...recipient, destinations: rest } : null;
+  // Nobody's: paid on Base (#2173), the address unchanged. The amount screens
+  // warn that it must take Base. Every other address stays as it was.
+  return {
+    ...recipient,
+    destinations: recipient.destinations.map((destination) =>
+      destination.type === "crypto" && isUnnamedEvm(destination)
+        ? { ...destination, network: "base" }
+        : destination,
+    ),
+    assumedBase: unnamed[0].raw.trim(),
+  };
 }

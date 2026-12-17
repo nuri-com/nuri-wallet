@@ -161,8 +161,6 @@ export default function SendRecipientSheet({
   const [notFound, setNotFound] = useState(false);
   // The lookup could not be reached: retryable, and not "no such name".
   const [lookupFailed, setLookupFailed] = useState(false);
-  // A plain 0x... or ENS name of someone outside Nuri: the network must be named.
-  const [needsNetwork, setNeedsNetwork] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [recentKeys, setRecentKeys] = useState<string[]>([]);
@@ -185,7 +183,6 @@ export default function SendRecipientSheet({
     setResolving(false);
     setNotFound(false);
     setLookupFailed(false);
-    setNeedsNetwork(false);
   };
 
   // Every open starts on the front, on the form for a scanned address, or on
@@ -203,7 +200,6 @@ export default function SendRecipientSheet({
     setResolving(false);
     setNotFound(false);
     setLookupFailed(false);
-    setNeedsNetwork(false);
     setNewOpen(false);
     setMoreOpen(false);
     let cancelled = false;
@@ -299,8 +295,8 @@ export default function SendRecipientSheet({
 
   // Every recipient is checked when the step continues: a name is looked up (a
   // Nuri user is paid at the addresses their username has now, never at ones
-  // saved for them, #1770), and a plain 0x... is paid only as the Nuri user it
-  // belongs to (#1783). A name typed on a form travels with it.
+  // saved for them, #1770), and a plain 0x... is paid as the Nuri user it
+  // belongs to (#1783), else on Base (#2173). A name typed on a form travels with it.
   const lookUp = async (
     input: RecipientInput | { kind: "contact"; contact: Contact },
     typed: string,
@@ -311,7 +307,6 @@ export default function SendRecipientSheet({
     setResolving(true);
     setNotFound(false);
     setLookupFailed(false);
-    setNeedsNetwork(false);
     try {
       const lookup = evmRecipientLookup(contacts);
       let recipient: SendRecipient | null;
@@ -337,10 +332,6 @@ export default function SendRecipientSheet({
       const checked =
         input.kind === "nuri-user" ? recipient : await checkEvmRecipient(recipient, lookup);
       if (!stillCurrent()) return;
-      if (!checked) {
-        setNeedsNetwork(true);
-        return;
-      }
       finish(withName(checked, saveName));
     } catch {
       if (stillCurrent()) setLookupFailed(true);
@@ -414,17 +405,15 @@ export default function SendRecipientSheet({
         : null;
   const hint = lookupFailed
     ? t("screen.WalletSendStablecoinModal.lookupFailed")
-    : needsNetwork
-      ? t(`${K}.needsNetwork`)
-      : notFound
-        ? t(
-            mode === "nuri"
-              ? "screen.BitcoinSendScreen.errorUsernameNotFound"
-              : "screen.WalletSendStablecoinModal.ensNotFound",
-          )
-        : resolving
-          ? t("common.loading")
-          : formHint;
+    : notFound
+      ? t(
+          mode === "nuri"
+            ? "screen.BitcoinSendScreen.errorUsernameNotFound"
+            : "screen.WalletSendStablecoinModal.ensNotFound",
+        )
+      : resolving
+        ? t("common.loading")
+        : formHint;
 
   const closeButton = (
     <IconButton

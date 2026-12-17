@@ -71,19 +71,26 @@ export const formatBalance = (amount: number) => {
   return { whole, decimal };
 };
 
+/** How many digits a decimal string has after its point ("1.50" is 2, "3" is 0). */
+export const fractionDigits = (value: string): number => (value.split(".")[1] ?? "").length;
+
 /**
  * Prefill for an amount carried in by a payment QR. The exact string is what
- * gets sent; the display is capped to 2 decimals. The balance plays no part:
- * an amount above it is still shown, and the send screen blocks its CTA with
- * the over-balance hint (#1486). Clearing it left the user with an empty field
- * and no reason why.
+ * gets sent, and the field shows it as is when it fits the token's `decimals`.
+ * One with more decimals than the token has is never cut to fit: the send
+ * screen shows it whole and blocks its CTA with the precision hint, and the
+ * keypad starts from empty.
+ * The balance plays no part: an amount above it is still shown, and the send
+ * screen blocks its CTA with the over-balance hint (#1486). Clearing it left
+ * the user with an empty field and no reason why.
  */
 export const scannedAmountPrefill = (
   scanned: string | null | undefined,
+  decimals: number,
 ): { exact: string | null; display: string } => {
   const numeric = scanned != null ? Number(scanned) : 0;
   if (scanned == null || !Number.isFinite(numeric) || numeric <= 0) {
     return { exact: null, display: "" };
   }
-  return { exact: scanned, display: truncateDecimalString(scanned, 2) };
+  return { exact: scanned, display: fractionDigits(scanned) <= decimals ? scanned : "" };
 };

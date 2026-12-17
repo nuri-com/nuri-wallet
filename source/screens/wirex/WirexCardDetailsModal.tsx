@@ -2,8 +2,10 @@
 // Wirex card + bank details reveal. DS sheet with ListAction reveal rows.
 // Composition: card actions (freeze, daily spending limit) are rows under the
 // list, and the limit editor is an in-sheet sub-page with a back chevron.
-// Tabs: Card (PAN / expiry / CVV + actions) and Bank (IBAN / BIC), showing only
-// the fields that are present.
+// Tabs: Card (PAN / expiry / CVV + actions) and Bank, showing only the fields
+// that are present. Bank details are grouped per rail (EUR SEPA, GBP UK Faster
+// Payments, SWIFT) behind a select, so the fields of one rail are never read as
+// another's.
 // SECURITY: card number, expiry and CVV are drawn by Wirex's PCI SDK inside
 // its own rows (#2070) and never reach this component.
 import type React from "react";
@@ -27,6 +29,11 @@ import {
   ListSeparator,
   NuriIcon,
   Scroll,
+  SelectField,
+  SelectFieldAvatar,
+  SelectFieldChevron,
+  SelectFieldLabel,
+  SelectFieldValue,
   Text,
   Topbar,
   TopbarLeading,
@@ -34,11 +41,17 @@ import {
   TopbarTrailing,
   View,
 } from "@ds";
+import ChoiceSheet from "../../components/ChoiceSheet";
 import DsSheetHost from "../../components/DsSheetHost";
 import WirexCardSecretRows from "../../components/wirex/WirexCardSecretRows";
 import Spinner from "../../components/Spinner";
 import { t } from "../../lib/i18n";
 import { detailsSheetPage, mayRevealCardSecrets } from "../../lib/wirex/accountBlocked";
+import {
+  activeBankDetailRail,
+  type BankDetailRail,
+  bankDetailRails,
+} from "../../lib/wirex/bankDetailRails";
 import { cardTabHolderName, cardTabOffersIssueOnly } from "../../lib/wirex/cardState";
 import type { SwiftBankDetails } from "../../lib/wirex/swiftAccount";
 import { formatSortCodeInput } from "../../lib/wirex/ukPayments";
@@ -118,6 +131,13 @@ type DetailRow = {
 
 const CARD_SECRET_FIELDS = ["pan", "expiry", "cvv"] as const;
 
+const railLabel = (rail: BankDetailRail): string =>
+  rail === "sepa"
+    ? t("screen.WirexCard.railSepa")
+    : rail === "uk"
+      ? t("screen.WirexCard.railUk")
+      : t("screen.WirexCard.railSwift");
+
 const WirexCardDetailsModal: React.FC<Props> = ({
   visible,
   onClose,
@@ -150,6 +170,8 @@ const WirexCardDetailsModal: React.FC<Props> = ({
   const [requestedPage, setPage] = useState<ActivePage>("details");
   const page = detailsSheetPage(requestedPage, Boolean(isAccountBlocked));
   const [limit, setLimit] = useState<WirexCardLimit | null>(null);
+  const [pickedRail, setPickedRail] = useState<BankDetailRail | null>(null);
+  const [railPickerOpen, setRailPickerOpen] = useState(false);
 
   const loadLimit = useCallback(async () => {
     if (!wallet || !cardId) return;
@@ -164,6 +186,8 @@ const WirexCardDetailsModal: React.FC<Props> = ({
     if (visible) {
       setTab(initialTab ?? "card");
       setPage("details");
+      setPickedRail(null);
+      setRailPickerOpen(false);
       void loadLimit();
     }
   }, [visible, initialTab, loadLimit]);
@@ -205,6 +229,13 @@ const WirexCardDetailsModal: React.FC<Props> = ({
         : `${limit?.currency} ${Math.round(daily)}`
       : null;
 
+  // Only rails whose details exist; the select shows only with two or more.
+  const bankRails = useMemo(
+    () => bankDetailRails({ iban, sortCode, accountNumber, swiftBank }),
+    [iban, sortCode, accountNumber, swiftBank],
+  );
+  const activeRail = activeBankDetailRail(bankRails, pickedRail);
+
   const bankItems = useMemo(() => {
     const list: DetailRow[] = [];
     // Same name, different question: a SEPA sender has to match the holder on
@@ -219,7 +250,7 @@ const WirexCardDetailsModal: React.FC<Props> = ({
         onPress: () => void copyToClipboard(holderName),
       });
     }
-    if (iban) {
+    if (activeRail === "sepa" && iban) {
       list.push({
         key: "iban",
         icon: "bank",
@@ -229,7 +260,7 @@ const WirexCardDetailsModal: React.FC<Props> = ({
         onPress: () => void copyToClipboard(iban),
       });
     }
-    if (bic) {
+    if (activeRail === "sepa" && bic) {
       list.push({
         key: "bic",
         icon: "bank",
@@ -240,7 +271,7 @@ const WirexCardDetailsModal: React.FC<Props> = ({
       });
     }
     // A UK sender pays the UK account by sort code and account number.
-    if (sortCode && accountNumber) {
+    if (activeRail === "uk" && sortCode && accountNumber) {
       list.push({
         key: "sortCode",
         icon: "bank",
@@ -260,7 +291,7 @@ const WirexCardDetailsModal: React.FC<Props> = ({
     }
     // A sender abroad wires to the SWIFT account: its own account number and
     // SWIFT code, plus the reference Wirex needs to route it when it sets one.
-    if (swiftBank) {
+    if (activeRail === "swift" && swiftBank) {
       const currency = swiftBank.currency ? ` (${swiftBank.currency})` : "";
       list.push({
         key: "swiftAccount",
@@ -304,7 +335,7 @@ const WirexCardDetailsModal: React.FC<Props> = ({
       }
     }
     return list;
-  }, [holderName, iban, bic, sortCode, accountNumber, swiftBank]);
+  }, [activeRail, holderName, iban, bic, sortCode, accountNumber, swiftBank]);
 
   // Card actions (freeze, daily limit) live under the list as rows. They only
   // need the card id — shown even when the secrets reveal failed, so the user
@@ -553,6 +584,28 @@ const WirexCardDetailsModal: React.FC<Props> = ({
                   />
                 </View>
               ) : null}
+              {activeTab === "bank" && activeRail ? (
+                <View paddingX="lg">
+                  {bankRails.length > 1 ? (
+                    <SelectField
+                      size="md"
+                      onPress={() => setRailPickerOpen(true)}
+                      accessibilityLabel={t("screen.WirexCard.railPickerLabel")}
+                      accessibilityValue={railLabel(activeRail)}
+                    >
+                      <SelectFieldLabel>{t("screen.WirexCard.railPickerLabel")}</SelectFieldLabel>
+                      <SelectFieldAvatar name="bank" variant="solid" accent="lilac" />
+                      <SelectFieldValue>{railLabel(activeRail)}</SelectFieldValue>
+                      <SelectFieldChevron name="caret-down" />
+                    </SelectField>
+                  ) : (
+                    // One rail: nothing to pick, its label names the details below.
+                    <Text size="md" emphasis>
+                      {railLabel(activeRail)}
+                    </Text>
+                  )}
+                </View>
+              ) : null}
               {items.length ? renderRows(items) : null}
               {activeTab === "bank" && iban ? (
                 // Wirex only credits SEPA transfers sent from an account in the
@@ -650,6 +703,22 @@ const WirexCardDetailsModal: React.FC<Props> = ({
           ) : null}
         </AppFooter>
       ) : null}
+      {/* The rail list stacks over this sheet in the app's overlay. */}
+      <ChoiceSheet<BankDetailRail>
+        visible={visible && railPickerOpen && bankRails.length > 1}
+        onClose={() => setRailPickerOpen(false)}
+        title={t("screen.WirexCard.railPickerLabel")}
+        items={bankRails.map((rail) => ({
+          key: rail,
+          icon: "bank",
+          accent: "lilac",
+          label: railLabel(rail),
+        }))}
+        onSelect={(rail) => {
+          setPickedRail(rail);
+          setRailPickerOpen(false);
+        }}
+      />
     </DsSheetHost>
   );
 };

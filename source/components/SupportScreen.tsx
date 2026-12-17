@@ -1,5 +1,5 @@
 // @screen app.support
-// Support: how to reach us (WhatsApp, email) and Share logs, which sends the
+// Support: how to reach us (WhatsApp with a draft naming the user, email) and Share logs, which sends the
 // diagnostic dump to support, with the app version at the bottom. Opened app-wide over EventBus ("support:open")
 // from the support buttons, eSIM order help, a swap's or failed move's details,
 // and by App after a blocked restore at sign-in.
@@ -19,11 +19,12 @@ import {
 } from "@ds";
 import DsSheetHost from "./DsSheetHost";
 import { HeadingTop } from "./receive/ReceiveParts";
-import { SUPPORT_EMAIL, SUPPORT_WHATSAPP_NUMBER, SUPPORT_WHATSAPP_URL } from "../config/endpoints";
+import { SUPPORT_EMAIL, SUPPORT_WHATSAPP_NUMBER } from "../config/endpoints";
 import { t } from "../lib/i18n";
 import { getAppVersion } from "../lib/loadedAppVersion";
 import { getOrCreateNostrKeypair, isUsableNostrKeypair } from "../lib/nostr/nostr";
 import { SUPPORT_PUBKEY } from "../lib/nostr/supportPubkey";
+import { supportUsername, supportWhatsAppUrl } from "../lib/support/whatsappDraft";
 import { getEthereumAddress } from "../lib/secureKeyStorage";
 import { sendSupportDump } from "../services/support/SupportDumpService";
 
@@ -34,9 +35,18 @@ type ShareState = "idle" | "sending" | "sent" | "failed";
 type Props = {
   visible: boolean;
   onClose: () => void;
+  /** The signed-in account's username for the WhatsApp draft; null when none is known. */
+  username?: string | null;
+  /** Whether a wallet is open in the app now; the draft names nobody otherwise. */
+  sessionActive?: boolean;
 };
 
-export default function SupportScreen({ visible, onClose }: Props) {
+export default function SupportScreen({
+  visible,
+  onClose,
+  username = null,
+  sessionActive = false,
+}: Props) {
   const [share, setShare] = useState<ShareState>("idle");
   const sending = useRef(false);
 
@@ -89,7 +99,9 @@ export default function SupportScreen({ visible, onClose }: Props) {
           <List>
             <ListAction
               accessibilityLabel={`${t(`${K}.whatsapp`)}, ${SUPPORT_WHATSAPP_NUMBER}`}
-              onPress={() => void Linking.openURL(SUPPORT_WHATSAPP_URL)}
+              onPress={() =>
+                void Linking.openURL(supportWhatsAppUrl(supportUsername(username, sessionActive)))
+              }
             >
               <ListActionText>{t(`${K}.whatsapp`)}</ListActionText>
               <ListActionTextMuted>{SUPPORT_WHATSAPP_NUMBER}</ListActionTextMuted>

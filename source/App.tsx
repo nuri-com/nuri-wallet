@@ -2217,7 +2217,12 @@ function WalletApp() {
             ) : null}
           </DsView>
 
-          <SupportScreen visible={supportVisible} onClose={handleCloseSupport} />
+          <SupportScreen
+            visible={supportVisible}
+            onClose={handleCloseSupport}
+            username={lockScreenUsername}
+            sessionActive={isSignedInWithPRF && !targetedPasskeyUsername}
+          />
 
           {DEBUG_UI_ENABLED && DebugModal ? (
             <DebugModal

@@ -85,6 +85,8 @@ export type WalletSendStablecoinProps = {
   /** The plain 0x... scanned or saved for `person` that their username no
    * longer has (#1897). Shown with the paid address when it differs from it. */
   replacedAddress?: string | null;
+  /** A plain 0x... of no Nuri user, paid on Base (#2173): warned when it is the address paid. */
+  assumedBase?: string | null;
   /** Every balance that can pay this recipient, for the "From" picker. */
   balanceOptions?: SendBalanceOption[];
   /** The balance this screen pays from. */

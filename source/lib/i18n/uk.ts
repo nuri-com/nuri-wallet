@@ -416,6 +416,10 @@ export const uk = {
       swiftAccountLabel: "Рахунок для міжнародних переказів (SWIFT)",
       swiftCodeLabel: "Код SWIFT",
       swiftReferenceLabel: "Призначення платежу, яке має вказати відправник",
+      railPickerLabel: "Отримувати в",
+      railSepa: "EUR (\u20AC) · SEPA",
+      railUk: "GBP (£) · UK Faster Payments",
+      railSwift: "Міжнародні · SWIFT",
       ownNameDepositsOnly:
         "Ім'я на вашому банківському рахунку має точно збігатися з ім'ям у вашому акаунті Nuri.",
       detailsError: "Не вдалося завантажити деталі картки. Спробуй ще раз.",
@@ -580,7 +584,6 @@ export const uk = {
       kindInvoice: "Рахунок Lightning",
       kindNotBitcoin: "Це не адреса Bitcoin і не ім'я Lightning",
       invalidUsername: "Недійсний нікнейм",
-      needsNetwork: "Це не користувач Nuri. Додайте мережу на початку, наприклад base:0x…",
     },
     WalletSendStablecoinModal: {
       recipientLabel: "Адреса гаманця",
@@ -594,7 +597,10 @@ export const uk = {
       ensNotFound: "Це ім'я не вказує на жодну адресу.",
       lookupFailed: "Не вдалося знайти це ім'я. Спробуй ще раз.",
       addressReplaced: "Оплата на %{paid}, поточну адресу в Nuri (не %{scanned}).",
+      assumedBase:
+        "Надсилання в мережі Base. Переконайтеся, що ця адреса може отримувати в мережі Base, інакше кошти можуть бути втрачені.",
       exceedsBalanceHint: "Перевищує доступний баланс",
+      tooManyDecimals: "%{symbol} підтримує не більше %{decimals} знаків після коми",
     },
     Receive: {
       lightningLimitsNote: "Lightning має мінімум і максимум, які встановлює сервіс обміну",
@@ -764,6 +770,8 @@ export const uk = {
       shareLogsSending: "Надсилаємо…",
       shareLogsSent: "Логи надіслано",
       shareLogsFailed: "Не вдалося надіслати",
+      whatsappDraft: "Вітаю, це %{handle}. У мене є запитання.",
+      whatsappDraftNeutral: "Вітаю, у мене є запитання.",
     },
     Settings: {
       payLink: "Платіжне посилання",

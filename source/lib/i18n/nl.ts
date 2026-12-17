@@ -421,6 +421,10 @@ export const nl = {
       swiftAccountLabel: "Rekening voor internationale overboekingen (SWIFT)",
       swiftCodeLabel: "SWIFT-code",
       swiftReferenceLabel: "Kenmerk dat de afzender moet vermelden",
+      railPickerLabel: "Ontvangen in",
+      railSepa: "EUR (\u20AC) · SEPA",
+      railUk: "GBP (£) · UK Faster Payments",
+      railSwift: "Internationaal · SWIFT",
       ownNameDepositsOnly:
         "De naam op je bankrekening moet precies overeenkomen met de naam op je Nuri-account.",
       detailsError: "Kaartgegevens konden niet worden geladen. Probeer het opnieuw.",
@@ -590,7 +594,6 @@ export const nl = {
       kindInvoice: "Lightning-factuur",
       kindNotBitcoin: "Geen Bitcoin-adres of Lightning-naam",
       invalidUsername: "Geen geldige gebruikersnaam",
-      needsNetwork: "Geen Nuri-gebruiker. Zet het netwerk ervoor, zoals base:0x…",
     },
     WalletSendStablecoinModal: {
       recipientLabel: "Wallet-adres",
@@ -604,7 +607,10 @@ export const nl = {
       ensNotFound: "Die naam verwijst niet naar een adres.",
       lookupFailed: "Die naam kon niet worden opgezocht. Probeer het opnieuw.",
       addressReplaced: "Betaling aan %{paid}, het huidige Nuri-adres (niet %{scanned}).",
+      assumedBase:
+        "Verzenden via Base. Zorg dat dit adres op het Base-netwerk kan ontvangen, anders kan het geld verloren gaan.",
       exceedsBalanceHint: "Hoger dan het beschikbare saldo",
+      tooManyDecimals: "%{symbol} ondersteunt maximaal %{decimals} decimalen",
     },
     Receive: {
       lightningLimitsNote: "Lightning heeft een minimum en een maximum, bepaald door de swapdienst",
@@ -775,6 +781,8 @@ export const nl = {
       shareLogsSending: "Versturen…",
       shareLogsSent: "Logs verstuurd",
       shareLogsFailed: "Versturen mislukt",
+      whatsappDraft: "Hallo, met %{handle}. Ik heb een vraag.",
+      whatsappDraftNeutral: "Hallo, ik heb een vraag.",
     },
     Settings: {
       payLink: "Betaallink",

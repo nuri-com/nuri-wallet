@@ -13,11 +13,12 @@ import SendFromRow from "../../../components/send/SendFromRow";
 import { BASE_EURC } from "../../../config/network";
 import { STABLECOIN_MIN_SEND_AMOUNT } from "../../../config/constants";
 import { t } from "../../../lib/i18n";
-import { paidAddressNote } from "../../../lib/send/evmRecipientCheck";
+import { paidAddressNote, paysAssumedBase } from "../../../lib/send/evmRecipientCheck";
 import { evmDestination } from "../../../lib/addressBook/nuriContacts";
 import { rememberNuriPayment } from "../../../services/addressBook/nuriContactSync";
 import { isValidEvmAddress } from "../../../lib/validation";
-import { scannedAmountPrefill } from "../../../lib/amounts";
+import { fractionDigits, scannedAmountPrefill } from "../../../lib/amounts";
+import { formatFiat } from "../../../lib/currency/displayFiat";
 import { useFiatAmountInput } from "../../../lib/useFiatAmountInput";
 import { sendTokenOnBase } from "../../../services/base/BaseTokenTransferService";
 import { type ReviewConsent, isReviewConsentExpired } from "../../../services/auth/reviewConsent";
@@ -51,16 +52,28 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   onSuccess,
   person,
   replacedAddress,
+  assumedBase,
   balanceOptions,
   balance,
   onPickBalance,
   saveContact,
 }) => {
-  const { amount, setAmount, handleChangeText, parsedAmount, exceedsBalance, isBelowMinimum } =
-    useFiatAmountInput({
-      maxAmount: maxStablecoinAvailable,
-      minAmount: STABLECOIN_MIN_SEND_AMOUNT,
-    });
+  // The field holds as many decimals as the token has (6 for USDC/EURC), so an
+  // exact token amount can be typed, not only cents (#2174).
+  const tokenDecimals = token?.decimals ?? BASE_EURC.decimals;
+  const {
+    amount,
+    setAmount,
+    handleChangeText,
+    parsedAmount,
+    exceedsBalance,
+    isBelowMinimum,
+    tooPrecise,
+  } = useFiatAmountInput({
+    maxAmount: maxStablecoinAvailable,
+    minAmount: STABLECOIN_MIN_SEND_AMOUNT,
+    decimals: tokenDecimals,
+  });
   const [isRequesting, setIsRequesting] = useState(false);
   // A failed transfer used to only reach console.warn: the spinner stopped and
   // the user was left unable to tell "sent", "failed" and "still going" apart
@@ -79,15 +92,20 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   const recipient = (prefilledAddress ?? "").trim();
   // A short screen compacts the keypad before it scrolls.
   const keypadFit = useKeypadFit();
-  // Exact scanned amount (full token precision). The input DISPLAYS at most
-  // 2 decimals, but this exact string is what gets sent — display-capped,
-  // never rounded or truncated in the background. Cleared the moment the
-  // user edits the field: a manual entry is its own intent.
+  // Exact scanned amount, as the QR wrote it. This exact string is what is
+  // shown, reviewed and sent, never rounded or truncated in the background.
+  // Cleared the moment the user edits the field: a manual entry is its own
+  // intent.
   const [exactScannedAmount, setExactScannedAmount] = useState<string | null>(null);
   const amountEditable = !isRequesting;
-  // The scan keeps full precision, so it can top the balance by less than the
-  // 2-decimal display shows (scanned 1.004, held 1.00). Checked on the exact
-  // string so the CTA blocks there too.
+  // The one string the figure shows, the review states and the transfer signs
+  // (parseUnits gets it untouched, trailing dot stripped).
+  const shownAmount = exactScannedAmount ?? amount;
+  const sendAmount = shownAmount.replace(/\.$/, "");
+  // More decimals than the token has cannot be sent as asked (parseUnits would
+  // round them), so it blocks the CTA instead of being cut to fit.
+  const amountTooPrecise = fractionDigits(sendAmount) > tokenDecimals;
+  // Checked on the exact scan string so the CTA blocks on it too.
   const scannedExceedsBalance =
     exactScannedAmount != null &&
     maxStablecoinAvailable != null &&
@@ -105,12 +123,12 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
     // A scanned amount is always kept, even above the balance (#1486): the
     // field shows what the QR asked for and the CTA stays blocked with the
     // "exceeds balance" hint, instead of silently emptying the field.
-    const prefill = scannedAmountPrefill(prefilledAmount);
+    const prefill = scannedAmountPrefill(prefilledAmount, tokenDecimals);
     setExactScannedAmount(prefill.exact);
     setAmount(prefill.display);
     // No balance dependency: the prefill no longer depends on it, and a balance
     // refresh must not reset the recipient or an amount the user edited.
-  }, [visible, prefilledAmount, setAmount]);
+  }, [visible, prefilledAmount, setAmount, tokenDecimals]);
 
   const validAddress = useMemo(() => isValidEvmAddress(recipient), [recipient]);
   const acceptsSavedDestination = useMemo(
@@ -163,6 +181,10 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
       console.log("[WalletSendStablecoinModal] Amount below minimum");
       return;
     }
+    if (amountTooPrecise) {
+      console.log("[WalletSendStablecoinModal] Amount has more decimals than the token");
+      return;
+    }
     if (scannedExceedsBalance) {
       console.log("[WalletSendStablecoinModal] Exact scanned amount exceeds balance");
       return;
@@ -185,16 +207,12 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
       Keyboard.dismiss();
     } catch {}
     try {
-      // The exact scan string (full precision) wins over the displayed,
-      // 2-decimal-capped field; manual input is used as typed. parseUnits gets
-      // the string untouched (trailing dot stripped).
-      const sendAmount = (exactScannedAmount ?? amount).replace(/\.$/, "");
       const sentAmount = parsedAmount;
       const { hash: txHash, confirmed } = await sendTokenOnBase({
         toAddress: addr as `0x${string}`,
         amount: sendAmount,
         tokenAddress: token?.address ?? BASE_EURC.address,
-        tokenDecimals: token?.decimals ?? BASE_EURC.decimals,
+        tokenDecimals,
         // Never waits for the receipt: once the wallet signed and the
         // transfer is broadcast, the review lets go and the app may be
         // closed. The in-flight row carries it (a reverted one takes the
@@ -266,7 +284,12 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   };
 
   const isCtaDisabled =
-    isRequesting || !validAddress || parsedAmount <= 0 || overBalance || isBelowMinimum;
+    isRequesting ||
+    !validAddress ||
+    parsedAmount <= 0 ||
+    overBalance ||
+    isBelowMinimum ||
+    amountTooPrecise;
 
   // The token decides the code: a USDC send must not render "EUR". No token is
   // the euro send (BASE_EURC), stated in the currency it moves — never the
@@ -278,6 +301,7 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   );
   const sourceFlag = token?.code === "USD" ? USD_FLAG : EUR_FLAG;
   const currencyGlyph = token?.code === "USD" ? "$" : "\u20ac";
+  const fiatCode = token?.code === "USD" ? ("USD" as const) : ("EUR" as const);
   const recipientPerson =
     person ??
     (savedRecipient
@@ -287,6 +311,8 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   // for it. Compared here against the address actually paid, so the note holds
   // whatever picked it. Neutral: a user's Safe and EOA are both theirs.
   const replacedNote = paidAddressNote(replacedAddress, recipient);
+  // #2173: a plain 0x... of no Nuri user is paid on Base; say so before the review.
+  const baseWarning = paysAssumedBase(assumedBase, recipient);
   const sendToHeader = sendHeader({
     person: recipientPerson,
     identifier: recipient || null,
@@ -303,7 +329,11 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
       // The address itself, unless a handle names it.
       address: sendToHeader.detail?.startsWith("@") ? null : recipient || null,
     },
-    send: { text: `${currencyGlyph} ${exactScannedAmount ?? parsedAmount.toFixed(2)}` },
+    // The exact token amount that is signed, with its fiat value after it.
+    send: {
+      text: `${sendAmount} ${stableCode}`,
+      suffix: `\u2248 ${formatFiat(Number(sendAmount), fiatCode, { style: "glyph" })}`,
+    },
     receive: "same",
   };
   const closeButton = (
@@ -328,6 +358,15 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   const amountHint =
     !overBalance && recipient.length > 0 && !validAddress
       ? t("screen.WalletSendStablecoinModal.invalidAddressError")
+      : null;
+  // A digit past the token's decimals is refused, and a scan with more is
+  // blocked: either way the screen says why.
+  const precisionHint =
+    tooPrecise || amountTooPrecise
+      ? t("screen.WalletSendStablecoinModal.tooManyDecimals", {
+          symbol: stableCode,
+          decimals: tokenDecimals,
+        })
       : null;
 
   // A failed attempt only relabels the CTA: still the same button, still the
@@ -362,7 +401,7 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   handleSendRef.current = handleSend;
   const prepared = usePreparedReview({
     active: reviewShown && !isCtaDisabled,
-    subject: `${recipient.trim()}|${amount}|${token?.code ?? "EUR"}`,
+    subject: `${recipient.trim()}|${sendAmount}|${token?.code ?? "EUR"}`,
     start: (consent) => handleSendRef.current(consent),
     onGiveUp: () => setReviewOpen(false),
   });
@@ -393,13 +432,18 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
                 {t("screen.WalletSendStablecoinModal.addressReplaced", replacedNote)}
               </Text>
             ) : null}
+            {baseWarning ? (
+              <Text size="sm" muted align="center">
+                {t("screen.WalletSendStablecoinModal.assumedBase")}
+              </Text>
+            ) : null}
 
             {
               // The figure and which balance pays (operation.html 1).
               <SendAmountHero
                 onSpare={keypadFit.onSpare}
-                figure={`${currencyGlyph} ${amount || "0.00"}`}
-                figureA11y={`${amount || "0"} ${stableCode}`}
+                figure={`${currencyGlyph} ${shownAmount || "0.00"}`}
+                figureA11y={`${shownAmount || "0"} ${stableCode}`}
                 from={
                   <SendFromRow
                     options={balanceOptions}
@@ -409,7 +453,13 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
                     onPick={onPickBalance}
                   />
                 }
-                message={amountHint ? { text: amountHint, tone: "info" } : null}
+                message={
+                  precisionHint
+                    ? { text: precisionHint, tone: "alert" }
+                    : amountHint
+                      ? { text: amountHint, tone: "info" }
+                      : null
+                }
               />
             }
 

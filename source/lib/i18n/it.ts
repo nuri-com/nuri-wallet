@@ -418,6 +418,10 @@ export const it = {
       swiftAccountLabel: "Conto per bonifici internazionali (SWIFT)",
       swiftCodeLabel: "Codice SWIFT",
       swiftReferenceLabel: "Causale che il mittente deve indicare",
+      railPickerLabel: "Ricevi in",
+      railSepa: "EUR (\u20AC) · SEPA",
+      railUk: "GBP (£) · UK Faster Payments",
+      railSwift: "Internazionale · SWIFT",
       ownNameDepositsOnly:
         "Il nome sul tuo conto bancario deve corrispondere esattamente al nome sul tuo account Nuri.",
       detailsError: "Impossibile caricare i dettagli della carta. Riprova.",
@@ -587,7 +591,6 @@ export const it = {
       kindInvoice: "Fattura Lightning",
       kindNotBitcoin: "Non è un indirizzo Bitcoin né un nome Lightning",
       invalidUsername: "Username non valido",
-      needsNetwork: "Non è un utente Nuri. Aggiungi la rete davanti, come base:0x…",
     },
     WalletSendStablecoinModal: {
       recipientLabel: "Indirizzo del wallet",
@@ -601,7 +604,10 @@ export const it = {
       ensNotFound: "Quel nome non corrisponde a nessun indirizzo.",
       lookupFailed: "Impossibile cercare quel nome. Riprova.",
       addressReplaced: "Pagamento a %{paid}, il suo indirizzo Nuri attuale (non %{scanned}).",
+      assumedBase:
+        "Invio su Base. Assicurati che questo indirizzo possa ricevere sulla rete Base, o i fondi potrebbero andare persi.",
       exceedsBalanceHint: "Supera il saldo disponibile",
+      tooManyDecimals: "%{symbol} supporta al massimo %{decimals} decimali",
     },
     Receive: {
       lightningLimitsNote: "Lightning ha un minimo e un massimo, fissati dal servizio di swap",
@@ -772,6 +778,8 @@ export const it = {
       shareLogsSending: "Invio…",
       shareLogsSent: "Log inviati",
       shareLogsFailed: "Invio non riuscito",
+      whatsappDraft: "Ciao, sono %{handle}. Ho una domanda.",
+      whatsappDraftNeutral: "Ciao, ho una domanda.",
     },
     Settings: {
       payLink: "Link di pagamento",

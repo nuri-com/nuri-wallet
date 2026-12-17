@@ -1,11 +1,14 @@
 // components/send/SwapProviderNote.tsx
 // The note under a swap's review rows (#2115): the swap is carried out by a
 // third-party provider, not by Nuri. An information mark and one muted line.
+import type { ReactNode } from "react";
 import { View as RNView, StyleSheet } from "react-native";
 import { NuriIcon, Text, useNuriTheme, View } from "@ds";
 import { t } from "../../lib/i18n";
 
-export default function SwapProviderNote() {
+// `action` ends the sentence inline (the route list's "Show more"); the line
+// then wraps instead of cutting it off.
+export default function SwapProviderNote({ action }: { action?: ReactNode }) {
   const theme = useNuriTheme();
   return (
     <View direction="row" align="center" justify="center" gap="xs" paddingX="md">
@@ -14,9 +17,15 @@ export default function SwapProviderNote() {
       <RNView style={styles.infoMark}>
         <NuriIcon name="warning-circle" color={theme.text.muted} dimension={14} />
       </RNView>
-      <Text size="sm" muted flow="truncate" lines={1}>
-        {t("swap.route.thirdParty")}
-      </Text>
+      {action ? (
+        <Text size="sm" muted align="center">
+          {t("swap.route.thirdParty")} {action}
+        </Text>
+      ) : (
+        <Text size="sm" muted flow="truncate" lines={1}>
+          {t("swap.route.thirdParty")}
+        </Text>
+      )}
     </View>
   );
 }

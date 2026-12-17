@@ -26,8 +26,9 @@ export const evm = (raw: string): Destination => ({
   asset: "ANY",
 });
 // An address whose network the input named (`base:0x...`, `arb1:0x...`):
-// payable whoever owns it. A plain `0x...` (network "evm") names no network and
-// is paid only when it belongs to a Nuri user (#1783, lib/send/evmRecipientCheck).
+// payable whoever owns it. A plain `0x...` (network "evm") names no network: it
+// is paid as the Nuri user it belongs to, else on Base with a warning (#1783,
+// #2173, lib/send/evmRecipientCheck).
 export const namedEvm = (raw: string, network: string): Destination => ({
   type: "crypto",
   raw,

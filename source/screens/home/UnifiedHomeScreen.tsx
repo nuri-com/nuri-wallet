@@ -147,7 +147,7 @@ import type { SendBalanceOption } from "../../components/send/SendFromRow";
 import { useAddressBookContacts } from "../../components/AddressBookSuggestions";
 import { contactAvatar } from "../../lib/addressBook/petAvatar";
 import type { Contact, Destination } from "../../lib/addressBook/contact";
-import { checkEvmRecipient } from "../../lib/send/evmRecipientCheck";
+import { checkEvmRecipient, paysAssumedBase } from "../../lib/send/evmRecipientCheck";
 import { sendHeader } from "../../lib/send/sendHeader";
 import { isCompleteInvoice, scannedSend } from "../../lib/send/scannedSend";
 import { SCAN_STAYS_OPEN } from "../../components/qrScanHold";
@@ -1246,19 +1246,16 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
       ...recipientFromDestinations(sendContacts, input.destinations, exact),
       ...(input.amountSats ? { amountSats: input.amountSats } : {}),
       ...(input.amountStable ? { amountStable: input.amountStable } : {}),
+      ...(input.assumedBase ? { assumedBase: input.assumedBase } : {}),
     };
   };
 
-  // The recipient a send may pay (#1783): a plain 0x... only as the Nuri user
-  // it belongs to, otherwise it must name its network. A message when refused.
-  // The recipient step runs the same check itself before routeSend.
+  // The recipient a send pays (#1783): a plain 0x... as the Nuri user it
+  // belongs to, otherwise on Base with a warning (#2173). A message when the
+  // lookup fails. The recipient step runs the same check itself before routeSend.
   const checkSendRecipient = async (input: SendRecipient): Promise<SendRecipient | string> => {
     try {
-      const checked = await checkEvmRecipient(
-        nameSendRecipient(input),
-        evmRecipientLookup(sendContacts),
-      );
-      return checked ?? t("screen.SendRecipientSheet.needsNetwork");
+      return await checkEvmRecipient(nameSendRecipient(input), evmRecipientLookup(sendContacts));
     } catch {
       return t("screen.WalletSendStablecoinModal.lookupFailed");
     }
@@ -2914,6 +2911,12 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         homeValue={moveHomeValue}
         {...(sendSwap?.exactReceive !== undefined ? { exactReceive: sendSwap.exactReceive } : {})}
         saveContact={sendSwap ? saveContactOffer : null}
+        // A plain 0x... taken to be on Base (#2173): warned before the review.
+        note={
+          sendSwap && paysAssumedBase(sendSwap.recipient.assumedBase, sendSwap.address)
+            ? t("screen.WalletSendStablecoinModal.assumedBase")
+            : null
+        }
         fromKey={swapFrom}
         toKey={swapTo}
         // Any source may be picked: the destination stays when the new pair is
@@ -3596,6 +3599,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         maxStablecoinAvailable={sendTokenRail === "dollar" ? (usdcBalance ?? 0) : walletEur}
         person={send?.recipient.person ?? null}
         replacedAddress={send?.recipient.replacedAddress ?? null}
+        assumedBase={send?.recipient.assumedBase ?? null}
         balanceOptions={send ? sendBalanceOptions(send.recipient) : undefined}
         balance={sendTokenRail}
         onPickBalance={switchSendBalance}

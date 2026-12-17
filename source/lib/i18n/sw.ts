@@ -418,6 +418,10 @@ export const sw = {
       swiftAccountLabel: "Akaunti ya uhamisho wa kimataifa (SWIFT)",
       swiftCodeLabel: "Msimbo wa SWIFT",
       swiftReferenceLabel: "Kumbukumbu ambayo mtumaji lazima aweke",
+      railPickerLabel: "Pokea kwa",
+      railSepa: "EUR (\u20AC) · SEPA",
+      railUk: "GBP (£) · UK Faster Payments",
+      railSwift: "Kimataifa · SWIFT",
       ownNameDepositsOnly:
         "Jina kwenye akaunti yako ya benki lazima lilingane kabisa na jina kwenye akaunti yako ya Nuri.",
       detailsError: "Imeshindwa kupakia maelezo ya kadi. Jaribu tena.",
@@ -582,7 +586,6 @@ export const sw = {
       kindInvoice: "Ankara ya Lightning",
       kindNotBitcoin: "Si anwani ya Bitcoin wala jina la Lightning",
       invalidUsername: "Jina la mtumiaji si sahihi",
-      needsNetwork: "Si mtumiaji wa Nuri. Ongeza mtandao mbele, kama base:0x…",
     },
     WalletSendStablecoinModal: {
       recipientLabel: "Anwani ya pochi",
@@ -597,7 +600,10 @@ export const sw = {
       ensNotFound: "Jina hilo haliendani na anwani yoyote.",
       lookupFailed: "Imeshindwa kutafuta jina hilo. Jaribu tena.",
       addressReplaced: "Unalipa %{paid}, anwani yake ya sasa kwenye Nuri (si %{scanned}).",
+      assumedBase:
+        "Inatuma kwenye Base. Hakikisha anwani hii inaweza kupokea kwenye mtandao wa Base, la sivyo pesa zinaweza kupotea.",
       exceedsBalanceHint: "Inazidi salio lililopo",
+      tooManyDecimals: "%{symbol} inaruhusu hadi desimali %{decimals}",
     },
     Receive: {
       lightningLimitsNote:
@@ -769,6 +775,8 @@ export const sw = {
       shareLogsSending: "Inatuma\u2026",
       shareLogsSent: "Kumbukumbu zimetumwa",
       shareLogsFailed: "Kutuma kumeshindwa",
+      whatsappDraft: "Habari, mimi ni %{handle}. Nina swali.",
+      whatsappDraftNeutral: "Habari, nina swali.",
     },
     Settings: {
       payLink: "Kiungo cha malipo",
