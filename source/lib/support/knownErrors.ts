@@ -106,6 +106,13 @@ const KNOWN_ERRORS: readonly Entry[] = [
     matches: has(/database is locked|SQLITE_BUSY|Error code 5\b/i),
   },
   {
+    // A Bitcoin network read (Esplora) got no usable answer (#2156): ahead of
+    // the generic rate-limit, offline and timeout entries it also matches.
+    code: "bitcoin_network",
+    explanation: "The app could not reach the Bitcoin network, so nothing was sent.",
+    matches: has(/BitcoinNetworkError/),
+  },
+  {
     code: "rate_limited",
     explanation: "The server was busy and asked the app to wait, so the request did not finish.",
     matches: has(/\b429\b|too many requests|rate[ -]?limit|cloudflare_1015/i),

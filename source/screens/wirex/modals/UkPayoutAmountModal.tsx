@@ -22,7 +22,9 @@ import {
   samePayoutDebit,
 } from "../../../lib/wirex/payoutReview";
 import { formatSortCodeInput } from "../../../lib/wirex/ukPayments";
+import { applyWirexPayoutDebit } from "../../../services/wirex/payoutOptimisticDebit";
 import { startSepaInFlight } from "../../../services/money/announce";
+import { emitTransactionsRefresh } from "../../../services/money/historyRefresh";
 import { startMovePill } from "../../../services/wallet/CardTransferPill";
 import { UK_TRANSFER_UNCONFIRMED_CODE } from "../../../lib/wirex/ukPendingTransfer";
 import {
@@ -218,8 +220,16 @@ const UkPayoutAmountModal: React.FC<Props> = ({
           amount: quote.debitAmount,
           fiat: isPayoutCurrencyToken(priced.token, "USD") ? "USD" : "EUR",
         }).catch(() => {});
+        // Off the card balance now, fee included; a failed transfer gives it back.
+        void applyWirexPayoutDebit({
+          transferId: transfer.transferId,
+          amount: quote.debitAmount,
+          token: priced.token,
+        }).catch(() => {});
       }
       startMovePill().settleByRows(transfer.transferId);
+      // The history reads the bank again (#2192), even when the sheet moved on.
+      emitTransactionsRefresh();
       if (current()) onSuccess();
     } catch (error) {
       // Back on the amount, saying so. Never log account or amount details.

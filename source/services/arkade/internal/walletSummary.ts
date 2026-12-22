@@ -54,7 +54,12 @@ import { readArkadeRenewalEligibleVtxos } from "./vtxoRenewalEligibility";
 import { dropUnconfirmedVtxos, type VtxoConfirmingIndexer } from "./vtxoReconciliation";
 import { getCurrentArkadeWalletCacheKey, getOrCreateWallet } from "./walletCache";
 import { readBoardingUtxosShared, resetBoardingUtxoCache } from "./boardingUtxoCache";
-import { isTransientWalletSummaryErrorMessage } from "./walletSummaryErrors";
+import {
+  isRateLimitErrorMessage,
+  isTransientWalletSummaryErrorMessage,
+  servesFromWalletSummaryBackoff,
+} from "./walletSummaryErrors";
+import { createFreshReadCoalescer } from "../../../lib/balance/freshReadCoalescer";
 import { emitArkadeWalletSummaryLoaded } from "./walletSummaryEvents";
 
 export const ARKADE_WALLET_SUMMARY_BALANCE_TIMEOUT_MS = 8_000;
@@ -91,7 +96,9 @@ let lastWalletSummaryRateLimitAtMs = 0;
 let latestWalletSummaryStage = "idle";
 let latestWalletSummaryStageAtMs = 0;
 let walletSummaryCacheKey: string | null = null;
-let walletSummaryExportInFlight: Promise<ArkadeWalletSummary> | null = null;
+// Whether the failure that armed the backoff was a rate limit (vs a timeout).
+let lastWalletSummaryBackoffRateLimited = false;
+const walletSummaryExports = createFreshReadCoalescer<ArkadeWalletSummary>();
 let walletSummaryExportInFlightStartedAtMs = 0;
 
 type ArkadeWalletWithPendingRecovery = {
@@ -324,9 +331,10 @@ function clearWalletSummaryMemory(): void {
   lastWalletSummarySuccessAtMs = 0;
   lastWalletSummaryInflightAtMs = 0;
   lastWalletSummaryRateLimitAtMs = 0;
+  lastWalletSummaryBackoffRateLimited = false;
   latestWalletSummaryStage = "idle";
   latestWalletSummaryStageAtMs = 0;
-  walletSummaryExportInFlight = null;
+  walletSummaryExports.reset();
   walletSummaryExportInFlightStartedAtMs = 0;
   lastRegisteredBoardingAddress = null;
   // The boarding UTXO cache is keyed by wallet, but a wipe here means a reset or
@@ -386,6 +394,11 @@ export function getLastWalletSummaryRateLimitAtMs(): number {
 
 export function setLastWalletSummaryRateLimitAtMs(value: number): void {
   lastWalletSummaryRateLimitAtMs = value;
+}
+
+function armWalletSummaryBackoff(errorText: string): void {
+  lastWalletSummaryRateLimitAtMs = Date.now();
+  lastWalletSummaryBackoffRateLimited = isRateLimitErrorMessage(errorText);
 }
 
 export function resetArkadeWalletSummaryCache(): void {
@@ -765,9 +778,7 @@ export async function loadArkadeWalletSummary(
         durMs: Date.now() - boardingUtxosStartedAtMs,
         err: truncateForLog(errorText, 120),
       });
-      if (transientFailure) {
-        lastWalletSummaryRateLimitAtMs = Date.now();
-      }
+      if (transientFailure) armWalletSummaryBackoff(errorText);
       // Non-fatal: a boarding/L1 failure must NOT reject the whole summary and
       // wipe an otherwise-good VTXO balance. Surface a sentinel and let the
       // carry-forward below preserve the last-known boarding bucket.
@@ -1152,9 +1163,7 @@ async function runArkadeWalletSummaryExport(
     const errorText = error instanceof Error ? error.message : String(error || "unknown");
     const validationFailure = isArkadeWalletValidationError(errorText);
     const transientFailure = !validationFailure && isTransientWalletSummaryErrorMessage(errorText);
-    if (transientFailure) {
-      lastWalletSummaryRateLimitAtMs = Date.now();
-    }
+    if (transientFailure) armWalletSummaryBackoff(errorText);
     // Prefer the last non-zero summary; fall back to the last cached one (even
     // zero) — a stale-but-real snapshot beats failing the refresh outright.
     const staleFallbackSummary = lastGoodWalletSummary ?? cachedWalletSummary;
@@ -1207,26 +1216,16 @@ export async function getArkadeWalletSummary(
 ): Promise<ArkadeWalletSummary> {
   ensureWalletSummaryCacheKey();
   const startedAtMs = Date.now();
+  const forceFresh = options?.forceFresh === true;
   // Backoff guard: if a recent call failed with a transient network/timeout
   // error, skip the network round-trip and return the last known-good summary.
-  const lastRateLimitAtMs = lastWalletSummaryRateLimitAtMs;
-  const sinceRateLimitMs = startedAtMs - lastRateLimitAtMs;
+  const backedOff = walletSummaryFromBackoff(startedAtMs, forceFresh);
+  if (backedOff) return backedOff;
   const lastGood = lastGoodWalletSummary;
-  if (
-    lastRateLimitAtMs > 0 &&
-    sinceRateLimitMs < WALLET_SUMMARY_RATE_LIMIT_BACKOFF_MS &&
-    lastGood
-  ) {
-    logWalletSummaryStep("rate_limit_skip", {
-      sinceRateLimitMs,
-      backoffMs: WALLET_SUMMARY_RATE_LIMIT_BACKOFF_MS,
-    });
-    return { ...lastGood };
-  }
 
-  if (walletSummaryExportInFlight) {
+  if (walletSummaryExports.current()) {
     const inFlightAgeMs = startedAtMs - walletSummaryExportInFlightStartedAtMs;
-    if (!options?.forceFresh && lastGood) {
+    if (!forceFresh && lastGood) {
       logWalletSummaryStep("export_inflight_skip", {
         inFlightAgeMs,
         fallback: 1,
@@ -1234,23 +1233,44 @@ export async function getArkadeWalletSummary(
       });
       return { ...lastGood };
     }
-    logWalletSummaryStep("export_inflight_join", {
+    // A forced call never takes the export already running: it started before
+    // whatever this caller knows changed, so it waits for one that starts after.
+    logWalletSummaryStep(forceFresh ? "export_inflight_follow_up" : "export_inflight_join", {
       inFlightAgeMs,
       fallback: 0,
-      expected_next: "share_active_wallet_summary",
+      expected_next: forceFresh ? "fresh_export_after_active" : "share_active_wallet_summary",
     });
-    return walletSummaryExportInFlight;
   }
 
-  const run = runArkadeWalletSummaryExport(options, startedAtMs);
-  walletSummaryExportInFlight = run;
-  walletSummaryExportInFlightStartedAtMs = startedAtMs;
-  try {
-    return await run;
-  } finally {
-    if (walletSummaryExportInFlight === run) {
-      walletSummaryExportInFlight = null;
-      walletSummaryExportInFlightStartedAtMs = 0;
-    }
+  return walletSummaryExports.run(() => {
+    // A follow-up starts later than its caller: a rate limit the earlier export
+    // hit in the meantime still holds it off.
+    const runStartedAtMs = Date.now();
+    const held = walletSummaryFromBackoff(runStartedAtMs, forceFresh);
+    if (held) return Promise.resolve(held);
+    walletSummaryExportInFlightStartedAtMs = runStartedAtMs;
+    return runArkadeWalletSummaryExport(options, runStartedAtMs);
+  }, forceFresh);
+}
+
+// The last good summary when the backoff window covers this call, else null.
+function walletSummaryFromBackoff(nowMs: number, forceFresh: boolean): ArkadeWalletSummary | null {
+  const lastGood = lastGoodWalletSummary;
+  if (!lastGood || lastWalletSummaryRateLimitAtMs <= 0) return null;
+  const sinceRateLimitMs = nowMs - lastWalletSummaryRateLimitAtMs;
+  if (
+    !servesFromWalletSummaryBackoff({
+      sinceFailureMs: sinceRateLimitMs,
+      backoffMs: WALLET_SUMMARY_RATE_LIMIT_BACKOFF_MS,
+      rateLimited: lastWalletSummaryBackoffRateLimited,
+      forceFresh,
+    })
+  ) {
+    return null;
   }
+  logWalletSummaryStep("rate_limit_skip", {
+    sinceRateLimitMs,
+    backoffMs: WALLET_SUMMARY_RATE_LIMIT_BACKOFF_MS,
+  });
+  return { ...lastGood };
 }

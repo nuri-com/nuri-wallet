@@ -19,10 +19,12 @@ import { EURC_BASE_TOKEN } from "../swapkit/SwapKitStableAssets";
 import { BALANCE_CACHE_KEYS, getCachedBalance, setCachedBalance } from "./BalanceCacheService";
 import { createForegroundPoller, type ForegroundPoller } from "../app/ForegroundPoller";
 import { getNetworkStatus } from "../app/NetworkStatusService";
+import { createFreshReadCoalescer } from "../../lib/balance/freshReadCoalescer";
 import {
   addOptimisticMove,
   anchorTarget,
   decideAnchoredBalance,
+  rebaseAnchorOnIncoming,
   dropOptimisticMove,
   type OptimisticAnchor,
 } from "../../lib/balance/optimisticAnchor";
@@ -53,7 +55,7 @@ class WalletBalanceStore {
   private readonly listeners = new Set<(snapshot: WalletBalanceSnapshot) => void>();
   private poller: ForegroundPoller | null = null;
   private unsubscribe: Array<() => void> = [];
-  private inFlight: Promise<void> | null = null;
+  private readonly reads = createFreshReadCoalescer<void>();
   // Bumped by reset() so a read started under the previous identity cannot
   // publish or cache its result into the new session.
   private generation = 0;
@@ -136,9 +138,13 @@ class WalletBalanceStore {
    * decided in decideAnchoredBalance.
    */
   private withOptimisticBalance(live: number): number {
-    const anchor = this.optimisticAnchor;
-    if (!anchor) return live;
-    if (decideAnchoredBalance(anchor, live, Date.now()) === "accept") {
+    const held = this.optimisticAnchor;
+    if (!held) return live;
+    const now = Date.now();
+    // Money that arrived during a pending debit moves the anchor, not the screen.
+    const anchor = rebaseAnchorOnIncoming(held, live, now);
+    this.optimisticAnchor = anchor;
+    if (decideAnchoredBalance(anchor, live, now) === "accept") {
       this.optimisticAnchor = null;
       return live;
     }
@@ -187,7 +193,7 @@ class WalletBalanceStore {
       intervalMs: WALLET_POLL_INTERVAL_MS,
       canTick: () => !getNetworkStatus().isWaitingForNetwork,
       tick: () => {
-        void this.refresh();
+        void this.refresh("poll");
       },
     });
     this.poller.start();
@@ -207,7 +213,7 @@ class WalletBalanceStore {
   /** Sign-out / relogin to a different wallet: the balance is identity-scoped. */
   reset(): void {
     this.generation += 1;
-    this.inFlight = null;
+    this.reads.reset();
     this.optimisticAnchor = null;
     this.creditHandlesByMoveId.clear();
     this.snapshot = INITIAL_SNAPSHOT;
@@ -246,15 +252,12 @@ class WalletBalanceStore {
   /**
    * Read the live EURC balance. Coalesced: the poll, a `wallet:refresh` and a
    * foreground return otherwise fan out into parallel RPC reads for one figure.
+   * Only a poll may join a read already running; any other refresh follows a
+   * payment, and a read that started before it would return the old figure.
    * A failed read keeps the last known balance rather than blanking it.
    */
-  refresh(): Promise<void> {
-    if (this.inFlight) return this.inFlight;
-    const run = this.readBalance().finally(() => {
-      if (this.inFlight === run) this.inFlight = null;
-    });
-    this.inFlight = run;
-    return run;
+  refresh(reason: "poll" | "event" = "event"): Promise<void> {
+    return this.reads.run(() => this.readBalance(), reason !== "poll");
   }
 
   private async readBalance(): Promise<void> {

@@ -68,6 +68,12 @@ async function scanBroadcastRows(): Promise<void> {
     // optimistic debit to take back, and that listener lives elsewhere.
     try {
       EventBus.emit("wallet:transferSettled", { txHash: hash, reverted: outcome === "reverted" });
+      // Mined either way: the balance can be read as it now stands.
+      EventBus.emit("wallet:refresh");
+    } catch {}
+    // The history lists the mined transfer (or drops the reverted one).
+    try {
+      EventBus.emit("transactions:refresh");
     } catch {}
   }
 }

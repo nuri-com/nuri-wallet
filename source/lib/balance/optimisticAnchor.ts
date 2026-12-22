@@ -105,6 +105,26 @@ export type AnchorDecision =
   /** Keep showing the anchored figure; this read proves nothing. */
   | "hold";
 
+/**
+ * A read ABOVE the baseline while only debits are outstanding. No pending debit
+ * can raise the balance, so money arrived, and holding the promised figure hid
+ * that payment for the whole hold. The anchor moves its baseline to the read
+ * and keeps every outstanding move, so the screen shows the new money minus
+ * what is still on its way out. Run before decideAnchoredBalance.
+ *
+ * A read that has the debit AND an incoming payment in it looks the same; it
+ * shows the debit once more until a lower read settles it or the hold expires.
+ */
+export function rebaseAnchorOnIncoming(
+  anchor: OptimisticAnchor,
+  liveBalance: number,
+  now: number,
+): OptimisticAnchor {
+  if (now > anchor.expiresAt || !Number.isFinite(liveBalance)) return anchor;
+  if (anchor.moves.length === 0 || anchor.moves.some((move) => move.delta > 0)) return anchor;
+  return liveBalance > anchor.baseline ? { ...anchor, baseline: liveBalance } : anchor;
+}
+
 export function decideAnchoredBalance(
   anchor: OptimisticAnchor,
   liveBalance: number,

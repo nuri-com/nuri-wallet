@@ -26,6 +26,7 @@ import { usePreparedReview } from "../../../components/send/usePreparedReview";
 import { isUserCancelledAuth } from "../../../lib/support/isUserCancelledAuth";
 import { EventBus } from "../../../services/events/AppEventBusService";
 import { startSendInFlight } from "../../../services/money/announce";
+import { emitTransactionsRefresh } from "../../../services/money/historyRefresh";
 
 import type { WalletSendStablecoinProps } from "../../../types/wallet";
 import { useAddressBookContacts } from "../../../components/AddressBookSuggestions";
@@ -237,6 +238,9 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
           setTimeout(() => EventBus.emit("transactions:refresh"), 4000);
         } catch {}
       } else {
+        // Broadcast, not mined yet: the history still reads again, so the
+        // send shows as soon as a scan lists it (#2192).
+        emitTransactionsRefresh();
         try {
           EventBus.emit("wallet:pendingTransfer", {
             amountFiat: sentAmount,
@@ -248,6 +252,9 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
             source: "base-mainnet",
             createdAt: new Date().toISOString(),
           });
+          // Broadcast is enough to re-read: the balance store holds the
+          // optimistic debit until the chain agrees.
+          EventBus.emit("wallet:refresh");
         } catch {}
       }
 
@@ -401,6 +408,7 @@ const WalletSendStablecoinModal: React.FC<Props> = ({
   handleSendRef.current = handleSend;
   const prepared = usePreparedReview({
     active: reviewShown && !isCtaDisabled,
+    shown: reviewShown,
     subject: `${recipient.trim()}|${sendAmount}|${token?.code ?? "EUR"}`,
     start: (consent) => handleSendRef.current(consent),
     onGiveUp: () => setReviewOpen(false),

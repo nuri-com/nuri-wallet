@@ -115,6 +115,7 @@ export const uk = {
       targetedClaim: "Отримати passkey %{username}",
       targetedCheckFailed: "Не вдалося перевірити ім'я користувача. Перезавантаж, щоб повторити.",
       passkeyError: "Ваш passkey не відкрився. Торкніться ще раз, щоб повторити.",
+      openSettings: "Відкрити Параметри",
       restoreBlockedSupportMessage:
         "Привіт, у мене не виходить увійти з passkey з попередньої версії застосунку. Схоже, цей гаманець не можна тут відновити. Можете допомогти?",
       restoreKeyMismatchSupportMessage:
@@ -168,6 +169,8 @@ export const uk = {
       minimumSatsLabel: "Мінімум %{amount} sats",
       maximumSatsLabel: "Максимум %{amount} sats",
       maxAvailableLabel: "Доступно максимум %{amount}",
+      lightningShortfall: "На Bitcoin Lightning бракує %{amount} sats",
+      moveToLightning: "Перемістити %{amount} sats на Bitcoin Lightning",
       errorInvoiceAmountMissing: "У цьому рахунку не вказано суму",
       errorNotLightningLink: "Це посилання не можна оплатити біткоїном",
       ctaConfirmWithFee: "Підтвердити BTC %{total} з комісією",
@@ -367,6 +370,10 @@ export const uk = {
       previousWalletNotRemoved:
         "Попередній гаманець ще не вдалося видалити з цього пристрою. Перезапусти застосунок і спробуй ще раз.",
       biometricSetupMessage: "Увімкни біометрію та спробуй ще раз",
+      biometricSettingsMessage:
+        "Увімкни Face ID або Touch ID і дозволь Nuri використовувати їх у Параметрах, потім спробуй ще раз.",
+      walletKeyWriteUnconfirmedMessage:
+        "Твій телефон не підтвердив збереження ключів гаманця. Спробуй ще раз.",
       passkeyPrfUnsupportedMessage:
         "Твій менеджер паролів не може розблокувати гаманець цим passkey. Спробуй іншого постачальника passkey, наприклад 1Password, вбудовану зв'язку ключів пристрою або Google Password Manager на Android 14+.",
       lockScreenSetupMessage: "Налаштуй код пристрою (блокування екрана) та спробуй ще раз",
@@ -420,9 +427,11 @@ export const uk = {
       railSepa: "EUR (\u20AC) · SEPA",
       railUk: "GBP (£) · UK Faster Payments",
       railSwift: "Міжнародні · SWIFT",
-      ownNameDepositsOnly:
-        "Ім'я на вашому банківському рахунку має точно збігатися з ім'ям у вашому акаунті Nuri.",
+      ownNameOnlySepa: "Платежі SEPA на цей рахунок мають надходити з рахунку на твоє ім'я.",
+      ownNameOnlyUk:
+        "Платежі UK Faster Payments на цей рахунок мають надходити з рахунку на твоє ім'я.",
       detailsError: "Не вдалося завантажити деталі картки. Спробуй ще раз.",
+      showCardDetails: "Показати дані картки",
       actionError: "Не вдалося оновити картку. Спробуй ще раз.",
       frozenRevealHint: "Розморозь картку, щоб побачити її деталі.",
       frozenAlert: "Твою картку заморожено",
@@ -629,8 +638,7 @@ export const uk = {
       payLinkQrHint: "Для камери телефона, не для біткоїн-гаманця",
       link: "Посилання",
       fromBank: "З вашого банку",
-      fromBankHint: "Рахунок на ваше ім'я",
-      bankNoteTitle: "Лише з рахунку на ваше ім'я",
+      fromBankHint: "IBAN і банківські реквізити",
       bankNoteLands: "Гроші надходять у VISA & IBAN.",
     },
     BankCardPage: {
@@ -644,6 +652,7 @@ export const uk = {
       supportA11yLabel: "Чат з підтримкою",
       settingsA11yLabel: "Налаштування",
       nuriBalance: "Баланс Nuri",
+      allBalances: "Усі баланси: %{amount}",
       bankAndCard: "VISA & IBAN",
       manage: "Керувати",
       continue: "Продовжити",
@@ -653,6 +662,7 @@ export const uk = {
       groupCardBanking: "Visa та банкінг",
       railEuro: "Євро",
       railDollar: "Долар",
+      cashCanBecome: "%{amount} можна перетворити на %{currency}",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
       railIban: "IBAN",
@@ -976,6 +986,15 @@ export const uk = {
       verbSwitch: "Перейти",
       findingRoute: "Шукаємо маршрут…",
       verbMove: "Перемістити",
+      bitcoinNetworkUnreachable: "Не вдалося зʼєднатися з мережею Bitcoin. Нічого не надіслано.",
+      prepareTimedOut: "Не вдалося підготувати цей обмін. Нічого не надіслано.",
+      switchWithCard: "%{wallet} у гаманці та %{card} на картці стануть приблизно %{target}.",
+      switchCardOnly: "%{card} на картці стануть приблизно %{target}.",
+      movingFromCard: "Переказуємо гроші з картки…",
+      balanceUnread: "Не вдалося прочитати баланс. Нічого не переміщено.",
+      cardMoneyLate: "Гроші з картки ще не надійшли. Нічого не обміняно.",
+      onlyAvailable: "Доступно лише %{value}",
+      useAmount: "Використати %{value}",
     },
   },
   modal: {

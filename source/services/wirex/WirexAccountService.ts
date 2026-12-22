@@ -17,6 +17,11 @@ import {
 import { wirexService } from "./WirexService";
 import { type SwiftBankDetails, swiftBankDetails } from "../../lib/wirex/swiftAccount";
 import { shouldOpenUkAccount, ukBankDetails } from "../../lib/wirex/ukPayments";
+import {
+  NO_OWN_NAME_ONLY_RAILS,
+  type OwnNameOnlyRails,
+  ownNameOnlyRails,
+} from "../../lib/wirex/inboundThirdParty";
 import { fxRateService } from "../pricing/FxRateService";
 import {
   BALANCE_CACHE_KEYS,
@@ -39,9 +44,11 @@ import {
   addOptimisticMove,
   anchorTarget,
   decideAnchoredBalance,
+  rebaseAnchorOnIncoming,
   dropOptimisticMove,
   type OptimisticAnchor,
 } from "../../lib/balance/optimisticAnchor";
+import { createFreshReadCoalescer } from "../../lib/balance/freshReadCoalescer";
 
 type WirexStatus = Awaited<ReturnType<typeof wirexService.getStatus>>;
 
@@ -271,6 +278,9 @@ export interface WirexCardSnapshot {
   // /status carries no profile at all). Wirex stores no middle name, so this IS
   // the full legal name a checkout should be given.
   holderName: string | null;
+  // Rails whose third-party inbound capability Wirex reports as not active,
+  // read with the name. Absent or false shows no sender notice.
+  ownNameOnly?: OwnNameOnlyRails;
   // /status listed cards and every one of them is Closed. This is the account
   // deliberately having no usable card — not the incomplete response an empty
   // card list can also be, which is why the two cannot share a shape.
@@ -464,7 +474,11 @@ function mergeReusesCachedDetails(previous: WirexCardSnapshot, next: WirexCardSn
 // The KYC'd name never changes for a wallet, so it is read once and kept for the
 // process. It lives on a DIFFERENT route than /status (the physical-eligibility
 // proxy of Wirex GET /api/v2/user), which is why it is not simply part of load().
-let holderNameCache: { wallet: string; name: string | null } | null = null;
+let holderNameCache: {
+  wallet: string;
+  name: string | null;
+  ownNameOnly: OwnNameOnlyRails;
+} | null = null;
 
 // Wallets asked to open their UK account in this run of the app. Opening is
 // Wirex's to finish; asking again on every poll would only repeat the request.
@@ -602,7 +616,7 @@ class WirexAccountService {
   private bankDetailsPollTimer: ReturnType<typeof setTimeout> | null = null;
   private balanceRetryAttempt = 0;
   private balanceRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  private loadInFlight: Promise<WirexCardSnapshot | null> | null = null;
+  private readonly loads = createFreshReadCoalescer<WirexCardSnapshot | null>();
   // Every optimistic move still waiting for the ledger, oldest first. A list
   // rather than a single hold: a card→wallet debit and a wallet→card credit can
   // overlap, and collapsing them into one hold made a stale read satisfy the
@@ -894,8 +908,8 @@ class WirexAccountService {
    * Silent and non-silent share the same chain deliberately: the two differ only
    * in whether the screen shows a revalidating state, which is applied here
    * before joining. A foreground refresh arriving over a running silent poll
-   * therefore still flips the screen's flag immediately, but reuses the request
-   * already in flight instead of racing it.
+   * therefore still flips the screen's flag immediately, and never races the
+   * request already in flight: a forced one queues one follow-up after it.
    */
   private runLoad(
     force: boolean,
@@ -908,15 +922,10 @@ class WirexAccountService {
     // expose the registration CTA while that account is still being fetched.
     const generation = this.stateGeneration;
     if (visible) this.beginVisibleRevalidate();
-    const started =
-      this.loadInFlight ??
-      (() => {
-        const run = this.load(force, options).finally(() => {
-          if (this.loadInFlight === run) this.loadInFlight = null;
-        });
-        this.loadInFlight = run;
-        return run;
-      })();
+    // A forced load follows something that changed the account (a transfer, an
+    // issued card), so it waits for a read that starts after it instead of
+    // joining one that began before.
+    const started = this.loads.run(() => this.load(force, options), force);
     // A silent load's no-wallet and getStatus-failure paths skip every visible
     // state update by design. When a foreground request joined one, the flag it
     // set here would then never be cleared and the screen would sit in loading
@@ -938,8 +947,8 @@ class WirexAccountService {
     // The base every projection is built from, refreshed by every read that got
     // one — including the reads that settle the anchor below.
     if (next.balancesByFiat) this.liveBalancesByFiat = next.balancesByFiat;
-    const anchor = this.optimisticAnchor;
-    if (!anchor) {
+    const held = this.optimisticAnchor;
+    if (!held) {
       this.optimisticFiatMoves.clear();
       return next;
     }
@@ -949,9 +958,13 @@ class WirexAccountService {
       this.optimisticFiatMoves.clear();
       return next;
     }
+    const now = Date.now();
+    // Money that arrived during a pending debit moves the anchor, not the screen.
+    const anchor = rebaseAnchorOnIncoming(held, live, now);
+    this.optimisticAnchor = anchor;
     // Which reads count as settlement — and, crucially, which do not — is
     // decided in decideAnchoredBalance.
-    if (decideAnchoredBalance(anchor, live, Date.now()) === "accept") {
+    if (decideAnchoredBalance(anchor, live, now) === "accept") {
       this.optimisticAnchor = null;
       this.optimisticFiatMoves.clear();
       return next;
@@ -1065,7 +1078,7 @@ class WirexAccountService {
     // the next mount starts a fresh one instead of joining it, and invalidate any
     // bootstrap still awaiting the Keychain so it cannot publish that wallet's
     // snapshot into the new session.
-    this.loadInFlight = null;
+    this.loads.reset();
     this.optimisticAnchor = null;
     this.optimisticFiatMoves.clear();
     this.liveBalancesByFiat = null;
@@ -1339,6 +1352,8 @@ class WirexAccountService {
       allCardsClosed,
       // From the cache; the fetch below fills it in and patches the snapshot.
       holderName: holderNameCache?.wallet === wallet ? holderNameCache.name : null,
+      ownNameOnly:
+        holderNameCache?.wallet === wallet ? holderNameCache.ownNameOnly : NO_OWN_NAME_ONLY_RAILS,
       isAccountBlocked: status.isAccountBlocked,
       ukBank: ukBankDetails(bankAccounts),
       swiftBank: swiftBankDetails(bankAccounts),
@@ -1465,8 +1480,8 @@ class WirexAccountService {
   }
 
   /**
-   * A status read that is guaranteed to have STARTED after this call. runLoad
-   * joins whatever is already in flight, which is right for polling and wrong
+   * A status read that is guaranteed to have STARTED after this call. Joining
+   * whatever is already in flight is right for polling and wrong
    * for reconciling a card action: a read that began before the request cannot
    * observe what the request changed, so joining it would report "nothing
    * happened" for an issuance that in fact succeeded.
@@ -1477,10 +1492,10 @@ class WirexAccountService {
    * tell "no card appeared" from "could not find out".
    */
   private async readStatusAfresh(): Promise<boolean> {
-    for (let attempt = 0; attempt < 3 && this.loadInFlight; attempt += 1) {
-      await this.loadInFlight.catch(() => {});
+    for (let attempt = 0; attempt < 3 && this.loads.current(); attempt += 1) {
+      await this.loads.current()?.catch(() => {});
     }
-    if (this.loadInFlight) return false;
+    if (this.loads.current()) return false;
     // The returned snapshot is the proof: a silent load whose /status read failed
     // — or whose result belonged to a session that has since been torn down —
     // resolves null instead of throwing, and that is not an answer either.
@@ -1615,9 +1630,16 @@ class WirexAccountService {
     this.holderNameInFlight = true;
     try {
       const eligibility = await wirexService.getUser(wallet);
-      holderNameCache = { wallet, name: eligibility.holderName };
-      if (this.snapshot.wallet === wallet && this.snapshot.holderName !== eligibility.holderName) {
-        this.snapshot = { ...this.snapshot, holderName: eligibility.holderName };
+      const ownNameOnly = ownNameOnlyRails(eligibility.capabilities);
+      holderNameCache = { wallet, name: eligibility.holderName, ownNameOnly };
+      const prev = this.snapshot.ownNameOnly ?? NO_OWN_NAME_ONLY_RAILS;
+      if (
+        this.snapshot.wallet === wallet &&
+        (this.snapshot.holderName !== eligibility.holderName ||
+          prev.sepa !== ownNameOnly.sepa ||
+          prev.uk !== ownNameOnly.uk)
+      ) {
+        this.snapshot = { ...this.snapshot, holderName: eligibility.holderName, ownNameOnly };
         this.emit();
       }
     } catch {

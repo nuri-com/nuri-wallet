@@ -7,7 +7,10 @@
 // Shown at once from the copies the activity sheets keep on the device, then
 // each history fills in as its read answers. Read when a contact opens and kept
 // while the address book is open, so browsing contacts does not read every
-// history again; at most once a minute.
+// history again; at most once a minute. A payment's refresh (`load({ force })`)
+// always reads again, after the read in flight when there is one (#2192). The
+// bank history is read again on its own when the bank account or a read
+// session becomes ready, on a bank push, and after a failed read, a few times.
 // Never a passkey or Face ID prompt: the bank history reads only with a read
 // session already cached, and nothing here signs. A history that could not be
 // read in full (no session, offline, a failed page) keeps the rows it did read,
@@ -46,7 +49,13 @@ import {
 import { walletService } from "../../services/bitcoin/WalletService";
 import { useSwapLegs } from "../../services/swapkit/swapActivity";
 import { wirexAccountService } from "../../services/wirex/WirexAccountService";
-import { wirexService } from "../../services/wirex/WirexService";
+import {
+  WIREX_NO_READ_SESSION_ERROR,
+  WIREX_READ_SESSION_MINTED_EVENT,
+  wirexService,
+} from "../../services/wirex/WirexService";
+import { EventBus } from "../../services/events/AppEventBusService";
+import { onAppForegroundEnter } from "../../services/app/ForegroundPoller";
 import type { WalletTransactionRow } from "../../types/wallet";
 import { homeCurrencyService } from "../../lib/currency/HomeCurrencyService";
 import {
@@ -67,6 +76,8 @@ import {
 } from "../../services/money/inFlightRows";
 import { getSwapKitV2StatusMessage } from "../../services/swapkit/SwapKitV2PendingTracker";
 import {
+  bankRetryDelay,
+  keepKnownRows,
   keepRows,
   cachedBitcoinHistory,
   readAllPagesKept,
@@ -74,6 +85,12 @@ import {
   readCashHistory,
   withRailKeys,
 } from "../../services/addressBook/contactActivityReads";
+import {
+  createHistoryReadQueue,
+  type HistoryLoad,
+  type HistoryReadQueue,
+  type HistoryScope,
+} from "../../services/addressBook/historyReadQueue";
 
 /** A Cash history: Euro is the EUR wallet, Dollar the USD one. */
 export type CashRail = "wallet" | "dollar";
@@ -104,10 +121,21 @@ type Read = {
     musig2: string;
   } | null;
   bank: ActivityItem[];
+  /** The Cash or Bitcoin histories could not be read in full. */
   failed: boolean;
+  /** The bank history could not be read in full. */
+  bankFailed: boolean;
 };
 
-const EMPTY: Read = { evm: null, euro: [], dollar: [], bitcoin: null, bank: [], failed: false };
+const EMPTY: Read = {
+  evm: null,
+  euro: [],
+  dollar: [],
+  bitcoin: null,
+  bank: [],
+  failed: false,
+  bankFailed: false,
+};
 const FRESH_MS = 60_000;
 
 async function readCash(fiat: "EUR" | "USD") {
@@ -183,17 +211,19 @@ const BANK_PAGE_SIZE = 100;
 /**
  * Every page of the bank history, with the read session already cached only:
  * opening a contact never asks for Face ID. No session, or a page that fails,
- * keeps what was read and says the history is incomplete.
+ * keeps what was read and says the history is incomplete. `retry` says a
+ * later try may succeed on its own; an account still loading, or no session,
+ * is read again when it is ready instead.
  */
 async function readBank(onSendAgain?: (counterparty: WirexBankCounterparty) => void) {
   const account = wirexAccountService.getSnapshot();
   // Still loading, or its last read failed: nothing is known about the account.
   if (account.loading || (account.error !== null && account.error !== "no_wallet")) {
-    return { rows: [] as ActivityItem[], failed: true };
+    return { rows: [] as ActivityItem[], failed: true, retry: false };
   }
   const wallet = account.wallet;
   if (!wallet || !account.isApproved || !isWirexBankReady(account)) {
-    return { rows: [] as ActivityItem[], failed: false };
+    return { rows: [] as ActivityItem[], failed: false, retry: false };
   }
   const read = await readAllPagesKept<WirexActivityItem>(
     (page) =>
@@ -210,13 +240,28 @@ async function readBank(onSendAgain?: (counterparty: WirexBankCounterparty) => v
     onSendAgain,
     homeCurrencyService.getHomeCurrency(),
   );
-  return { rows, failed: !read.complete };
+  const noSession =
+    read.error instanceof Error && read.error.message === WIREX_NO_READ_SESSION_ERROR;
+  return { rows, failed: !read.complete, retry: !read.complete && !noSession };
+}
+
+/** What the bank history's next read depends on: it reads again when this changes. */
+function bankReadiness(): string {
+  const account = wirexAccountService.getSnapshot();
+  if (account.loading) return "loading";
+  return [
+    account.error ?? "",
+    account.wallet ?? "",
+    account.isApproved ? 1 : 0,
+    isWirexBankReady(account) ? 1 : 0,
+  ].join(":");
 }
 
 /**
  * Every row a contact's page can pick from, kept while `active` (the address
- * book is open). `load()` reads when the rows are older than a minute; call it
- * when a contact opens (`contactOpen`).
+ * book is open). `load()` reads when the rows are older than a minute or were
+ * not read in full; call it when a contact opens (`contactOpen`).
+ * `load({ force: true })` always reads again (a payment moved money).
  */
 export function useContactActivity(
   active: boolean,
@@ -225,41 +270,75 @@ export function useContactActivity(
 ) {
   const [read, setRead] = useState<Read>(EMPTY);
   const [loading, setLoading] = useState(false);
-  const loadedAt = useRef(0);
   // Which read owns the state: closing the address book drops a read in flight.
   const generation = useRef(0);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
+  // A failed bank read is tried again a few times (BANK_RETRY_MS).
+  const bankRetry = useRef<{ attempt: number; timer: ReturnType<typeof setTimeout> | null }>({
+    attempt: 0,
+    timer: null,
+  });
+  const queueRef = useRef<HistoryReadQueue | null>(null);
 
-  useEffect(() => {
-    if (active) return;
-    generation.current++;
-    loadedAt.current = 0;
-    setRead(EMPTY);
-    setLoading(false);
-  }, [active]);
+  const clearBankRetry = useCallback(() => {
+    const retry = bankRetry.current;
+    if (retry.timer) clearTimeout(retry.timer);
+    retry.timer = null;
+  }, []);
 
   // Rows show at once from the copies the activity sheets keep on the device,
   // then each history replaces its own rows as its read answers: the page never
   // waits for the slowest history.
-  const load = useCallback(() => {
-    if (!active || loading || Date.now() - loadedAt.current < FRESH_MS) return;
-    const gen = ++generation.current;
-    const current = () => gen === generation.current;
-    const update = (change: (prev: Read) => Read) => {
-      if (current()) setRead(change);
-    };
-    setLoading(true);
-    void (async () => {
-      // The device copy only fills a history this open has not read yet: rows
-      // an earlier contact's read found are newer than it and stay.
-      const cached = await readCached().catch((): Partial<Read> => ({}));
-      update((prev) => seedFromCache(prev, cached));
+  const run = useCallback(
+    async (scope: HistoryScope): Promise<{ complete: boolean }> => {
+      const gen = generation.current;
+      const current = () => gen === generation.current;
+      const update = (change: (prev: Read) => Read) => {
+        if (current()) setRead(change);
+      };
       let incomplete = false;
+      let bankIncomplete = false;
       const settle = <T>(promise: Promise<T>, apply: (value: T) => void) =>
         promise.then(apply, () => {
           incomplete = true;
         });
+      const bank = settle(
+        readBank((counterparty) => handlersRef.current.onSendAgainBank?.(counterparty)).catch(
+          () => ({ rows: [] as ActivityItem[], failed: true, retry: true }),
+        ),
+        (r) => {
+          bankIncomplete = r.failed;
+          // A page that failed keeps the bank rows already known.
+          update((prev) => ({ ...prev, bank: keepKnownRows(prev.bank, r.rows, !r.failed) }));
+          if (!current()) return;
+          const retry = bankRetry.current;
+          if (!r.failed) {
+            retry.attempt = 0;
+            clearBankRetry();
+            return;
+          }
+          if (!r.retry || retry.timer) return;
+          const wait = bankRetryDelay(retry.attempt);
+          if (wait === null) return;
+          retry.attempt += 1;
+          retry.timer = setTimeout(() => {
+            retry.timer = null;
+            if (current()) void queueRef.current?.load({ force: true, scope: "bank" });
+          }, wait);
+        },
+      );
+      if (scope === "bank") {
+        await bank;
+        if (current()) update((prev) => ({ ...prev, bankFailed: bankIncomplete }));
+        return { complete: !bankIncomplete };
+      }
+      // The device copy only fills a history this open has not read yet: rows
+      // an earlier contact's read found are newer than it and stay.
+      const cached = await readCached().catch((): Partial<Read> => ({}));
+      update((prev) => seedFromCache(prev, cached));
       await Promise.all([
         settle(readCash("EUR"), (r) => {
           incomplete ||= r.failed;
@@ -290,21 +369,73 @@ export function useContactActivity(
             },
           }));
         }),
-        settle(
-          readBank((counterparty) => handlersRef.current.onSendAgainBank?.(counterparty)),
-          (r) => {
-            incomplete ||= r.failed;
-            update((prev) => ({ ...prev, bank: keepRows(prev.bank, r.rows, !r.failed) }));
-          },
-        ),
+        bank,
       ]);
-      if (!current()) return;
+      update((prev) => ({ ...prev, failed: incomplete, bankFailed: bankIncomplete }));
       // An incomplete read is not kept as fresh: the next contact reads again.
-      loadedAt.current = incomplete ? 0 : Date.now();
-      update((prev) => ({ ...prev, failed: incomplete }));
-      setLoading(false);
-    })();
-  }, [active, loading]);
+      return { complete: !incomplete && !bankIncomplete };
+    },
+    [clearBankRetry],
+  );
+
+  if (!queueRef.current) {
+    queueRef.current = createHistoryReadQueue({
+      run: (scope) => run(scope),
+      freshMs: FRESH_MS,
+      onBusy: (busy) => {
+        if (activeRef.current || !busy) setLoading(busy);
+      },
+    });
+  }
+
+  useEffect(() => {
+    if (active) return;
+    generation.current++;
+    queueRef.current?.reset();
+    clearBankRetry();
+    bankRetry.current.attempt = 0;
+    setRead(EMPTY);
+    setLoading(false);
+  }, [active, clearBankRetry]);
+
+  // Stable: one queue answers every caller, so an ask is never lost to a
+  // callback that went stale.
+  const load = useCallback((ask: HistoryLoad = {}): Promise<void> => {
+    if (!activeRef.current) return Promise.resolve();
+    // Something new asked for it: the failed-read retries start over.
+    if (ask.force) bankRetry.current.attempt = 0;
+    return queueRef.current?.load(ask) ?? Promise.resolve();
+  }, []);
+
+  // The bank history reads again on its own when what it needs changes: the
+  // account finished loading or became ready, a read session was minted
+  // elsewhere (never here), or a bank push arrived. Coming back to the app
+  // reads whatever is stale or incomplete.
+  const watching = active && contactOpen;
+  useEffect(() => {
+    if (!watching) return;
+    const bank = (): void => {
+      void load({ force: true, scope: "bank" });
+    };
+    let readiness = bankReadiness();
+    const offAccount = wirexAccountService.subscribe(() => {
+      const next = bankReadiness();
+      if (next === readiness) return;
+      readiness = next;
+      if (next !== "loading") bank();
+    });
+    const offs = [
+      offAccount,
+      EventBus.on(WIREX_READ_SESSION_MINTED_EVENT, bank),
+      EventBus.on("card:refresh", bank),
+      onAppForegroundEnter(() => {
+        void load();
+      }),
+    ];
+    return () => {
+      for (const off of offs) off();
+    };
+  }, [watching, load]);
 
   const inFlight = handlers.inFlight;
   // Swaps in flight the legs must name to match their funding transaction; a
@@ -395,5 +526,5 @@ export function useContactActivity(
     return list.concat(read.bank);
   }, [read, swapLegs, homeSym, inFlight]);
 
-  return { items, loading, failed: read.failed, load };
+  return { items, loading, failed: read.failed || read.bankFailed, load };
 }

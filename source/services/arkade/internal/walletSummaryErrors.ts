@@ -36,3 +36,20 @@ export function isWalletSummaryTimeoutErrorMessage(message: string): boolean {
 export function isTransientWalletSummaryErrorMessage(message: string): boolean {
   return isRateLimitErrorMessage(message) || isWalletSummaryTimeoutErrorMessage(message);
 }
+
+/**
+ * Whether a call inside the backoff window serves the last good summary instead
+ * of reading. A rate limit holds every caller off, forced or not: reading
+ * through it is what keeps the app inside the limit. A timeout is not the host
+ * pushing back, so a forced call (one that follows a payment) reads through it;
+ * holding it off kept the pre-payment balance on screen for the whole window.
+ */
+export function servesFromWalletSummaryBackoff(params: {
+  sinceFailureMs: number;
+  backoffMs: number;
+  rateLimited: boolean;
+  forceFresh: boolean;
+}): boolean {
+  if (!(params.sinceFailureMs >= 0 && params.sinceFailureMs < params.backoffMs)) return false;
+  return params.rateLimited || !params.forceFresh;
+}

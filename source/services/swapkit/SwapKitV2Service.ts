@@ -316,6 +316,20 @@ async function callSwapKitV2Tool<T>(name: string, args: Record<string, unknown>)
   });
 }
 
+/** How long a commit may wait for its reply before it is given up (#2028).
+ * One without a reply is dropped as unanswered (SwapKitV2CommitFlow). */
+export const SWAPKIT_V2_COMMIT_TIMEOUT_MS = 20_000;
+/** How long a status read may take; the order loop simply asks again. */
+export const SWAPKIT_V2_STATUS_TIMEOUT_MS = 15_000;
+
+/** The calls a review's preparation waits on are bounded; every other call
+ * (a submit carrying evidence, a cancel) keeps waiting for its answer. */
+function toolTimeoutMs(name: string, args: Record<string, unknown>): number | null {
+  if (name === "swap" && args.mode === "commit") return SWAPKIT_V2_COMMIT_TIMEOUT_MS;
+  if (name === "swap_status") return SWAPKIT_V2_STATUS_TIMEOUT_MS;
+  return null;
+}
+
 async function callSwapKitV2ToolOnce<T>(name: string, args: Record<string, unknown>): Promise<T> {
   // Mainnet-only, same hard gate as v1: a testnet build must never open a real
   // mainnet swap.
@@ -325,8 +339,14 @@ async function callSwapKitV2ToolOnce<T>(name: string, args: Record<string, unkno
   const started = Date.now();
   const id = Math.floor(Math.random() * 1_000_000_000);
   let status = 0;
+  // AbortController + setTimeout, not AbortSignal.timeout (React Native). The
+  // timer also covers reading the body.
+  const timeoutMs = toolTimeoutMs(name, args);
+  const controller = timeoutMs !== null ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs ?? 0) : null;
   try {
     const response = await fetch(SWAPKIT_V2_MCP_URL, {
+      ...(controller ? { signal: controller.signal } : {}),
       method: "POST",
       headers: {
         accept: "application/json, text/event-stream",
@@ -369,7 +389,15 @@ async function callSwapKitV2ToolOnce<T>(name: string, args: Record<string, unkno
       { context: "user", event: "API", action: name, source: `${SOURCE}#callSwapKitV2Tool` },
     );
     return payload;
-  } catch (error) {
+  } catch (caught) {
+    // Never the raw AbortError: callers read that name as a cancelled passkey.
+    const error =
+      controller?.signal.aborted && !(caught instanceof SwapKitV2Error)
+        ? new SwapKitV2Error(`SwapKit v2 ${name} timed out after ${timeoutMs}ms`, {
+            code: "timeout",
+            retryable: true,
+          })
+        : caught;
     if (error instanceof SwapKitV2Error && !error.tool) {
       error.tool = typeof args.mode === "string" ? `${name}.${args.mode}` : name;
     }
@@ -380,6 +408,8 @@ async function callSwapKitV2ToolOnce<T>(name: string, args: Record<string, unkno
       { context: "user", event: "API_ERR", action: name, source: `${SOURCE}#callSwapKitV2Tool` },
     );
     throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

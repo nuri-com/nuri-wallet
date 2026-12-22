@@ -13,6 +13,7 @@
 // implies another's. This service never falls one rail through to the other.
 import { isValidBitcoinAddressMainnet } from "../../lib/bitcoin/address";
 import { paymentTimed } from "../../lib/paymentTiming";
+import { markPreparationStep } from "../../lib/preparationSteps";
 import { newOp, LOG_EMOJI } from "../../lib/OperationLogUtils";
 import { t } from "../../lib/i18n";
 import { isValidEvmAddress } from "../../lib/validation";
@@ -289,6 +290,7 @@ export async function executeV2BtcToStable(
     // the arkade rail refunds to our Ark address; the on-chain BTC rail to our
     // own Bitcoin receive address.
     // Same resolution the quote used, so quote and commit bind one address.
+    if (args.consent) markPreparationStep("refund_address");
     const refundAddress = await paymentTimed("refund address", () =>
       btcRailRefundAddress(args.rail, args.sendSource ?? "arkade"),
     );
@@ -305,6 +307,7 @@ export async function executeV2BtcToStable(
     // order the wallet then could not fund ("could not build PSBT (insufficient
     // funds for fee)"), and every retry opened another unpaid one.
     if (args.rail === BTC_ONCHAIN_ASSET && args.sendSource === "onchain") {
+      if (args.consent) markPreparationStep("onchain_preflight");
       await preflightOnchainSendFromMusig2(args.sats);
     }
 

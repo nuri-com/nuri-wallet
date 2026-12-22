@@ -9,8 +9,8 @@ import { BASE_CHAIN_ID } from "./network";
 export const ENS_PARENT_DOMAIN = "nuri.eth";
 
 // ── Polling intervals ────────────────────────────────────────────────
-export const CARD_BALANCE_POLL_INTERVAL_MS = 10_000;
-export const WALLET_POLL_INTERVAL_MS = 8_000;
+export const CARD_BALANCE_POLL_INTERVAL_MS = 30_000;
+export const WALLET_POLL_INTERVAL_MS = 30_000;
 export const WALLET_PENDING_CHECK_INTERVAL_MS = 12_000;
 export const IBAN_PROVISION_ATTEMPT_COOLDOWN_MS = 8_000;
 export const BITCOIN_BALANCE_POLL_INTERVAL_MS = 15_000;

@@ -216,6 +216,10 @@ async function finish(id: string): Promise<void> {
   memory = next;
   await persist();
   emitChange();
+  // A move that ended changes what the histories list (#2192).
+  try {
+    EventBus.emit("transactions:refresh");
+  } catch {}
 }
 
 function list(): MoneyInFlight[] {

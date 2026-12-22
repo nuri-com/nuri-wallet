@@ -1,7 +1,6 @@
 // @screen receive.bank
-// "From your bank" (home-receive-add.html): Back and the centred title, the
-// rule first on a soft card (only from an account in your name, where it
-// lands), then the account holder, IBAN and BIC as plain rows, each with its
+// "From your bank" (home-receive-add.html): Back and the centred title, where
+// the money lands on a soft card, then the account holder, IBAN and BIC as plain rows, each with its
 // copy button. A UK account adds its sort code and account number, and the
 // SWIFT account for wires from abroad its own rows (#264).
 import { useState } from "react";
@@ -12,6 +11,7 @@ import { BackTop, DetailRow, Rows } from "./ReceiveParts";
 import { copyToClipboard } from "../../lib/copyToClipboard";
 import { t } from "../../lib/i18n";
 import { formatIbanForDisplay } from "../../lib/ibanFormat";
+import { type OwnNameOnlyRails, ownNameOnlyNoticeKey } from "../../lib/wirex/inboundThirdParty";
 import type { SwiftBankDetails } from "../../lib/wirex/swiftAccount";
 import { formatSortCodeInput } from "../../lib/wirex/ukPayments";
 
@@ -22,6 +22,9 @@ type Props = {
   onBack: () => void;
   onClose: () => void;
   holderName: string | null;
+  // Rails where Wirex reports third-party payments as not active; each one
+  // shown here gets its own sender notice.
+  ownNameOnly?: OwnNameOnlyRails;
   iban: string | null;
   bic: string | null;
   sortCode: string | null;
@@ -34,6 +37,7 @@ export default function ReceiveBankScreen({
   onBack,
   onClose,
   holderName,
+  ownNameOnly,
   iban,
   bic,
   sortCode,
@@ -59,6 +63,10 @@ export default function ReceiveBankScreen({
     swiftBank.accountHolder.toLowerCase() !== (holderName ?? "").trim().toLowerCase()
       ? swiftBank.accountHolder
       : null;
+  const notices = [
+    iban ? ownNameOnlyNoticeKey("sepa", ownNameOnly) : null,
+    sortCode && accountNumber ? ownNameOnlyNoticeKey("uk", ownNameOnly) : null,
+  ].filter((key) => key !== null);
   const swiftCurrency = swiftBank?.currency ? ` (${swiftBank.currency})` : "";
   const rows = [
     holderName ? (
@@ -140,12 +148,14 @@ export default function ReceiveBankScreen({
       <Scroll safeAreaBottom>
         <View direction="column" align="stretch" gap="lg" paddingX="lg" paddingBottom="lg">
           <View variant="soft" radius="lg" padding="lg" direction="column" gap="xs">
-            <Text size="md" emphasis>
-              {t(`${K}.bankNoteTitle`)}
-            </Text>
             <Text size="sm" muted>
-              {`${t("screen.WirexCard.ownNameDepositsOnly")} ${t(`${K}.bankNoteLands`)}`}
+              {t(`${K}.bankNoteLands`)}
             </Text>
+            {notices.map((key) => (
+              <Text key={key} size="sm" muted>
+                {t(key)}
+              </Text>
+            ))}
           </View>
           {iban || (sortCode && accountNumber) || swiftBank ? (
             <Rows>{rows}</Rows>

@@ -26,6 +26,7 @@ import {
 } from "../bitcoin/LnurlService";
 import {
   ARKADE_INTENTS_LIGHTNING_ROUTE_ID,
+  LightningPaymentAlreadyStartedError,
   createArkadeIntentsLightningSend,
   prefetchArkadeIntentsLightningQuote,
 } from "../swapkit/SwapKitArkadeLightningSendService";
@@ -36,6 +37,7 @@ import { executeAndSubmitV2Action } from "../swapkit/SwapKitV2ActionService";
 import { startSwapKitV2Tracking } from "../swapkit/SwapKitV2PendingTracker";
 import { fundArkadeIntentsOutpoint, planArkadeSendChange } from "./ArkadeSendService";
 import { runLightningFundingGuards } from "./lightningFundingGuards";
+import { fundedLightningSendFor } from "./lightningSendStarted";
 import { arkadeServerConfigService } from "./ArkadeServerConfigService";
 import { EventBus } from "../events/AppEventBusService";
 import { withOutgoingBrowserApproval } from "./internal/browserApproval";
@@ -384,6 +386,12 @@ async function payArkadeLightningInvoiceTimed(
       "expected_next=browser_approval_then_lockup_funded",
     ]),
   });
+
+  // An invoice this wallet already funded is never paid again. Checked before
+  // the balance, which that first payment's debit makes fail, so the screen
+  // says "already paid" instead of a send failure (#2008).
+  const earlier = await fundedLightningSendFor(invoiceFacts.paymentHash);
+  if (earlier) throw new LightningPaymentAlreadyStartedError(earlier.orderId, earlier.status);
 
   // No local min/max gate: the corridor's bounds belong to the solver, which
   // answers an out-of-bounds request with a SwapRefusal carrying the reason.

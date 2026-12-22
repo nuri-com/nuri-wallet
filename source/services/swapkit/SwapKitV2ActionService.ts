@@ -15,6 +15,7 @@
 // genuinely new signing primitive (= contract version bump server-side).
 import { LOG_EMOJI, errorWithId, logWithId } from "../../lib/OperationLogUtils";
 import { paymentTimed, paymentTimingMark } from "../../lib/paymentTiming";
+import { markPreparationStep } from "../../lib/preparationSteps";
 import { getCacheValue, setCacheValue } from "../balance/TransactionCacheService";
 import { noteV2MovePaid } from "./SwapKitV2MoveStatus";
 import { backgroundTimeSupported, holdBackgroundTime } from "../../lib/backgroundTime";
@@ -737,6 +738,7 @@ async function runAndSubmitV2Action(
     // A prepared order stops here until its review is confirmed. A started one
     // (reconciling) only reports what already left and never waits.
     if (options.consent && !ctx.previouslyStarted) {
+      markPreparationStep("awaiting_tap");
       await options.consent.given();
       options.consent.onConfirmed?.();
     }
@@ -972,6 +974,11 @@ function retryBackoffMs(intervalMs: number, consecutiveErrors: number): number {
   return Math.min(intervalMs * Math.max(1, consecutiveErrors), MAX_RETRY_BACKOFF_MS);
 }
 
+/** The least time between two status reads that both found a stale ready call
+ * (#2028): the first refresh is at once, the ones after it no longer back to
+ * back until the server expires the order. */
+export const STALE_REPOLL_MIN_MS = 3_000;
+
 /**
  * Failures that repeating cannot resolve, so the loop must stop and let the
  * tracker publish an actionable status instead of spinning unattended:
@@ -1017,6 +1024,25 @@ export function isTerminalLoopFailure(error: unknown): boolean {
   return error.httpStatus >= 400 && error.httpStatus < 500 && error.httpStatus !== 429;
 }
 
+/** Nothing of this action ran on this device: no STARTED marker, no evidence. */
+async function neverStarted(orderId: SwapKitV2OrderId, action: SwapKitV2Action): Promise<boolean> {
+  const actionId = String(action.actionId || "").trim();
+  if (!actionId) return false;
+  const [started, journaled] = await Promise.all([
+    wasV2ActionStartedWithoutEvidence(orderId, actionId),
+    getJournaledV2Evidence(orderId, actionId),
+  ]);
+  return !started && !journaled;
+}
+
+/** A stale call of an unconfirmed prepared order: nothing was sent, and the
+ * loop stops as it does for any refusal before the broadcast. */
+function staleBeforeStartError(action: SwapKitV2Action): SwapKitV2Error {
+  const error = v2ActionDeadlineError(String(action.actionId || "").trim());
+  (error as unknown as Record<PropertyKey, unknown>)[REFUSED_BEFORE_BROADCAST] = true;
+  return error;
+}
+
 /**
  * Drive one committed v2 order to terminal: drain every ready action through
  * the dispatcher, otherwise poll swap_status.
@@ -1042,6 +1068,23 @@ export async function runSwapKitV2OrderLoop(
   const maxPolls = options.maxPolls ?? Number.POSITIVE_INFINITY;
   let view = initialView;
   let consecutiveErrors = 0;
+  // Status reads in a row that found a stale ready call.
+  let staleReads = 0;
+  // A prepared order becomes the user's at its review's tap (onConfirmed).
+  let confirmed = false;
+  const consent = options.consent;
+  const dispatch: SwapKitV2LoopOptions = consent
+    ? {
+        ...options,
+        consent: {
+          ...consent,
+          onConfirmed: () => {
+            confirmed = true;
+            consent.onConfirmed?.();
+          },
+        },
+      }
+    : options;
   const throwIfAborted = () => {
     if (options.signal?.aborted) throw new SwapKitV2LoopAbortedError();
   };
@@ -1055,20 +1098,41 @@ export async function runSwapKitV2OrderLoop(
     // A ready call past the deadline the server bound it to is not signed: the
     // server stops standing behind it then (e.g. LI.FI calldata holds ~60 s) and
     // the next status poll brings its replacement.
-    const stale = ready.some(
+    const staleAction = ready.find(
       (action) => action.deadline != null && Date.parse(action.deadline) <= Date.now(),
     );
+    const stale = staleAction !== undefined;
     try {
       if (ready.length && !stale) {
+        staleReads = 0;
         // Guardian: every ready action must be executable BEFORE the first
         // one runs — never start a sequence this flow cannot finish.
         assertExecutableActions(ready, options.executors);
         throwIfAborted();
-        view = await executeAndSubmitV2Action(orderId, ready[0], options);
+        if (consent) markPreparationStep(`action_${ready[0].kind}`);
+        view = await executeAndSubmitV2Action(orderId, ready[0], dispatch);
       } else {
-        // A stale call is refreshed at once, not after the idle interval.
+        // A prepared order nobody confirmed yet whose call is still stale after
+        // a refresh ends here (#2028), before anything of it started: the
+        // tracker cancels it unfunded and the review prices it again, rather
+        // than waiting on "Preparing…" until the server expires it.
+        if (
+          staleAction &&
+          consent &&
+          !confirmed &&
+          staleReads > 0 &&
+          (await neverStarted(orderId, staleAction))
+        ) {
+          throw staleBeforeStartError(staleAction);
+        }
+        // A stale call is refreshed at once the first time, not after the idle
+        // interval; the reads after that are spaced out.
         if (!stale) await wait(intervalMs, options.signal);
+        else if (staleReads > 0)
+          await wait(Math.min(intervalMs, STALE_REPOLL_MIN_MS), options.signal);
+        staleReads = stale ? staleReads + 1 : 0;
         throwIfAborted();
+        if (consent) markPreparationStep("status_poll");
         view = await getSwapKitV2Status(orderId, { recoveryKey: options.recoveryKey });
       }
       consecutiveErrors = 0;

@@ -1,5 +1,10 @@
 import { maxAmountForSpend } from "../bitcoin/maxAmountForSpend";
 import { maxFundAmountSats } from "../../services/swapkit/SwapKitArkadeIntentsCreate";
+import {
+  type SendSplitCoin,
+  planSendChangeSplit,
+} from "../../services/arkade/internal/sendChangeSplit";
+import { arkadeSendableSats } from "../../services/arkade/internal/sendMinimums";
 
 export type SendSpendRoute = {
   /** A Lightning invoice or LNURL: funds an Arkade lockup. */
@@ -39,4 +44,61 @@ export function sendSpendSats(sats: number, route: SendSpendRoute): number {
 export function maxSendableSats(budgetSats: number, route: SendSpendRoute): number {
   if (route.arkadeToBitcoinAddress && route.exitMaxSats != null) return route.exitMaxSats;
   return maxAmountForSpend(budgetSats, (sats) => sendSpendSats(sats, route));
+}
+
+function coinTotalSats(coins: readonly SendSplitCoin[]): number {
+  let total = 0;
+  for (const coin of coins) {
+    const sats = Number(coin?.value);
+    if (Number.isFinite(sats) && sats > 0) total += Math.trunc(sats);
+  }
+  return total;
+}
+
+/**
+ * The figure the send screen states as available: the largest amount its own
+ * gate accepts (#1709). The gate takes an amount when what leaves fits the
+ * balance AND the Arkade coins can fund it without change under the node's
+ * floor (`planSendChangeSplit`): change of 0 or of at least the floor. So the
+ * largest accepted amount is either the largest whose spend fits the balance,
+ * an exact spend of every coin (no change), or the largest that leaves the
+ * floor as change, whichever the coins allow. Stating only the last one put
+ * the figure up to ~330 sats under what was accepted.
+ *
+ * `reserveSats` is the node's VTXO floor for an Arkade send, else 0. Without
+ * the coins (not read yet, or a send the change rule does not apply to) the
+ * balance less the floor is stated, as before: every amount up to it can go
+ * out. An exit keeps its own maximum.
+ */
+export function acceptedMaxSats(input: {
+  budgetSats: number;
+  route: SendSpendRoute;
+  reserveSats: number;
+  coins: readonly SendSplitCoin[] | null;
+}): number {
+  const { route, coins } = input;
+  const budget = Math.max(0, Math.floor(Number(input.budgetSats) || 0));
+  const floor = Math.max(0, Math.trunc(Number(input.reserveSats) || 0));
+  // An exit spends every coin and states its own maximum; no change rule.
+  if (route.arkadeToBitcoinAddress || floor === 0 || coins === null || coins.length === 0) {
+    const reserved = floor > 0 ? (arkadeSendableSats(budget, floor) ?? budget) : budget;
+    return maxSendableSats(reserved, route);
+  }
+  const spendFor = (sats: number) => sendSpendSats(sats, route);
+  const accepted = (sats: number): boolean => {
+    if (!(sats > 0)) return false;
+    const spend = spendFor(sats);
+    if (spend > budget) return false;
+    return planSendChangeSplit(coins, spend, floor).kind !== "refuse";
+  };
+  const coinTotal = coinTotalSats(coins);
+  const candidates = [
+    // The most whose spend fits the balance.
+    maxAmountForSpend(budget, spendFor),
+    // The most whose spend fits the coins: spending all of them leaves no change.
+    maxAmountForSpend(Math.min(budget, coinTotal), spendFor),
+    // The most that leaves exactly the floor as change.
+    maxAmountForSpend(Math.min(budget, Math.max(0, coinTotal - floor)), spendFor),
+  ];
+  return candidates.reduce((best, sats) => (sats > best && accepted(sats) ? sats : best), 0);
 }

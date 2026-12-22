@@ -111,6 +111,7 @@ export const en = {
       targetedClaim: "Claim %{username} Passkey",
       targetedCheckFailed: "Username check failed. Reload to retry.",
       passkeyError: "Your passkey didn't open. Tap again to try.",
+      openSettings: "Open Settings",
       restoreBlockedSupportMessage:
         "Hi, I tried to sign in with a passkey from the previous version of the app. It looks like this wallet can't be restored here. Can you help me?",
       restoreKeyMismatchSupportMessage:
@@ -169,6 +170,8 @@ export const en = {
       // Lightning, so the screen states the smaller figure this rail can move
       // rather than calling the balance insufficient.
       maxAvailableLabel: "Max %{amount} available",
+      lightningShortfall: "Bitcoin Lightning is %{amount} sats short",
+      moveToLightning: "Move %{amount} sats to Bitcoin Lightning",
       errorInvoiceAmountMissing: "This invoice does not state an amount",
       errorNotLightningLink: "This link can't be paid with Bitcoin",
       ctaConfirmWithFee: "Confirm BTC %{total} incl. fee",
@@ -368,6 +371,10 @@ export const en = {
       previousWalletNotRemoved:
         "The previous wallet could not be removed from this device yet. Restart the app and try again.",
       biometricSetupMessage: "Please enable biometrics and try again",
+      biometricSettingsMessage:
+        "Turn on Face ID or Touch ID and allow Nuri to use it in Settings, then try again.",
+      walletKeyWriteUnconfirmedMessage:
+        "Your phone did not confirm saving your wallet keys. Please try again.",
       passkeyPrfUnsupportedMessage:
         "Your password manager can't unlock a wallet with this passkey. Try again with a different passkey provider, such as 1Password, your device's built-in keychain, or Google Password Manager on Android 14+.",
       lockScreenSetupMessage: "Please set up a device passcode (screen lock) and try again",
@@ -417,9 +424,10 @@ export const en = {
       railSepa: "EUR (\u20AC) · SEPA",
       railUk: "GBP (£) · UK Faster Payments",
       railSwift: "International · SWIFT",
-      ownNameDepositsOnly:
-        "The name on your bank account must exactly match the name on your Nuri account.",
+      ownNameOnlySepa: "SEPA payments to this account must come from an account in your name.",
+      ownNameOnlyUk: "UK Faster Payments to this account must come from an account in your name.",
       detailsError: "Couldn't load card details. Try again.",
+      showCardDetails: "Show card details",
       actionError: "Couldn't update the card. Try again.",
       frozenRevealHint: "Unfreeze your card to view its details.",
       frozenAlert: "Your card is frozen",
@@ -628,8 +636,7 @@ export const en = {
       payLinkQrHint: "For a phone camera, not a bitcoin wallet",
       link: "Link",
       fromBank: "From your bank",
-      fromBankHint: "An account in your name",
-      bankNoteTitle: "Only from an account in your name",
+      fromBankHint: "IBAN and bank details",
       bankNoteLands: "The money lands in VISA & IBAN.",
     },
     BankCardPage: {
@@ -643,6 +650,7 @@ export const en = {
       supportA11yLabel: "Chat with support",
       settingsA11yLabel: "Settings",
       nuriBalance: "Nuri Balance",
+      allBalances: "All balances: %{amount}",
       bankAndCard: "VISA & IBAN",
       manage: "Manage",
       continue: "Continue",
@@ -652,6 +660,7 @@ export const en = {
       groupCardBanking: "Visa & Banking",
       railEuro: "Euro",
       railDollar: "Dollar",
+      cashCanBecome: "%{amount} can become %{currency}",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
       railIban: "IBAN",
@@ -973,6 +982,15 @@ export const en = {
       verbSwitch: "Switch",
       findingRoute: "Finding route…",
       verbMove: "Move",
+      bitcoinNetworkUnreachable: "Could not reach the Bitcoin network. Nothing was sent.",
+      prepareTimedOut: "Could not prepare this swap. Nothing was sent.",
+      switchWithCard: "%{wallet} in your wallet and %{card} on your card become about %{target}.",
+      switchCardOnly: "%{card} on your card becomes about %{target}.",
+      movingFromCard: "Moving money from your card…",
+      balanceUnread: "Could not read your balance. Nothing was moved.",
+      cardMoneyLate: "The money from your card has not arrived yet. Nothing was exchanged.",
+      onlyAvailable: "Only %{value} available",
+      useAmount: "Use %{value}",
     },
   },
   modal: {

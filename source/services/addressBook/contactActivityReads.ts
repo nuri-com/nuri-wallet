@@ -6,7 +6,18 @@ import type { WalletTransactionRow } from "../../types/wallet";
 import type { AddressTx } from "../../types/bitcoin";
 
 /** One history: the rows read, and whether that is all of it. */
-export type SourceRead<T> = { rows: T[]; complete: boolean };
+export type SourceRead<T> = { rows: T[]; complete: boolean; error?: unknown };
+
+/**
+ * When a bank read that failed is tried again (#2192): a few times, further
+ * apart each time, then not until something else asks for it.
+ */
+export const BANK_RETRY_MS: readonly number[] = [10_000, 30_000, 120_000];
+
+/** The wait before retry number `attempt` (0 first), or null when there is none left. */
+export function bankRetryDelay(attempt: number): number | null {
+  return BANK_RETRY_MS[attempt] ?? null;
+}
 
 type CashAnswer = { orders?: WalletTransactionRow[] | null; error?: string | null };
 
@@ -35,7 +46,8 @@ export async function readCashHistory(
 /**
  * Every page of a paged history, until a short page. A page that fails, or a
  * history longer than `maxPages`, keeps the pages already read and is
- * incomplete. An item listed on two pages (the list moved while paging) is kept once.
+ * incomplete; a failed page says why (`error`). An item listed on two pages
+ * (the list moved while paging) is kept once.
  */
 export async function readAllPagesKept<T extends { id?: string | null }>(
   fetchPage: (page: number) => Promise<readonly T[]>,
@@ -48,8 +60,8 @@ export async function readAllPagesKept<T extends { id?: string | null }>(
     let items: readonly T[];
     try {
       items = await fetchPage(page);
-    } catch {
-      return { rows, complete: false };
+    } catch (error) {
+      return { rows, complete: false, error };
     }
     for (const item of items) {
       const id = item.id ? String(item.id) : "";
@@ -78,6 +90,21 @@ export function withRailKeys<T extends { key: string }>(rows: readonly T[], rail
  */
 export function keepRows<T>(shown: T[], read: T[], complete: boolean): T[] {
   return complete || read.length > 0 ? read : shown;
+}
+
+/**
+ * A history read by key after a read: a complete read is the history; an
+ * incomplete one keeps every row already shown that it did not bring, so a
+ * page that failed never takes rows off the list.
+ */
+export function keepKnownRows<T extends { key: string }>(
+  shown: readonly T[],
+  read: readonly T[],
+  complete: boolean,
+): T[] {
+  if (complete) return [...read];
+  const got = new Set(read.map((row) => row.key));
+  return [...read, ...shown.filter((row) => !got.has(row.key))];
 }
 
 type Histories<C, B> = {

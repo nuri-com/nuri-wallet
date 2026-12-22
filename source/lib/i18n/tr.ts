@@ -116,6 +116,7 @@ export const tr = {
       targetedClaim: "%{username} passkey'ini al",
       targetedCheckFailed: "Kullanıcı adı kontrol edilemedi. Tekrar denemek için sayfayı yenile.",
       passkeyError: "Passkey'iniz açılmadı. Tekrar denemek için yeniden dokunun.",
+      openSettings: "Ayarlar'ı aç",
       restoreBlockedSupportMessage:
         "Merhaba, uygulamanın önceki sürümünden bir passkey ile giriş yapmayı denedim. Bu cüzdan burada geri yüklenemiyor gibi görünüyor. Yardımcı olabilir misiniz?",
       restoreKeyMismatchSupportMessage:
@@ -169,6 +170,8 @@ export const tr = {
       minimumSatsLabel: "En az %{amount} sats",
       maximumSatsLabel: "En fazla %{amount} sats",
       maxAvailableLabel: "En fazla %{amount} kullanılabilir",
+      lightningShortfall: "Bitcoin Lightning'de %{amount} sats eksik",
+      moveToLightning: "%{amount} sats'ı Bitcoin Lightning'e taşı",
       errorInvoiceAmountMissing: "Bu faturada tutar belirtilmemiş",
       errorNotLightningLink: "Bu bağlantı Bitcoin ile ödenemez",
       ctaConfirmWithFee: "Ücret dahil BTC %{total} onayla",
@@ -367,6 +370,10 @@ export const tr = {
       previousWalletNotRemoved:
         "Önceki cüzdan bu cihazdan henüz kaldırılamadı. Uygulamayı yeniden başlatıp tekrar dene.",
       biometricSetupMessage: "Lütfen biyometriyi etkinleştir ve tekrar dene",
+      biometricSettingsMessage:
+        "Face ID veya Touch ID'yi aç ve Ayarlar'da Nuri'nin kullanmasına izin ver, sonra tekrar dene.",
+      walletKeyWriteUnconfirmedMessage:
+        "Telefonun cüzdan anahtarlarının kaydedilmesini onaylamadı. Lütfen tekrar dene.",
       passkeyPrfUnsupportedMessage:
         "Şifre yöneticin bu passkey ile bir cüzdanın kilidini açamıyor. 1Password, cihazının yerleşik anahtar zinciri veya Android 14+ üzerinde Google Şifre Yöneticisi gibi başka bir passkey sağlayıcısıyla tekrar dene.",
       lockScreenSetupMessage: "Lütfen bir cihaz şifresi (ekran kilidi) ayarla ve tekrar dene",
@@ -416,9 +423,11 @@ export const tr = {
       railSepa: "EUR (\u20AC) · SEPA",
       railUk: "GBP (£) · UK Faster Payments",
       railSwift: "Uluslararası · SWIFT",
-      ownNameDepositsOnly:
-        "Banka hesabındaki isim, Nuri hesabındaki isimle tam olarak aynı olmalıdır.",
+      ownNameOnlySepa: "Bu hesaba SEPA ödemeleri senin adına olan bir hesaptan gelmelidir.",
+      ownNameOnlyUk:
+        "Bu hesaba UK Faster Payments ödemeleri senin adına olan bir hesaptan gelmelidir.",
       detailsError: "Kart ayrıntıları yüklenemedi. Tekrar dene.",
+      showCardDetails: "Kart bilgilerini göster",
       actionError: "Kart güncellenemedi. Tekrar dene.",
       frozenRevealHint: "Ayrıntılarını görmek için kartının dondurulmasını kaldır.",
       frozenAlert: "Kartın donduruldu",
@@ -626,8 +635,7 @@ export const tr = {
       payLinkQrHint: "Telefon kamerası için, bitcoin cüzdanı için değil",
       link: "Bağlantı",
       fromBank: "Bankandan",
-      fromBankHint: "Senin adına bir hesap",
-      bankNoteTitle: "Yalnızca senin adına bir hesaptan",
+      fromBankHint: "IBAN ve banka bilgileri",
       bankNoteLands: "Para VISA & IBAN'a gelir.",
     },
     BankCardPage: {
@@ -641,6 +649,7 @@ export const tr = {
       supportA11yLabel: "Destekle sohbet et",
       settingsA11yLabel: "Ayarlar",
       nuriBalance: "Nuri bakiyesi",
+      allBalances: "Tüm bakiyeler: %{amount}",
       bankAndCard: "VISA & IBAN",
       manage: "Yönet",
       continue: "Devam et",
@@ -650,6 +659,7 @@ export const tr = {
       groupCardBanking: "Visa ve bankacılık",
       railEuro: "Euro",
       railDollar: "Dolar",
+      cashCanBecome: "%{amount} %{currency} olabilir",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
       railIban: "IBAN",
@@ -973,6 +983,15 @@ export const tr = {
       verbSwitch: "Geç",
       findingRoute: "Rota aranıyor…",
       verbMove: "Taşı",
+      bitcoinNetworkUnreachable: "Bitcoin ağına ulaşılamadı. Hiçbir şey gönderilmedi.",
+      prepareTimedOut: "Bu takas hazırlanamadı. Hiçbir şey gönderilmedi.",
+      switchWithCard: "Cüzdanındaki %{wallet} ve kartındaki %{card} yaklaşık %{target} olur.",
+      switchCardOnly: "Kartındaki %{card} yaklaşık %{target} olur.",
+      movingFromCard: "Para kartından aktarılıyor…",
+      balanceUnread: "Bakiyen okunamadı. Hiçbir şey taşınmadı.",
+      cardMoneyLate: "Kartından gelen para henüz ulaşmadı. Hiçbir şey takas edilmedi.",
+      onlyAvailable: "Yalnızca %{value} kullanılabilir",
+      useAmount: "%{value} kullan",
     },
   },
   modal: {

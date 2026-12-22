@@ -24,6 +24,7 @@ import { getOrCreateArkadeIdentity } from "../arkade/internal/identity";
 import { createArkadeServerSwapIntent } from "../arkade/internal/swapIntents";
 import { truncateForLog } from "../arkade/internal/utils";
 import { blockchainService } from "./BlockchainService";
+import { isTransientBitcoinNetworkError } from "./bitcoinNetworkError";
 import { walletService } from "./WalletService";
 
 const SOURCE = "services/bitcoin/OnchainSendService.ts";
@@ -118,8 +119,14 @@ export async function preflightOnchainSendFromMusig2(
   const sats = Math.trunc(Number(amountSats));
   if (!Number.isFinite(sats) || sats <= 0) throw new Error("amount_sats must be above zero");
   const from = requireMusig2SendSource();
+  const build = () => buildBitcoinSendPsbt({ toAddress: from.address, from, amountSats: sats });
   try {
-    const built = await buildBitcoinSendPsbt({ toAddress: from.address, from, amountSats: sats });
+    // A read that got no usable answer (a dropped connection, a 429) is asked
+    // once more before the move is refused: it builds nothing and sends nothing.
+    const built = await build().catch((error: unknown) => {
+      if (!isTransientBitcoinNetworkError(error)) throw error;
+      return build();
+    });
     return { feeSats: Number(built.fee) };
   } catch (error: unknown) {
     if (!/insufficient funds for fee/.test(errMsg(error, ""))) throw error;

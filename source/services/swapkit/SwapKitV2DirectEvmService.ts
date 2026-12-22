@@ -14,6 +14,7 @@ import { type SwapKitV2QuoteOption, quoteSwapKitV2 } from "./SwapKitV2Service";
 import { commitAndTrackV2Order } from "./SwapKitV2CommitFlow";
 import type { V2CommitConsent } from "./SwapKitV2CommitFlow";
 import { readDirectSwapBalance } from "./SwapKitDirectEvmSwapService";
+import { SourceBalanceShortError } from "./SwapSourceShort";
 import {
   baseStableToken,
   type BaseStableAssetId,
@@ -39,7 +40,7 @@ export type V2DirectEvmQuote = {
   quoteId?: string;
   from: BaseStableAssetId;
   to: DirectEvmSettleAssetId;
-  /** Deposit actually priced (clamped to the live balance). */
+  /** Deposit actually priced (never more than the live balance). */
   sendAmount: number;
   receiveAmount: number;
   rate: number;
@@ -55,9 +56,10 @@ export type V2DirectEvmQuote = {
 };
 
 /**
- * Price the pair without creating anything. The requested amount is clamped to
- * the live balance first (the one thing that can have moved since the screen
- * loaded); below one base unit returns [] — nothing worth swapping.
+ * Price the pair without creating anything. The live balance is read first
+ * (the one thing that can have moved since the screen loaded): less than asked
+ * throws SourceBalanceShortError with the real amount, never a smaller quote.
+ * Below one base unit returns [] (nothing worth swapping).
  */
 export async function quoteV2DirectEvmSwaps(params: {
   from: BaseStableAssetId;
@@ -81,9 +83,15 @@ export async function quoteV2DirectEvmSwaps(params: {
   const exact = params.exactReceive;
   let requested = exact ?? 0;
   if (exact === undefined) {
+    // Compared in base units. Less onchain than asked is a distinct answer,
+    // never a smaller quote: the price must match the amount shown (#2194).
+    const scale = 10 ** source.decimals;
+    const askedUnits = Math.round(params.amount * scale);
+    if (askedUnits < 1) return [];
     const balance = await readDirectSwapBalance(source, eoa);
-    requested = Math.min(balance, params.amount);
-    if (requested < 1 / 10 ** source.decimals) return [];
+    const heldUnits = Math.floor(Math.round(balance * scale * 100) / 100);
+    if (heldUnits < askedUnits) throw new SourceBalanceShortError(Math.max(0, heldUnits) / scale);
+    requested = askedUnits / scale;
   }
 
   const response = await quoteSwapKitV2({

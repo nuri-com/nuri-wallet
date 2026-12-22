@@ -114,6 +114,7 @@ export const de = {
       targetedCheckFailed: "Username-Prüfung fehlgeschlagen. Zum Wiederholen neu laden.",
       passkeyError:
         "Dein Passkey wurde nicht geöffnet. Tippe erneut, um es noch einmal zu versuchen.",
+      openSettings: "Einstellungen öffnen",
       restoreBlockedSupportMessage:
         "Hallo, ich habe versucht, mich mit einem Passkey aus der vorherigen App-Version anzumelden. Dieses Wallet lässt sich hier offenbar nicht wiederherstellen. Könnt ihr mir helfen?",
       restoreKeyMismatchSupportMessage:
@@ -168,6 +169,8 @@ export const de = {
       minimumSatsLabel: "Minimum %{amount} sats",
       maximumSatsLabel: "Maximum %{amount} sats",
       maxAvailableLabel: "Max. %{amount} verfügbar",
+      lightningShortfall: "Bitcoin Lightning fehlen %{amount} sats",
+      moveToLightning: "%{amount} sats zu Bitcoin Lightning verschieben",
       errorInvoiceAmountMissing: "Diese Rechnung nennt keinen Betrag",
       errorNotLightningLink: "Dieser Link lässt sich nicht mit Bitcoin bezahlen",
       ctaConfirmWithFee: "Best\u00e4tigen BTC %{total} inkl. Fee",
@@ -376,6 +379,10 @@ export const de = {
       previousWalletNotRemoved:
         "Die vorherige Wallet konnte noch nicht von diesem Gerät entfernt werden. Starte die App neu und versuche es erneut.",
       biometricSetupMessage: "Bitte aktiviere Biometrie und versuche es erneut",
+      biometricSettingsMessage:
+        "Aktiviere Face ID oder Touch ID und erlaube Nuri die Nutzung in den Einstellungen. Versuche es dann erneut.",
+      walletKeyWriteUnconfirmedMessage:
+        "Dein Handy hat das Speichern deiner Wallet-Schlüssel nicht bestätigt. Bitte versuche es erneut.",
       passkeyPrfUnsupportedMessage:
         "Dein Passwortmanager kann mit diesem Passkey kein Wallet entsperren. Versuche es mit einem anderen Passkey-Anbieter, z. B. 1Password, dem Schlüsselbund deines Geräts oder Google Passwortmanager ab Android 14.",
       lockScreenSetupMessage:
@@ -430,9 +437,12 @@ export const de = {
       railSepa: "EUR (\u20AC) · SEPA",
       railUk: "GBP (£) · UK Faster Payments",
       railSwift: "International · SWIFT",
-      ownNameDepositsOnly:
-        "Der Name auf deinem Bankkonto muss genau mit dem Namen auf deinem Nuri-Konto übereinstimmen.",
+      ownNameOnlySepa:
+        "SEPA-Zahlungen auf dieses Konto müssen von einem Konto auf deinen Namen kommen.",
+      ownNameOnlyUk:
+        "UK-Faster-Payments auf dieses Konto müssen von einem Konto auf deinen Namen kommen.",
       detailsError: "Kartendetails konnten nicht geladen werden. Bitte erneut versuchen.",
+      showCardDetails: "Kartendaten anzeigen",
       actionError: "Karte konnte nicht aktualisiert werden. Bitte erneut versuchen.",
       frozenRevealHint: "Entsperre deine Karte, um die Details zu sehen.",
       frozenAlert: "Deine Karte ist eingefroren",
@@ -649,8 +659,7 @@ export const de = {
       payLinkQrHint: "Für eine Handykamera, nicht für eine Bitcoin-Wallet",
       link: "Link",
       fromBank: "Von deiner Bank",
-      fromBankHint: "Ein Konto auf deinen Namen",
-      bankNoteTitle: "Nur von einem Konto auf deinen Namen",
+      fromBankHint: "IBAN und Bankdaten",
       bankNoteLands: "Das Geld landet bei VISA & IBAN.",
     },
     BankCardPage: {
@@ -664,6 +673,7 @@ export const de = {
       supportA11yLabel: "Mit dem Support chatten",
       settingsA11yLabel: "Einstellungen",
       nuriBalance: "Nuri-Guthaben",
+      allBalances: "Alle Guthaben: %{amount}",
       bankAndCard: "VISA & IBAN",
       manage: "Verwalten",
       continue: "Fortsetzen",
@@ -674,6 +684,7 @@ export const de = {
       groupCardBanking: "Visa & Banking",
       railEuro: "Euro",
       railDollar: "Dollar",
+      cashCanBecome: "%{amount} können zu %{currency} werden",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
       railIban: "IBAN",
@@ -1006,6 +1017,18 @@ export const de = {
       verbSwitch: "Wechseln",
       findingRoute: "Route wird gesucht…",
       verbMove: "Verschieben",
+      bitcoinNetworkUnreachable:
+        "Das Bitcoin-Netzwerk war nicht erreichbar. Es wurde nichts gesendet.",
+      prepareTimedOut: "Dieser Tausch konnte nicht vorbereitet werden. Es wurde nichts gesendet.",
+      switchWithCard:
+        "%{wallet} in deiner Wallet und %{card} auf deiner Karte werden zu etwa %{target}.",
+      switchCardOnly: "%{card} auf deiner Karte werden zu etwa %{target}.",
+      movingFromCard: "Geld kommt von deiner Karte…",
+      balanceUnread: "Dein Guthaben konnte nicht gelesen werden. Es wurde nichts bewegt.",
+      cardMoneyLate:
+        "Das Geld von deiner Karte ist noch nicht angekommen. Es wurde nichts getauscht.",
+      onlyAvailable: "Nur %{value} verfügbar",
+      useAmount: "%{value} nehmen",
     },
   },
   modal: {

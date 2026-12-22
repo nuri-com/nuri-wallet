@@ -117,6 +117,7 @@ export const nl = {
       targetedCheckFailed:
         "Controle van de gebruikersnaam mislukt. Herlaad om het opnieuw te proberen.",
       passkeyError: "Je passkey is niet geopend. Tik opnieuw om het nog eens te proberen.",
+      openSettings: "Open Instellingen",
       restoreBlockedSupportMessage:
         "Hoi, ik probeerde in te loggen met een passkey uit de vorige versie van de app. Het lijkt erop dat deze wallet hier niet kan worden hersteld. Kunnen jullie me helpen?",
       restoreKeyMismatchSupportMessage:
@@ -171,6 +172,8 @@ export const nl = {
       minimumSatsLabel: "Minimaal %{amount} sats",
       maximumSatsLabel: "Maximaal %{amount} sats",
       maxAvailableLabel: "Max %{amount} beschikbaar",
+      lightningShortfall: "Bitcoin Lightning komt %{amount} sats tekort",
+      moveToLightning: "%{amount} sats verplaatsen naar Bitcoin Lightning",
       errorInvoiceAmountMissing: "Deze factuur vermeldt geen bedrag",
       errorNotLightningLink: "Deze link kun je niet met Bitcoin betalen",
       ctaConfirmWithFee: "Bevestig BTC %{total} incl. kosten",
@@ -371,6 +374,10 @@ export const nl = {
       previousWalletNotRemoved:
         "De vorige wallet kon nog niet van dit apparaat worden verwijderd. Herstart de app en probeer het opnieuw.",
       biometricSetupMessage: "Zet biometrie aan en probeer het opnieuw",
+      biometricSettingsMessage:
+        "Zet Face ID of Touch ID aan en sta Nuri toe het te gebruiken in Instellingen. Probeer het daarna opnieuw.",
+      walletKeyWriteUnconfirmedMessage:
+        "Je telefoon heeft het opslaan van je walletsleutels niet bevestigd. Probeer het opnieuw.",
       passkeyPrfUnsupportedMessage:
         "Je wachtwoordmanager kan met deze passkey geen wallet ontgrendelen. Probeer het opnieuw met een andere passkey-aanbieder, zoals 1Password, de ingebouwde sleutelhanger van je apparaat of Google Password Manager op Android 14 of nieuwer.",
       lockScreenSetupMessage:
@@ -425,9 +432,12 @@ export const nl = {
       railSepa: "EUR (\u20AC) · SEPA",
       railUk: "GBP (£) · UK Faster Payments",
       railSwift: "Internationaal · SWIFT",
-      ownNameDepositsOnly:
-        "De naam op je bankrekening moet precies overeenkomen met de naam op je Nuri-account.",
+      ownNameOnlySepa:
+        "SEPA-betalingen naar deze rekening moeten van een rekening op jouw naam komen.",
+      ownNameOnlyUk:
+        "UK Faster Payments naar deze rekening moeten van een rekening op jouw naam komen.",
       detailsError: "Kaartgegevens konden niet worden geladen. Probeer het opnieuw.",
+      showCardDetails: "Kaartgegevens tonen",
       actionError: "De kaart kon niet worden bijgewerkt. Probeer het opnieuw.",
       frozenRevealHint: "Ontdooi je kaart om de gegevens te zien.",
       frozenAlert: "Je kaart is bevroren",
@@ -639,8 +649,7 @@ export const nl = {
       payLinkQrHint: "Voor een telefooncamera, niet voor een bitcoin-wallet",
       link: "Link",
       fromBank: "Vanaf je bank",
-      fromBankHint: "Een rekening op jouw naam",
-      bankNoteTitle: "Alleen vanaf een rekening op jouw naam",
+      fromBankHint: "IBAN en bankgegevens",
       bankNoteLands: "Het geld komt aan bij VISA & IBAN.",
     },
     BankCardPage: {
@@ -654,6 +663,7 @@ export const nl = {
       supportA11yLabel: "Chat met support",
       settingsA11yLabel: "Instellingen",
       nuriBalance: "Nuri-saldo",
+      allBalances: "Alle saldi: %{amount}",
       bankAndCard: "VISA & IBAN",
       manage: "Beheren",
       continue: "Doorgaan",
@@ -664,6 +674,7 @@ export const nl = {
       groupCardBanking: "Visa & bankieren",
       railEuro: "Euro",
       railDollar: "Dollar",
+      cashCanBecome: "%{amount} kan %{currency} worden",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
       railIban: "IBAN",
@@ -990,6 +1001,15 @@ export const nl = {
       verbSwitch: "Wisselen",
       findingRoute: "Route zoeken…",
       verbMove: "Verplaatsen",
+      bitcoinNetworkUnreachable: "Het Bitcoin-netwerk was niet bereikbaar. Er is niets verzonden.",
+      prepareTimedOut: "Deze wissel kon niet worden voorbereid. Er is niets verzonden.",
+      switchWithCard: "%{wallet} in je wallet en %{card} op je kaart worden ongeveer %{target}.",
+      switchCardOnly: "%{card} op je kaart wordt ongeveer %{target}.",
+      movingFromCard: "Geld komt van je kaart…",
+      balanceUnread: "Je saldo kon niet worden gelezen. Er is niets verplaatst.",
+      cardMoneyLate: "Het geld van je kaart is nog niet aangekomen. Er is niets gewisseld.",
+      onlyAvailable: "Maar %{value} beschikbaar",
+      useAmount: "%{value} gebruiken",
     },
   },
   modal: {

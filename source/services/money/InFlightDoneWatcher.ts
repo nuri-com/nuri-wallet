@@ -18,6 +18,7 @@ import { createForegroundPoller, type ForegroundPoller } from "../app/Foreground
 import { getNetworkStatus } from "../app/NetworkStatusService";
 import { MoneyInFlightStore, inFlightDoneRule, type MoneyInFlight } from "./MoneyInFlightStore";
 import { adoptLegacyInFlight } from "./legacyInFlight";
+import { rereadHistoryBank } from "./historyRefresh";
 import { walletTopUpState } from "../pay/PayWalletTopUp";
 import { isTerminalMovePhase, subscribeV2Moves } from "../swapkit/SwapKitV2MoveStatus";
 
@@ -165,6 +166,9 @@ export async function checkInFlightOnce(): Promise<void> {
           EventBus.emit(MoneyInFlightStore.OUTCOME, { id: record.id, outcome: verdict.outcome });
         } catch {}
       }
+      // A bank transfer's pending row goes only once the history has read the
+      // bank again, so its feed row takes the place without a gap (#2192).
+      if (record.kind === "sepa") await rereadHistoryBank();
       await MoneyInFlightStore.finish(record.id);
     }
   } finally {

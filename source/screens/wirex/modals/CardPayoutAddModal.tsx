@@ -165,9 +165,11 @@ const CardPayoutAddModal: React.FC<Props> = ({
           >
             <TextFieldLabel>{t("screen.CardPayout.nameLabel")}</TextFieldLabel>
           </TextField>
-          {/* Saved cards matching the typed name; gone once one is picked. */}
+          {/* Saved cards matching the typed name, only once a name is typed:
+              an empty new-card form never lists saved cards (#2191). Gone
+              once one is picked. */}
           <AddressBookSuggestions
-            active={visible && name.trim() !== pickedName}
+            active={visible && name.trim() !== "" && name.trim() !== pickedName}
             query={name}
             accepts={acceptsCardSend}
             onPick={pickSaved}

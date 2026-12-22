@@ -16,8 +16,13 @@ import {
   samePayoutDebit,
 } from "../../../lib/wirex/payoutReview";
 import { startSepaInFlight } from "../../../services/money/announce";
+import { emitTransactionsRefresh } from "../../../services/money/historyRefresh";
 import { startMovePill } from "../../../services/wallet/CardTransferPill";
 import { wirexService } from "../../../services/wirex/WirexService";
+import {
+  applyWirexPayoutDebit,
+  payoutTokenCurrency,
+} from "../../../services/wirex/payoutOptimisticDebit";
 
 type DebitToken = { tokenAddress: string; tokenSymbol: string; balance: number };
 
@@ -222,12 +227,20 @@ const SepaAmountConfirmationModal: React.FC<Props> = ({
           amount: value,
           fiat: /usd/i.test(debitToken.tokenSymbol) ? "USD" : "EUR",
         }).catch(() => {});
+        // Off the card balance now, fee included; a failed transfer gives it back.
+        void applyWirexPayoutDebit({
+          transferId: transfer.transferId,
+          amount: shown.debit?.amount ?? (payoutTokenCurrency(debitToken) === "EUR" ? value : null),
+          token: debitToken,
+        }).catch(() => {});
       }
       // The same status pill as every other move: Processing while the bank
       // transfer is pending, then Completed or failed as the bank feed says.
       // Without a transfer id there is nothing to follow, and no pill claims
       // an outcome it cannot know.
       if (transfer.transferId) startMovePill().settleByRows(transfer.transferId);
+      // The history reads the bank again (#2192), even when the sheet moved on.
+      emitTransactionsRefresh();
       if (current()) onSuccess();
     } catch {
       // Back on the amount, saying why. Closing silently made a rejected

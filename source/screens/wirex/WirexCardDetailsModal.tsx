@@ -27,7 +27,6 @@ import {
   ListActionTextMuted,
   ListActionTrailIcon,
   ListSeparator,
-  NuriIcon,
   Scroll,
   SelectField,
   SelectFieldAvatar,
@@ -53,6 +52,7 @@ import {
   bankDetailRails,
 } from "../../lib/wirex/bankDetailRails";
 import { cardTabHolderName, cardTabOffersIssueOnly } from "../../lib/wirex/cardState";
+import { type OwnNameOnlyRails, ownNameOnlyNoticeKey } from "../../lib/wirex/inboundThirdParty";
 import type { SwiftBankDetails } from "../../lib/wirex/swiftAccount";
 import { formatSortCodeInput } from "../../lib/wirex/ukPayments";
 import { type WirexCardLimit, wirexService } from "../../services/wirex/WirexService";
@@ -73,9 +73,14 @@ type Props = {
   revealCardId?: string | null;
   // The SDK rows could not show anything.
   onRevealFailed?: (reason: string) => void;
+  /** The user dismissed the Face ID / passkey step of the reveal. */
+  onRevealCancelled?: () => void;
   // The KYC'd name on the card / IBAN. Shown unmasked: it is not a secret, and
   // not knowing the exact spelling is what makes online checkouts fail.
   holderName?: string | null;
+  // Rails where Wirex reports third-party payments as not active. Only then
+  // does the Bank tab add a sender notice for the rail shown.
+  ownNameOnly?: OwnNameOnlyRails;
   iban: string | null;
   bic: string | null;
   // The UK account next to the IBAN (UK residents only); omitted or null
@@ -145,7 +150,9 @@ const WirexCardDetailsModal: React.FC<Props> = ({
   loading,
   revealCardId,
   onRevealFailed,
+  onRevealCancelled,
   holderName,
+  ownNameOnly,
   iban,
   bic,
   sortCode,
@@ -235,11 +242,12 @@ const WirexCardDetailsModal: React.FC<Props> = ({
     [iban, sortCode, accountNumber, swiftBank],
   );
   const activeRail = activeBankDetailRail(bankRails, pickedRail);
+  const ownNameOnlyKey = ownNameOnlyNoticeKey(activeRail, ownNameOnly);
 
   const bankItems = useMemo(() => {
     const list: DetailRow[] = [];
-    // Same name, different question: a SEPA sender has to match the holder on
-    // the account, so the Bank tab must answer it without a detour to Card.
+    // A sender needs the beneficiary name, so the Bank tab answers it without
+    // a detour to Card.
     if (holderName) {
       list.push({
         key: "accountHolder",
@@ -581,6 +589,7 @@ const WirexCardDetailsModal: React.FC<Props> = ({
                     cardId={cardId}
                     fields={CARD_SECRET_FIELDS}
                     onFailed={(reason) => onRevealFailed?.(reason)}
+                    onCancelled={() => onRevealCancelled?.()}
                   />
                 </View>
               ) : null}
@@ -607,27 +616,12 @@ const WirexCardDetailsModal: React.FC<Props> = ({
                 </View>
               ) : null}
               {items.length ? renderRows(items) : null}
-              {activeTab === "bank" && iban ? (
-                // Wirex only credits SEPA transfers sent from an account in the
-                // holder's own name; anything else bounces. A soft card rather
-                // than an Alert: the Alert message is one line and would cut
-                // the sentence off.
+              {activeTab === "bank" && ownNameOnlyKey ? (
                 <View paddingX="lg">
-                  <View
-                    variant="soft"
-                    radius="md"
-                    paddingX="lg"
-                    paddingY="md"
-                    direction="row"
-                    align="center"
-                    gap="md"
-                  >
-                    <NuriIcon name="bank" />
-                    <View direction="column" fill="grow-shrink">
-                      <Text size="sm" muted>
-                        {t("screen.WirexCard.ownNameDepositsOnly")}
-                      </Text>
-                    </View>
+                  <View variant="soft" radius="md" paddingX="lg" paddingY="md">
+                    <Text size="sm" muted>
+                      {t(ownNameOnlyKey)}
+                    </Text>
                   </View>
                 </View>
               ) : null}

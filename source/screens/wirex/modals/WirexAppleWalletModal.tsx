@@ -75,6 +75,7 @@ const WirexAppleWalletModal: React.FC<Props> = ({ visible, onClose, cardId, onOp
               cardId={cardId}
               fields={WALLET_FIELDS}
               onFailed={() => setFailed(true)}
+              onCancelled={onClose}
             />
           ) : null}
 

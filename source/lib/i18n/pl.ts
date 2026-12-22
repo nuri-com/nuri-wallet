@@ -118,6 +118,7 @@ export const pl = {
       targetedClaim: "Odbierz passkey %{username}",
       targetedCheckFailed: "Sprawdzenie nazwy nie powiodło się. Odśwież, aby spróbować ponownie.",
       passkeyError: "Twój passkey się nie otworzył. Dotknij ponownie, aby spróbować jeszcze raz.",
+      openSettings: "Otwórz Ustawienia",
       restoreBlockedSupportMessage:
         "Cześć, próbowałem zalogować się passkey z poprzedniej wersji aplikacji. Wygląda na to, że tego portfela nie da się tu przywrócić. Możecie mi pomóc?",
       restoreKeyMismatchSupportMessage:
@@ -171,6 +172,8 @@ export const pl = {
       minimumSatsLabel: "Minimum %{amount} sats",
       maximumSatsLabel: "Maksimum %{amount} sats",
       maxAvailableLabel: "Dostępne maks. %{amount}",
+      lightningShortfall: "Na Bitcoin Lightning brakuje %{amount} sats",
+      moveToLightning: "Przenieś %{amount} sats do Bitcoin Lightning",
       errorInvoiceAmountMissing: "Ta faktura nie podaje kwoty",
       errorNotLightningLink: "Tego linku nie można opłacić w Bitcoinie",
       ctaConfirmWithFee: "Potwierdź BTC %{total} z opłatą",
@@ -372,6 +375,10 @@ export const pl = {
       previousWalletNotRemoved:
         "Nie udało się jeszcze usunąć poprzedniego portfela z tego urządzenia. Uruchom aplikację ponownie i spróbuj jeszcze raz.",
       biometricSetupMessage: "Włącz biometrię i spróbuj ponownie",
+      biometricSettingsMessage:
+        "Włącz Face ID lub Touch ID i zezwól Nuri na korzystanie z nich w Ustawieniach, a potem spróbuj ponownie.",
+      walletKeyWriteUnconfirmedMessage:
+        "Twój telefon nie potwierdził zapisania kluczy portfela. Spróbuj ponownie.",
       passkeyPrfUnsupportedMessage:
         "Twój menedżer haseł nie może odblokować portfela tym passkey. Spróbuj ponownie z innym dostawcą passkey, np. 1Password, wbudowanym pękiem kluczy urządzenia lub Menedżerem haseł Google na Androidzie 14 lub nowszym.",
       lockScreenSetupMessage: "Ustaw kod urządzenia (blokadę ekranu) i spróbuj ponownie",
@@ -425,9 +432,11 @@ export const pl = {
       railSepa: "EUR (\u20AC) · SEPA",
       railUk: "GBP (£) · UK Faster Payments",
       railSwift: "Międzynarodowe · SWIFT",
-      ownNameDepositsOnly:
-        "Imię i nazwisko na Twoim koncie bankowym muszą dokładnie zgadzać się z imieniem i nazwiskiem na Twoim koncie Nuri.",
+      ownNameOnlySepa: "Płatności SEPA na to konto muszą pochodzić z konta na Twoje nazwisko.",
+      ownNameOnlyUk:
+        "Płatności UK Faster Payments na to konto muszą pochodzić z konta na Twoje nazwisko.",
       detailsError: "Nie udało się wczytać danych karty. Spróbuj ponownie.",
+      showCardDetails: "Pokaż dane karty",
       actionError: "Nie udało się zaktualizować karty. Spróbuj ponownie.",
       frozenRevealHint: "Odmroź kartę, aby zobaczyć jej dane.",
       frozenAlert: "Twoja karta jest zamrożona",
@@ -638,8 +647,7 @@ export const pl = {
       payLinkQrHint: "Dla aparatu telefonu, nie dla portfela bitcoin",
       link: "Link",
       fromBank: "Z Twojego banku",
-      fromBankHint: "Konto na Twoje imię i nazwisko",
-      bankNoteTitle: "Tylko z konta na Twoje imię i nazwisko",
+      fromBankHint: "IBAN i dane banku",
       bankNoteLands: "Pieniądze trafiają do VISA & IBAN.",
     },
     BankCardPage: {
@@ -653,6 +661,7 @@ export const pl = {
       supportA11yLabel: "Czat z pomocą",
       settingsA11yLabel: "Ustawienia",
       nuriBalance: "Saldo Nuri",
+      allBalances: "Wszystkie salda: %{amount}",
       bankAndCard: "VISA & IBAN",
       manage: "Zarządzaj",
       continue: "Kontynuuj",
@@ -663,6 +672,7 @@ export const pl = {
       groupCardBanking: "Visa i bankowość",
       railEuro: "Euro",
       railDollar: "Dolar",
+      cashCanBecome: "%{amount} może stać się walutą %{currency}",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
       railIban: "IBAN",
@@ -987,6 +997,16 @@ export const pl = {
       verbSwitch: "Zmień",
       findingRoute: "Szukam trasy…",
       verbMove: "Przenieś",
+      bitcoinNetworkUnreachable:
+        "Nie udało się połączyć z siecią Bitcoin. Nic nie zostało wysłane.",
+      prepareTimedOut: "Nie udało się przygotować tej wymiany. Nic nie zostało wysłane.",
+      switchWithCard: "%{wallet} w portfelu i %{card} na karcie zmienią się w około %{target}.",
+      switchCardOnly: "%{card} na karcie zmieni się w około %{target}.",
+      movingFromCard: "Przenoszenie pieniędzy z karty…",
+      balanceUnread: "Nie udało się odczytać salda. Nic nie zostało przeniesione.",
+      cardMoneyLate: "Pieniądze z karty jeszcze nie dotarły. Nic nie zostało wymienione.",
+      onlyAvailable: "Dostępne tylko %{value}",
+      useAmount: "Użyj %{value}",
     },
   },
   modal: {

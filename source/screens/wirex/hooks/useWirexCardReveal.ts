@@ -8,6 +8,10 @@
 // The SDK's tokens live in wirexService.cardSdk and are dropped when the rows
 // unmount. A failure from rows that already unmounted never fires (they cancel
 // on unmount), so it cannot close a newer reveal. Nothing here is ever logged.
+//
+// Only a real failure reaches support (#1448): a dismissed Face ID / passkey
+// step closes the sheet quietly (cancelled), and a failure Wirex marks as
+// temporary stays in the sheet with a retry button (the rows handle that).
 import { useCallback, useState } from "react";
 import { reportErrorToSupport } from "../../../lib/support/reportErrorToSupport";
 
@@ -28,6 +32,8 @@ export type WirexCardRevealState = {
   reveal: (target: WirexCardRevealTarget) => Promise<void>;
   /** The SDK could not show anything: close and tell support. */
   failed: (reason: string) => void;
+  /** The user dismissed the step-up: close, report nothing. */
+  cancelled: () => void;
   /** Close and drop the card. */
   close: () => void;
 };
@@ -67,5 +73,5 @@ export function useWirexCardReveal(): WirexCardRevealState {
     [close],
   );
 
-  return { visible, initialTab, revealCardId, open, reveal, failed, close };
+  return { visible, initialTab, revealCardId, open, reveal, failed, cancelled: close, close };
 }

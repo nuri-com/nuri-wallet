@@ -5,7 +5,8 @@
 // to its passkey (or, with none, up to its send) and waits there for the tap.
 // Leaving the review cancels it. A preparation that ends with the review still
 // up (it went stale, or the passkey was dismissed) is done again a couple of
-// times, then `onGiveUp` steps the review back.
+// times, then `onGiveUp` steps the review back. A payment the user confirmed
+// is never prepared again under the same open review (#2008).
 import { useEffect, useRef, useState } from "react";
 import {
   type ReviewConsent,
@@ -37,6 +38,8 @@ export function preparedReviewNext(
 export function usePreparedReview(options: {
   /** The review is up and its payment can be confirmed. */
   active: boolean;
+  /** The review is on screen, confirmable or not (busy, still pricing). */
+  shown: boolean;
   /** What is reviewed (recipient, amount): a change prepares it afresh. */
   subject: string;
   /** Runs the payment against the consent; settles when it ended either way. */
@@ -50,7 +53,7 @@ export function usePreparedReview(options: {
   /** Confirmed with the tap: the button is its pending circle. */
   confirmed: boolean;
 } {
-  const { active, subject } = options;
+  const { active, shown, subject } = options;
   const [state, setState] = useState<ReviewConsentState | null>(null);
   const consentRef = useRef<ReviewConsent | null>(null);
   const redoneRef = useRef(0);
@@ -60,6 +63,15 @@ export function usePreparedReview(options: {
   const runningRef = useRef<Promise<void>>(Promise.resolve());
   const latest = useRef(options);
   latest.current = options;
+  // The subject whose payment was confirmed under this open review. It ran
+  // for real (paid, or failed after the tap), so `active` coming back once the
+  // screen is no longer busy must not prepare it again: that paid the same
+  // invoice a second time (#2008). Cleared only when the review goes away.
+  const confirmedSubjectRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!shown) confirmedSubjectRef.current = null;
+  }, [shown]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `redo` and `subject` only re-run it
   useEffect(() => {
@@ -67,10 +79,17 @@ export function usePreparedReview(options: {
       redoneRef.current = 0;
       return;
     }
+    if (confirmedSubjectRef.current === subject) {
+      // Nothing to confirm here any more: step the review back, unless the
+      // screen closes first (a paid send does).
+      const handle = setTimeout(() => latest.current.onGiveUp(), REDO_AFTER_MS);
+      return () => clearTimeout(handle);
+    }
     const armed = armReviewConsent();
     consentRef.current = armed;
     setState(armed.state());
     const off = armed.subscribe(() => {
+      if (armed.state().confirmed) confirmedSubjectRef.current = subject;
       if (consentRef.current === armed) setState(armed.state());
     });
     let left = false;

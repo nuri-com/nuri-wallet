@@ -579,7 +579,9 @@ const btcToStableEngine: SwapEngine = {
           // options this wallet's declared capabilities can finish.
           executable: true,
           requirements: [] as const,
-          expiresAt: null as number | null,
+          // When the server stops honouring this option: the review prices it
+          // again rather than commit one about to lapse (#2028).
+          expiresAt: option.validUntilMs,
           sendSource,
           detail: {
             sats: option.sats,

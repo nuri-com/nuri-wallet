@@ -94,6 +94,20 @@ export function isBiometricPromptDismissal(_error: unknown): boolean {
   return false;
 }
 
+export const BIOMETRICS_UNAVAILABLE_MESSAGE = "Biometric authentication not available";
+export const WALLET_KEY_WRITE_UNCONFIRMED_MESSAGE = "Wallet key write not confirmed by device";
+
+export function isIosBiometryAuthFailed(_error: unknown): boolean {
+  return false;
+}
+
+/** No keychain access control in a browser: nothing to check before a ceremony. */
+export async function isWalletKeyBiometryUsable(): Promise<boolean> {
+  return true;
+}
+
+export async function assertWalletKeyBiometryUsable(): Promise<void> {}
+
 export function clearPrivateKeyMemoryCache(_keyType?: "bitcoin" | "ethereum" | "nostr"): void {}
 
 export function setAppLocked(_locked: boolean): void {}

@@ -31,8 +31,10 @@ import type { ArkadeWalletSummary } from "../arkade/types/wallet";
 import { group, logger } from "../../lib/log";
 import {
   decideAnchoredBalance,
+  noteHeldRead,
   type OutgoingBalanceAnchor,
 } from "../../lib/bitcoin/outgoingBalanceAnchor";
+import { createFreshReadCoalescer } from "../../lib/balance/freshReadCoalescer";
 
 // Balance is an EVENT only when it changes; unchanged polls are trace-tier.
 const balanceLog = logger("services/bitcoin/BitcoinBalanceStore.ts");
@@ -61,9 +63,8 @@ export type ArkadeReceiveUpdatePayload = {
 const OUTGOING_ARKADE_BALANCE_HOLD_TTL_MS = 30 * 60 * 1000;
 // An Arkade/Lightning send settles in seconds: the corridor returns the
 // preconfirmed change with the send itself. Anchoring it for the exit TTL
-// keeps the pre-send figure on screen long after the sats left whenever the
-// change is dust and the settleable read lands under the promise — every read
-// below `expected` is "hold", so the user keeps seeing money that is gone.
+// kept the promised figure on screen long after the sats left whenever the
+// settled read landed under the promise and was not yet confirmed as settled.
 export const OUTGOING_ARKADE_SEND_HOLD_TTL_MS = 5 * 60 * 1000;
 
 function parseArkadeSats(value: string | number | undefined): number {
@@ -141,10 +142,12 @@ class BitcoinBalanceStore {
   // owner are dropped. With nothing claimed every caller polls as before.
   private pollOwner: symbol | null = null;
 
-  // One refresh per freshness class at a time, keyed on forceFresh. The driver's
-  // poll, a screen's own tick and an inbound event land in the same beat, and
-  // without this they fan out into parallel round trips for one number.
-  private refreshInFlight = new Map<boolean, Promise<void>>();
+  // One refresh per freshness class at a time. The driver's poll, a screen's own
+  // tick and an inbound event land in the same beat, and without this they fan
+  // out into parallel round trips for one number. A forced refresh never joins
+  // a read that started before it: that read cannot see the payment it follows.
+  private readonly pollRefresh = createFreshReadCoalescer<void>();
+  private readonly forcedRefresh = createFreshReadCoalescer<void>();
 
   // ---- Public subscription surface ----
 
@@ -213,15 +216,8 @@ class BitcoinBalanceStore {
   async refresh(reason: BitcoinBalanceRefreshReason, owner?: symbol): Promise<void> {
     if (reason === "poll" && this.pollOwner !== null && owner !== this.pollOwner) return;
     const forceFresh = reason !== "poll";
-    const pending = this.refreshInFlight.get(forceFresh);
-    if (pending) return pending;
-    const run = (async () => {
-      await this.refreshArkade(forceFresh);
-    })().finally(() => {
-      if (this.refreshInFlight.get(forceFresh) === run) this.refreshInFlight.delete(forceFresh);
-    });
-    this.refreshInFlight.set(forceFresh, run);
-    return run;
+    const lane = forceFresh ? this.forcedRefresh : this.pollRefresh;
+    return lane.run(() => this.refreshArkade(forceFresh), forceFresh);
   }
 
   /**
@@ -392,6 +388,9 @@ class BitcoinBalanceStore {
         expected,
         preSendTotal: baseline,
         expiresAt: Date.now() + ttl,
+        // Only a send's short hold settles with the send; the long default is
+        // a collaborative exit's, whose change waits for a round.
+        settlesWithSend: ttl <= OUTGOING_ARKADE_SEND_HOLD_TTL_MS,
       };
       this.setSnapshot({
         bitcoinBalance: withBitcoinBalanceTotal(this.snapshot.bitcoinBalance, expected),
@@ -508,14 +507,18 @@ class BitcoinBalanceStore {
     // why one payment walked the balance through the old figure, nothing, and
     // the old figure again before landing.
     //
-    // What DOES settle it is a read at or below `expected`: the real figure is
-    // `expected` minus whatever fee the rail charged, so it arrives just under
-    // the promise and retires the anchor. A deliberate sweep anchors at zero
-    // and its zero read settles it the same way.
+    // What DOES settle it is a read between the two, a read within a fee of
+    // `expected` (the rail charged one on top), or the same lower figure read
+    // twice a while apart (the send cost more than promised; the mid-send gap
+    // never lasts that long). A deliberate sweep anchors at zero and its zero
+    // read settles it the same way.
     // One rule, and it lives in the helper: the store used to carry a second
     // opinion about the same read, which is how a positive mid-send undershoot
     // cleared the anchor here while the helper said to hold it.
-    if (anchor && decideAnchoredBalance(anchor, total, Date.now()) === "hold") {
+    const now = Date.now();
+    if (anchor && decideAnchoredBalance(anchor, total, now) === "hold") {
+      // Remembered so the next read can confirm a low figure as settled.
+      this.arkadeOutgoingAnchor = noteHeldRead(anchor, total, now);
       this.setSnapshot({
         bitcoinBalance: withBitcoinBalanceTotal(next, anchor.expected),
         bitcoinBalanceSource: "live",

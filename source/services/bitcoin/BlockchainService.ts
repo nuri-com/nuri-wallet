@@ -3,6 +3,7 @@ import { ESPLORA_FALLBACK_API_BASE_URL, MEMPOOL_API_BASE_URL } from "../../confi
 import { errMsg } from "../../lib/errorMessage";
 import type { AddressTx } from "../../types/bitcoin";
 import { type SpendableSplit, splitSpendable } from "../../lib/bitcoin/spendableUtxos";
+import { BitcoinNetworkError, type EsploraPath } from "./bitcoinNetworkError";
 
 // mempool.space /v1/fees/recommended response.
 type EsploraFeeEstimates = {
@@ -57,6 +58,11 @@ interface AddressSummary {
   mempool_stats?: AddressSummaryStats;
 }
 
+/** An answer: the read value when it was OK, else only its status. */
+type EsploraAnswer<T> = { ok: boolean; status: number; value?: T };
+
+const TIMED_OUT = Symbol.for("nuri.esplora.timedOut");
+
 class BlockchainService {
   private esploraUrl = MEMPOOL_API_BASE_URL;
   private lastSyncTime = 0;
@@ -110,25 +116,77 @@ class BlockchainService {
     return `${ESPLORA_FALLBACK_API_BASE_URL}${path}`;
   }
 
-  private async fetchWithTimeout(url: string, init?: RequestInit): Promise<Response> {
-    try {
-      return await this.fetchOnce(url, init);
-    } catch (error: unknown) {
-      // Unreachable host, not a bad request: every response, including a 4xx,
-      // comes back through the branch above. Retrying the identical path on the
-      // second Esplora is the difference between a balance and a zero.
-      const fallback = this.fallbackUrlFor(url);
-      if (!fallback) throw error;
-      const response = await this.fetchOnce(fallback, init);
-      // It answered — stay there for the rest of the session rather than paying
-      // the primary's timeout on every single read.
+  /**
+   * One GET against Esplora, failing over to the second Esplora when the first
+   * gives no usable answer: no connection, too slow, a 429 or a 5xx. Any other
+   * status is an answer about the request itself and is not asked again. The
+   * timeout covers reading the body too. Resolves only with the read value;
+   * everything else is a BitcoinNetworkError naming the host asked last.
+   */
+  private async read<T>(
+    path: EsploraPath,
+    url: string,
+    source: string,
+    consume: (response: Response) => Promise<T>,
+  ): Promise<T> {
+    const first = await this.readOnce(path, url, source, consume);
+    if (!(first instanceof BitcoinNetworkError)) return first.value;
+    const fallback = first.retryable ? this.fallbackUrlFor(url) : null;
+    if (!fallback) throw first;
+    const second = await this.readOnce(path, fallback, source, consume, first.host);
+    // It answered: stay there for the rest of the session rather than paying
+    // the primary's failure on every single read.
+    if (!(second instanceof BitcoinNetworkError) || !second.retryable) {
       this.esploraUrl = ESPLORA_FALLBACK_API_BASE_URL;
-      return response;
+    }
+    if (second instanceof BitcoinNetworkError) throw second;
+    return second.value;
+  }
+
+  private async readOnce<T>(
+    path: EsploraPath,
+    url: string,
+    source: string,
+    consume: (response: Response) => Promise<T>,
+    after?: string,
+  ): Promise<{ value: T } | BitcoinNetworkError> {
+    const host = this.hostOf(url);
+    try {
+      const answer = await this.fetchOnce(url, this.tagInit(source), consume);
+      if (answer.ok) return { value: answer.value as T };
+      return new BitcoinNetworkError({
+        kind: "http",
+        host,
+        path,
+        httpStatus: answer.status,
+        after,
+      });
+    } catch (error: unknown) {
+      const timedOut = (error as Record<PropertyKey, unknown> | null)?.[TIMED_OUT] === true;
+      return new BitcoinNetworkError({
+        kind: timedOut ? "timeout" : "transport",
+        host,
+        path,
+        timeoutMs: this.requestTimeoutMs,
+        after,
+        cause: error,
+      });
     }
   }
 
-  private async fetchOnce(url: string, init?: RequestInit): Promise<Response> {
+  private async fetchOnce<T>(
+    url: string,
+    init: RequestInit,
+    consume: (response: Response) => Promise<T>,
+  ): Promise<EsploraAnswer<T>> {
     const ms = this.requestTimeoutMs;
+    const timeout = () =>
+      Object.assign(new Error(`timeout after ${ms}ms`), { [TIMED_OUT]: true as const });
+    const answer = async (signal?: AbortSignal): Promise<EsploraAnswer<T>> => {
+      const response = await fetch(url, signal ? { ...init, signal } : init);
+      if (!response.ok) return { ok: false, status: response.status };
+      return { ok: true, status: response.status, value: await consume(response) };
+    };
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     if (controller) {
       const id = setTimeout(() => {
@@ -137,11 +195,9 @@ class BlockchainService {
         } catch {}
       }, ms);
       try {
-        return await fetch(url, { ...(init ?? {}), signal: controller.signal });
+        return await answer(controller.signal);
       } catch (error: unknown) {
-        if (error instanceof Error && error.name === "AbortError") {
-          throw new Error(`timeout after ${ms}ms`);
-        }
+        if (controller.signal.aborted) throw timeout();
         throw error;
       } finally {
         clearTimeout(id);
@@ -149,15 +205,20 @@ class BlockchainService {
     }
 
     // Fallback: timeout without abort (avoids hanging refresh locks).
-    const p = fetch(url, init);
+    const p = answer();
     // Prevent "losing" race branch from becoming an unhandled rejection.
     p.catch(() => {});
-    return (await Promise.race([
-      p,
-      new Promise<Response>((_, reject) =>
-        setTimeout(() => reject(new Error(`timeout after ${ms}ms`)), ms),
-      ),
-    ])) as Response;
+    let id: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        p,
+        new Promise<never>((_, reject) => {
+          id = setTimeout(() => reject(timeout()), ms);
+        }),
+      ]);
+    } finally {
+      if (id) clearTimeout(id);
+    }
   }
 
   /**
@@ -171,16 +232,7 @@ class BlockchainService {
       const url = `${this.esploraUrl}/address/${address}/utxo`;
       op.log("GET /address/:address/utxo");
 
-      const response = await this.fetchWithTimeout(url, this.tagInit("bitcoin:utxos"));
-      op.log(`Response status: ${response.status}`);
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        op.error("API error", errorText);
-        throw new Error(`Failed to fetch UTXOs: ${response.statusText} - ${errorText}`);
-      }
-
-      const utxos: UTXO[] = await response.json();
+      const utxos = await this.read<UTXO[]>("utxo", url, "bitcoin:utxos", (r) => r.json());
 
       let confirmedCount = 0;
       let unconfirmedCount = 0;
@@ -209,14 +261,7 @@ class BlockchainService {
 
       return utxos;
     } catch (error: unknown) {
-      const msg = errMsg(error);
-      op.error("Network error", msg);
-
-      // Check if it's a network error
-      if (msg.includes("fetch")) {
-        throw new Error(`Network error: Unable to connect to ${this.esploraUrl}`);
-      }
-
+      op.error("Network error", errMsg(error));
       throw error;
     } finally {
       op.end("Finished");
@@ -260,21 +305,16 @@ class BlockchainService {
     const op = newOp("BlockchainService", "fetchAddressSummary", LOG_EMOJI.bitcoin);
     try {
       const url = `${this.esploraUrl}/address/${address}`;
-      const response = await this.fetchWithTimeout(url, this.tagInit("bitcoin:addressSummary"));
-      if (!response.ok) {
-        const errorText = await response.text();
-        op.error("API error", errorText);
-        throw new Error(`Failed to fetch address summary: ${response.statusText} - ${errorText}`);
-      }
-      const summary = (await response.json()) as AddressSummary;
-      op.log(`ok addr=${this.shortAddress(address)} status=${response.status}`);
+      const summary = await this.read<AddressSummary>(
+        "address",
+        url,
+        "bitcoin:addressSummary",
+        (r) => r.json(),
+      );
+      op.log(`ok addr=${this.shortAddress(address)}`);
       return summary;
     } catch (error: unknown) {
-      const msg = errMsg(error);
-      op.error("Network error", msg);
-      if (msg.includes("fetch")) {
-        throw new Error(`Network error: Unable to connect to ${this.esploraUrl}`);
-      }
+      op.error("Network error", errMsg(error));
       throw error;
     } finally {
       op.end("OK");
@@ -333,13 +373,9 @@ class BlockchainService {
 
     try {
       const url = `${this.esploraUrl}/blocks/tip/height`;
-      const response = await this.fetchWithTimeout(url, this.tagInit("bitcoin:blockHeight"));
-
-      if (!response.ok) {
-        throw new Error(`Failed to fetch block height: ${response.statusText}`);
-      }
-
-      const height = await response.json();
+      const height = await this.read<number>("tip-height", url, "bitcoin:blockHeight", (r) =>
+        r.json(),
+      );
       op.log(`Current height: ${height}`);
       return height;
     } catch (error: unknown) {
@@ -477,15 +513,7 @@ class BlockchainService {
 
     try {
       const url = `${this.esploraUrl}/tx/${txid}`;
-      const response = await fetch(url, this.tagInit("bitcoin:tx"));
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("[BlockchainService:getTransaction] ❌ Failed to fetch:", errorText);
-        throw new Error(`Failed to fetch transaction: ${response.statusText}`);
-      }
-
-      const tx = (await response.json()) as AddressTx;
+      const tx = await this.read<AddressTx>("tx", url, "bitcoin:tx", (r) => r.json());
       console.log("[BlockchainService:getTransaction] ✅ Transaction fetched");
       console.log(
         "[BlockchainService:getTransaction] Confirmations:",
@@ -510,13 +538,7 @@ class BlockchainService {
     try {
       const url = `${this.esploraUrl}/address/${address}/txs`;
       op.log(`Request URL: ${url}`);
-      const response = await this.fetchWithTimeout(url, this.tagInit("bitcoin:addressTxs"));
-      if (!response.ok) {
-        const errorText = await response.text();
-        op.error("API error", errorText);
-        throw new Error(`Failed to fetch transactions: ${response.statusText}`);
-      }
-      const txs = (await response.json()) as AddressTx[];
+      const txs = await this.read<AddressTx[]>("txs", url, "bitcoin:addressTxs", (r) => r.json());
       op.log(`Fetched ${txs.length} transactions`);
       return Array.isArray(txs) ? txs : [];
     } catch (error: unknown) {
@@ -536,15 +558,9 @@ class BlockchainService {
       // Esplora expects the last seen txid as a path param
       const url = `${this.esploraUrl}/address/${address}/txs/chain/${lastSeenTxid}`;
       op.log(`Request URL: ${url}`);
-      const response = await this.fetchWithTimeout(url, this.tagInit("bitcoin:addressTxs:more"));
-      if (!response.ok) {
-        const errorText = await response.text();
-        op.error("API error", errorText);
-        throw new Error(
-          `Failed to fetch more transactions: ${response.status} ${response.statusText}`,
-        );
-      }
-      const txs = (await response.json()) as AddressTx[];
+      const txs = await this.read<AddressTx[]>("txs-chain", url, "bitcoin:addressTxs:more", (r) =>
+        r.json(),
+      );
       op.log(`Fetched ${txs.length} more transactions`);
       return Array.isArray(txs) ? txs : [];
     } catch (error: unknown) {
@@ -597,15 +613,7 @@ class BlockchainService {
 
     try {
       const url = `${this.esploraUrl}/tx/${txid}/hex`;
-      const response = await fetch(url, this.tagInit("bitcoin:rawTx"));
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("[BlockchainService:getRawTransaction] ❌ Failed to fetch:", errorText);
-        throw new Error(`Failed to fetch raw transaction: ${response.statusText}`);
-      }
-
-      const txHex = await response.text();
+      const txHex = await this.read("tx-hex", url, "bitcoin:rawTx", (r) => r.text());
       console.log("[BlockchainService:getRawTransaction] ✅ Raw transaction fetched");
       console.log("[BlockchainService:getRawTransaction] Hex length:", txHex.length);
 
@@ -624,13 +632,9 @@ class BlockchainService {
 
     try {
       const url = `${this.esploraUrl}/tx/${txid}/status`;
-      const response = await fetch(url, this.tagInit("bitcoin:txStatus"));
-
-      if (!response.ok) {
-        throw new Error(`Failed to fetch transaction status: ${response.statusText}`);
-      }
-
-      const status = await response.json();
+      const status = await this.read<TransactionStatus>("tx-status", url, "bitcoin:txStatus", (r) =>
+        r.json(),
+      );
       console.log(
         "[BlockchainService:getTransactionStatus] Status:",
         status.confirmed ? "confirmed" : "unconfirmed",
@@ -699,13 +703,10 @@ class BlockchainService {
       const url = `${this.esploraUrl}/v1/fees/recommended`;
       console.log("[BlockchainService:getFeeEstimates] URL:", url);
 
-      const response = await fetch(url, this.tagInit("bitcoin:fees"));
-
-      if (!response.ok) {
-        throw new Error(`Failed to fetch fee estimates: ${response.statusText}`);
-      }
-
-      const fees = (await response.json()) as EsploraFeeEstimates;
+      // A mempool-only path: bounded by the timeout, never failed over.
+      const fees = await this.read<EsploraFeeEstimates>("fees", url, "bitcoin:fees", (r) =>
+        r.json(),
+      );
       console.log("[BlockchainService:getFeeEstimates] ✅ Fee estimates (sat/vB):");
       console.log("[BlockchainService:getFeeEstimates]   Fast (10 min):", fees.fastestFee);
       console.log("[BlockchainService:getFeeEstimates]   Medium (30 min):", fees.halfHourFee);
@@ -738,13 +739,7 @@ class BlockchainService {
 
     try {
       const url = `${this.esploraUrl}/blocks/tip/height`;
-      const response = await fetch(url, this.tagInit("bitcoin:blockHeight"));
-
-      if (!response.ok) {
-        throw new Error(`Failed to fetch blockchain info: ${response.statusText}`);
-      }
-
-      const height = await response.text();
+      const height = await this.read("tip-height", url, "bitcoin:blockHeight", (r) => r.text());
       console.log("[BlockchainService:getBlockchainInfo] ✅ Current block height:", height);
 
       return { height: Number.parseInt(height) };

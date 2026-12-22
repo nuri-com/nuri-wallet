@@ -15,6 +15,8 @@ type FailureFields = {
   code?: unknown;
   httpStatus?: unknown;
   retryable?: unknown;
+  /** A Bitcoin network read: the host that was asked last (#2156). */
+  host?: unknown;
 };
 
 /** A short token only: anything else (free text, a value with spaces) is dropped. */
@@ -35,6 +37,8 @@ export function moveFailureContext(quote: QuoteLike, error: unknown): string {
   if (typeof fields.httpStatus === "number" && fields.httpStatus > 0) {
     parts.push(`http=${fields.httpStatus}`);
   }
+  const host = token(fields.host);
+  if (host) parts.push(`host=${host}`);
   if (fields.retryable === true) parts.push("retryable=true");
   const name = token(fields.name);
   if (name && name !== "Error") parts.push(`error=${name}`);

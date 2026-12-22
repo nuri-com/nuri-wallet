@@ -112,6 +112,7 @@ export const sw = {
       targetedClaim: "Dai Passkey ya %{username}",
       targetedCheckFailed: "Ukaguzi wa jina umeshindwa. Pakia upya ili kujaribu tena.",
       passkeyError: "Passkey yako haikufunguka. Gusa tena kujaribu.",
+      openSettings: "Fungua Mipangilio",
       restoreBlockedSupportMessage:
         "Habari, nilijaribu kuingia kwa passkey kutoka toleo la awali la programu. Inaonekana pochi hii haiwezi kurejeshwa hapa. Unaweza kunisaidia?",
       restoreKeyMismatchSupportMessage:
@@ -170,6 +171,8 @@ export const sw = {
       // Lightning, so the screen states the smaller figure this rail can move
       // rather than calling the balance insufficient.
       maxAvailableLabel: "Hadi %{amount} zinapatikana",
+      lightningShortfall: "Bitcoin Lightning imepungukiwa na sats %{amount}",
+      moveToLightning: "Hamisha sats %{amount} kwenda Bitcoin Lightning",
       errorInvoiceAmountMissing: "Ankara hii haina kiasi",
       errorNotLightningLink: "Kiungo hiki hakiwezi kulipwa kwa Bitcoin",
       ctaConfirmWithFee: "Thibitisha BTC %{total} pamoja na ada",
@@ -374,6 +377,10 @@ export const sw = {
       previousWalletNotRemoved:
         "Pochi ya awali bado haijaondolewa kwenye kifaa hiki. Anzisha upya programu na ujaribu tena.",
       biometricSetupMessage: "Tafadhali washa bayometriki na ujaribu tena",
+      biometricSettingsMessage:
+        "Washa Face ID au Touch ID na uruhusu Nuri kuitumia katika Mipangilio, kisha ujaribu tena.",
+      walletKeyWriteUnconfirmedMessage:
+        "Simu yako haikuthibitisha kuhifadhi funguo za wallet yako. Tafadhali jaribu tena.",
       passkeyPrfUnsupportedMessage:
         "Kidhibiti chako cha manenosiri hakiwezi kufungua pochi kwa passkey hii. Jaribu tena kwa mtoa passkey mwingine, kama 1Password, keychain iliyojengwa ndani ya kifaa chako, au Google Password Manager kwenye Android 14 au mpya zaidi.",
       lockScreenSetupMessage: "Tafadhali weka nenosiri la kifaa (kufunga skrini) na ujaribu tena",
@@ -422,9 +429,12 @@ export const sw = {
       railSepa: "EUR (\u20AC) · SEPA",
       railUk: "GBP (£) · UK Faster Payments",
       railSwift: "Kimataifa · SWIFT",
-      ownNameDepositsOnly:
-        "Jina kwenye akaunti yako ya benki lazima lilingane kabisa na jina kwenye akaunti yako ya Nuri.",
+      ownNameOnlySepa:
+        "Malipo ya SEPA kwenda akaunti hii lazima yatoke kwenye akaunti iliyo kwa jina lako.",
+      ownNameOnlyUk:
+        "Malipo ya UK Faster Payments kwenda akaunti hii lazima yatoke kwenye akaunti iliyo kwa jina lako.",
       detailsError: "Imeshindwa kupakia maelezo ya kadi. Jaribu tena.",
+      showCardDetails: "Onyesha maelezo ya kadi",
       actionError: "Imeshindwa kusasisha kadi. Jaribu tena.",
       frozenRevealHint: "Ondoa usimamishaji wa kadi yako ili kuona maelezo yake.",
       frozenAlert: "Kadi yako imesimamishwa",
@@ -633,8 +643,7 @@ export const sw = {
       payLinkQrHint: "Kwa kamera ya simu, si kwa pochi ya bitcoin",
       link: "Kiungo",
       fromBank: "Kutoka benki yako",
-      fromBankHint: "Akaunti kwa jina lako",
-      bankNoteTitle: "Kutoka akaunti iliyo kwa jina lako tu",
+      fromBankHint: "IBAN na maelezo ya benki",
       bankNoteLands: "Pesa zinafika kwenye VISA & IBAN.",
     },
     BankCardPage: {
@@ -648,6 +657,7 @@ export const sw = {
       supportA11yLabel: "Ongea na msaada",
       settingsA11yLabel: "Mipangilio",
       nuriBalance: "Salio la Nuri",
+      allBalances: "Salio zote: %{amount}",
       bankAndCard: "VISA & IBAN",
       manage: "Simamia",
       continue: "Endelea",
@@ -657,6 +667,7 @@ export const sw = {
       groupCardBanking: "Kadi na Benki",
       railEuro: "Euro",
       railDollar: "Dola",
+      cashCanBecome: "%{amount} zinaweza kuwa %{currency}",
       railBitcoin: "Bitcoin",
       railBitcoinLightning: "Bitcoin Lightning",
       railIban: "IBAN",
@@ -981,6 +992,16 @@ export const sw = {
       verbSwitch: "Badilisha",
       findingRoute: "Inatafuta njia…",
       verbMove: "Hamisha",
+      bitcoinNetworkUnreachable: "Imeshindwa kufikia mtandao wa Bitcoin. Hakuna kilichotumwa.",
+      prepareTimedOut: "Imeshindwa kuandaa ubadilishaji huu. Hakuna kilichotumwa.",
+      switchWithCard:
+        "%{wallet} kwenye pochi yako na %{card} kwenye kadi yako zinakuwa takriban %{target}.",
+      switchCardOnly: "%{card} kwenye kadi yako zinakuwa takriban %{target}.",
+      movingFromCard: "Inahamisha pesa kutoka kwenye kadi yako…",
+      balanceUnread: "Hatukuweza kusoma salio lako. Hakuna kilichohamishwa.",
+      cardMoneyLate: "Pesa kutoka kwenye kadi yako bado hazijafika. Hakuna kilichobadilishwa.",
+      onlyAvailable: "Zinapatikana %{value} tu",
+      useAmount: "Tumia %{value}",
     },
   },
   modal: {

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "source_sha": "58f585227c871e176772c3b9670fa07d4540b0a8",
-  "release_id": "pwa-58f585227c87",
-  "app_version": "0.118.0",
+  "source_sha": "322e75b4239fa027e865f4fe91449e0bcbc54c69",
+  "release_id": "pwa-322e75b4239f",
+  "app_version": "0.119.0",
   "origin": "https://app.nuri.com",
   "files": [
     {
-      "path": "_expo/static/js/web/__common-b43653be74de987ff961bc43924c9785.js",
+      "path": "_expo/static/js/web/__common-4b27b8bfafedd12592f430cffb7b4b0d.js",
       "bytes": 60988,
-      "sha256": "9cb1b15232649b02c387a612819fccf55affbea76eef06ec1ffc4aee65f9fc67"
+      "sha256": "d8a5311e587e9c3110b9c88f54d9dfeddf8ba7726d89d5d893eac33daf7335e7"
     },
     {
       "path": "_expo/static/js/web/__expo-metro-runtime-b6df207378fad70f7d5676de945fdb11.js",
@@ -16,59 +16,59 @@
       "sha256": "bcba8c97237de4c5314c739c0aca09b2f505b99e2611f42de6b332688a4c0420"
     },
     {
-      "path": "_expo/static/js/web/browser-3fa899bec17ccc4f5061a6a07459328d.js",
+      "path": "_expo/static/js/web/browser-fbd8e2f756fdd179c310672e5b026321.js",
       "bytes": 178,
-      "sha256": "940a23538cbd9bda8134c1f96de268f1e8440a4e7d024ec9d62b319f064a0648"
+      "sha256": "a55ba76b9336fb230bd019e987d9fcf1cbf9972a098a7671948f7fa4eddba536"
     },
     {
-      "path": "_expo/static/js/web/index-8b1833e9af22d84fca9448e49d7208fe.js",
+      "path": "_expo/static/js/web/index-14a3e2ac40d5b6bb4e55f81376758bc0.js",
       "bytes": 8065,
-      "sha256": "765023968c14bcca0fe6d5ee05f741e4c7a5fcd8f3672ad6c5c07dbdc1e58c65"
+      "sha256": "67019575d25e0fb6c154e88551eedc1cefc6d894a4f407c8694096b16f553464"
     },
     {
-      "path": "_expo/static/js/web/index-8dad04cb13dd2810f95ee6c0b8104fc3.js",
+      "path": "_expo/static/js/web/index-b665d93dc27732b60c7c436a4f8b5e34.js",
       "bytes": 8065,
-      "sha256": "9e8506243ac7a029b0ac010b3abc2df4886ac5144f0051c1dbe63845f189596c"
+      "sha256": "60d456f6ed4c1d1814d346fe1845846171cef2c39fb81e9d05d2ebf00346391f"
     },
     {
-      "path": "_expo/static/js/web/index-b1cef0d6f198577c05e831d93b47e0a2.js",
-      "bytes": 11647518,
-      "sha256": "7de6a27e051720bf5194a04927da85b438f142e02d72caf6a0be5ea7e4482141"
-    },
-    {
-      "path": "_expo/static/js/web/index-f743636c025a741c22214515ae11c8c8.js",
+      "path": "_expo/static/js/web/index-daa504687b2e56c268f09c42285acfdf.js",
       "bytes": 709,
-      "sha256": "1332c4d73e9b9392ea64925fdde7d65b2912682a1dff1dbc701708d3ec31fa95"
+      "sha256": "48af244bc2c985b9f2b18aba94af2538a6317fa72c3bc6f1f097fb5b89731f11"
     },
     {
-      "path": "_expo/static/js/web/index-fc42ce4d4ca7490f476a6659b0ee7850.js",
+      "path": "_expo/static/js/web/index-dd8112f23bead98f7470beb4c44a0b60.js",
+      "bytes": 11693345,
+      "sha256": "f776d76a9bd63e81fb78d4013d2b332499e11a5d4f14cb3c01f21eb6c4e8d303"
+    },
+    {
+      "path": "_expo/static/js/web/index-eaec51a1e160e67d25c5857f23295f1f.js",
       "bytes": 8065,
-      "sha256": "ed2b65389e81db0733c907686872fd4271381ede460dc0ff7c1a756d3cbabf06"
+      "sha256": "c4df29f9284c7001e16717a205e845cf474503fcb9779edcedd4e0e3d8510c81"
     },
     {
-      "path": "_expo/static/js/web/mine-e55b7f86ce6366505431c37b9f2f8cc8.js",
+      "path": "_expo/static/js/web/mine-dafd2bdeda44e16a3c349eeedaa679be.js",
       "bytes": 3568,
-      "sha256": "b9277e0747ba077d9111b6b62276acf783cb2a7ac76f5e0f887d1eb3e7a09c4d"
+      "sha256": "5cdefd0a897a6b3a322a361c23df3940d26e2ed5293028c7143ef4146ffaedc8"
     },
     {
-      "path": "_expo/static/js/web/native-984ec29cf5402e280f0640182f5ff0e9.js",
+      "path": "_expo/static/js/web/native-b41ee848963a4a4fcb5b4a1151e413a0.js",
       "bytes": 620,
-      "sha256": "f768faf9327537d83e6708835893ae277228246effc62e3cf0083a882ce33fbb"
+      "sha256": "4f4b9e4f731cdc48ddc2e17b9192b6fe1cd62b2be84826ca7795ee540dd580ef"
     },
     {
-      "path": "_expo/static/js/web/nostr-59d0f01e0b4ed47e35218bb3f557963a.js",
+      "path": "_expo/static/js/web/nostr-9c5d4b5a49878a1678cd54b8c4af97f5.js",
       "bytes": 132002,
-      "sha256": "87ea3eae3ac6db4598b0bbcd7de796efdcce71df96b5d035d99bdd86384ead72"
+      "sha256": "6c9af6fc99f28a443c56f710aa028335d242dcaa80bf8df1f19f88833b9399d0"
     },
     {
-      "path": "_expo/static/js/web/nostrCardReader-88641ad435507ba8dd7d63b603047f84.js",
+      "path": "_expo/static/js/web/nostrCardReader-e76af26a143ba79fedc4c2df4e85a811.js",
       "bytes": 22130,
-      "sha256": "90771d47336b8ae58eeebc6d824aae1fab05e463a46792edc5ecf69a867a6b0b"
+      "sha256": "17d8654e1c21183d09069adc801017902ac5cb8c1f83b38474da8cd8fea423df"
     },
     {
-      "path": "_expo/static/js/web/verify-LALLWWTP-935da2fbcab03d0defad843ee8e4a969.js",
+      "path": "_expo/static/js/web/verify-LALLWWTP-e964ce4a7d2e0e7a44c9a1b42c26f7ee.js",
       "bytes": 7400,
-      "sha256": "156b2b419dc7117d23ba961f2ce57f21e03d5ff79553e28135aae4d72c933231"
+      "sha256": "5da4d27c7a52988a999a0854b61377e090a3565c035b70b3e4033787993747af"
     },
     {
       "path": "assets/assets/Harriet-v2-Display-Thin.cb5859be63e7e2505ec0f6aeacffe6c6.ttf",
@@ -283,7 +283,7 @@
     {
       "path": "deployment.json",
       "bytes": 665,
-      "sha256": "73b1981d60f6fd9b2271a00847ba7b4fabdde5874a9d744bc16377d9e4cae3de"
+      "sha256": "fa4b1ea01b7cd4c542a95a098e1e01853f623931e29d7c6e6b3956b896823818"
     },
     {
       "path": "favicon-32.png",
@@ -318,7 +318,7 @@
     {
       "path": "index.html",
       "bytes": 11663,
-      "sha256": "9735f1e81cb8c291cbb5116c05a07589e9a92b74760a264f0446614807230898"
+      "sha256": "e31cacb2f7dd8c9a24f7b90a2cf52f1cd4673391c1b6c7ba5307adc823eddaaa"
     },
     {
       "path": "manifest.json",
@@ -336,9 +336,9 @@
       "sha256": "d5b82ecaf179e9b1378d3e7378441c67bd798994952ca08ed65cfd37acd28a6f"
     },
     {
-      "path": "waict/tHlL62W4VnKfvwQoiGWdKp",
+      "path": "waict/mgweuf_rBdOYKjpPFPXrPn",
       "bytes": 9282,
-      "sha256": "b4794beb65b856729fbf042888659d2a95b68e5329823f2e3b35ab244f9edd24"
+      "sha256": "9a0c1eb9ffeb05d3982a3a4f14f5eb3e717ce13b1c7fbea0e67c5aa16e9763b5"
     }
   ]
 }

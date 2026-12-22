@@ -13,7 +13,11 @@ import { useCallback, useRef, useState } from "react";
 import { errMsg } from "../../../lib/errorMessage";
 import { reportErrorToSupport } from "../../../lib/support/reportErrorToSupport";
 import { isUserCancelledAuth } from "../../../lib/support/isUserCancelledAuth";
-import { bitcoinBalanceStore } from "../../../services/bitcoin/BitcoinBalanceStore";
+import {
+  bitcoinBalanceStore,
+  OUTGOING_ARKADE_SEND_HOLD_TTL_MS,
+} from "../../../services/bitcoin/BitcoinBalanceStore";
+import { BTC_ARKADE_ASSET } from "../../../services/swapkit/SwapKitStableAssets";
 import {
   executeSwap,
   quoteSwap,
@@ -23,8 +27,10 @@ import {
 } from "../../../services/swapkit/SwapContract";
 import { noteV2MoveBaseline } from "../../../services/swapkit/SwapKitV2MoveAccounting";
 import { noteV2MoveCommitted } from "../../../services/swapkit/SwapKitV2MoveStatus";
+import { shortSourceBalance } from "../../../services/swapkit/SwapSourceShort";
 import { spendsArkadeBalance } from "../moveBookkeeping";
 import { moveFailureContext } from "../moveFailureContext";
+import { isTransientBitcoinNetworkError } from "../../../services/bitcoin/bitcoinNetworkError";
 
 export type MoveSwapRequest = {
   from: SwapAssetId;
@@ -72,7 +78,9 @@ export function isPriceMovedRefusal(error: unknown): boolean {
     /is not among the current quote options/i.test(message) ||
     // The server commits the exact option that was accepted and no longer
     // re-prices; an accepted option past its validity comes back as expired.
-    /quote[_ ]expired/i.test(message)
+    /quote[_ ]expired/i.test(message) ||
+    // The client's own check of the accepted price's validity (executeSwap).
+    /quote has expired/i.test(message)
   );
 }
 
@@ -85,8 +93,12 @@ export function useMoveSwap(options: {
   /** Fires on a failure before any order reached this device (nothing moved),
    * after the support report is on its way: a review still up closes. */
   onFailure?: () => void;
+  /** Fires instead of the support report when a pre-handoff failure is one
+   * asking again may fix (the Bitcoin network did not answer, #2156). Nothing
+   * moved; the prices stay, and the sheet offers to try again. */
+  onRetryable?: (reason: "bitcoin_network") => void;
 }) {
-  const { onExecuted, onRequote, onFailure } = options;
+  const { onExecuted, onRequote, onFailure, onRetryable } = options;
   const [quotes, setQuotes] = useState<SwapQuote[] | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState<MoveSwapBusy | null>(null);
@@ -96,6 +108,9 @@ export function useMoveSwap(options: {
   // The actionable version of `noRoute`, when the contract named a bound the
   // user can meet. Null means the generic "no route right now".
   const [noRouteReason, setNoRouteReason] = useState<string | null>(null);
+  // The source holds less onchain than asked: what it really holds, for the
+  // user to pick deliberately. Never priced for less on its own (#2194).
+  const [shortOf, setShortOf] = useState<number | null>(null);
   // What the last prices were for, so a moved price can be asked again for
   // the same move without the sheet having to hand it over a second time.
   const lastRequestRef = useRef<MoveSwapRequest | null>(null);
@@ -105,12 +120,14 @@ export function useMoveSwap(options: {
     setQuotes(null);
     setSelectedId(null);
     setNoRoute(false);
+    setShortOf(null);
   }, []);
 
   const requestQuotes = useCallback(async (request: MoveSwapRequest) => {
     lastRequestRef.current = request;
     setNoRoute(false);
     setNoRouteReason(null);
+    setShortOf(null);
     setBusy("quoting");
     try {
       const priced = await quoteSwap(request);
@@ -132,6 +149,11 @@ export function useMoveSwap(options: {
       // means the same thing to the user: there is nothing to accept.
       setQuotes(null);
       setSelectedId(null);
+      const short = shortSourceBalance(error);
+      if (short !== null) {
+        setShortOf(short);
+        return;
+      }
       setNoRoute(true);
       // Except when the contract names an amount the user can act on. "No route
       // right now" and "Minimum 10 000 sats" are different problems and only
@@ -153,7 +175,13 @@ export function useMoveSwap(options: {
       // and nothing shows until `given` resolves (the tap on its button).
       // Everything below that used to happen on accepting then happens at the
       // confirmation instead.
-      prepared?: { given: () => Promise<void>; onOrderId?: (orderId: string) => void },
+      prepared?: {
+        given: () => Promise<void>;
+        onOrderId?: (orderId: string) => void;
+        /** The review let go of this preparation (closed, or it ran out of
+         * time): no order is committed for it from here. */
+        abandoned?: () => boolean;
+      },
     ) => {
       const accepted = quotes?.find((quote) => quote.id === selectedId) ?? null;
       if (!accepted?.executable) return;
@@ -168,12 +196,21 @@ export function useMoveSwap(options: {
       // rail is read from the chain, which shows the spend as soon as it is
       // broadcast, and the durable order carries the pending row meanwhile.
       const spendsArkade = spendsArkadeBalance(accepted);
+      // Paid from the Arkade rail, the change settles with the send itself, so
+      // the short send TTL applies. Funding an onchain deposit is a
+      // collaborative exit, whose change waits for a round: the long default.
+      const holdTtlMs = () =>
+        accepted.from === BTC_ARKADE_ASSET ? OUTGOING_ARKADE_SEND_HOLD_TTL_MS : undefined;
       // A prepared order leaves the balance alone until it is confirmed.
       let balanceHeld = false;
       const holdBalance = () => {
         if (!spendsArkade || balanceHeld) return;
         balanceHeld = true;
-        bitcoinBalanceStore.holdArkadeOutgoingBalance("move_swap", accepted.sendAmount);
+        bitcoinBalanceStore.holdArkadeOutgoingBalance(
+          "move_swap",
+          accepted.sendAmount,
+          holdTtlMs(),
+        );
       };
       if (!prepared) holdBalance();
 
@@ -231,6 +268,7 @@ export function useMoveSwap(options: {
                 ...(prepared.onOrderId ? { onOrderId: prepared.onOrderId } : {}),
                 consent: {
                   given: prepared.given,
+                  ...(prepared.abandoned ? { abandoned: prepared.abandoned } : {}),
                   onConfirmed: (orderId) => {
                     holdBalance();
                     handOff(orderId);
@@ -247,7 +285,11 @@ export function useMoveSwap(options: {
         // balance reads as spendable sats that are already gone. This still runs
         // after the sheet closed — the store is app-wide, not the sheet's.
         if (spendsArkade && execution.sentAmount > accepted.sendAmount) {
-          bitcoinBalanceStore.holdArkadeOutgoingBalance("move_swap", execution.sentAmount);
+          bitcoinBalanceStore.holdArkadeOutgoingBalance(
+            "move_swap",
+            execution.sentAmount,
+            holdTtlMs(),
+          );
         }
         // An engine that settled without ever announcing an order id (no v2 order
         // to track) still has to release the sheet.
@@ -302,6 +344,15 @@ export function useMoveSwap(options: {
           failedQuoteIdRef.current = null;
           return;
         }
+        // The review already let go of this preparation and says so itself
+        // (#2028): a late failure of it is no news to report.
+        if (prepared?.abandoned?.()) {
+          failedQuoteIdRef.current = null;
+          console.warn(
+            `[MoveSwap] abandoned preparation ended ${moveFailureContext(accepted, error)}`,
+          );
+          return;
+        }
         // The price moved between accepting and committing: ask again and show
         // the new price. No error screen, no support report — nothing happened.
         const request = lastRequestRef.current;
@@ -309,6 +360,17 @@ export function useMoveSwap(options: {
           failedQuoteIdRef.current = null;
           onRequote?.(request);
           void requestQuotes(request);
+          return;
+        }
+        // The Bitcoin network did not answer (#2156): nothing was built or sent,
+        // and the same move may well work in a moment. The prices stay and the
+        // sheet offers to try again instead of opening the support chat.
+        if (onRetryable && isTransientBitcoinNetworkError(error)) {
+          failedQuoteIdRef.current = null;
+          console.warn(
+            `[MoveSwap] pre-handoff retryable known=bitcoin_network ${moveFailureContext(accepted, error)}`,
+          );
+          onRetryable("bitcoin_network");
           return;
         }
         // Kept so the next pricing of this move prefers another route.
@@ -327,7 +389,7 @@ export function useMoveSwap(options: {
         onFailure?.();
       }
     },
-    [quotes, selectedId, reset, onExecuted, onRequote, onFailure, requestQuotes],
+    [quotes, selectedId, reset, onExecuted, onRequote, onFailure, onRetryable, requestQuotes],
   );
 
   // The same move priced again (an expired review): no failure, a fresh price.
@@ -347,6 +409,7 @@ export function useMoveSwap(options: {
     busy,
     noRoute,
     noRouteReason,
+    shortOf,
     requestQuotes,
     selectQuote,
     confirm,

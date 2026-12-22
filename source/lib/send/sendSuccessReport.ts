@@ -1,9 +1,9 @@
 // lib/send/sendSuccessReport.ts
 // What an amount screen reports when its send succeeds, for the host's
-// "Save as contact". A Lightning send closes its screen at the passkey approval
-// and succeeds later: that late success still reports the attempt it was
-// confirmed with, marked `afterClose` so the host saves without touching the
-// screens open by then. A send confirmed without an attempt reports nothing
+// "Save as contact". A Lightning send can close its screen when it is
+// submitted and succeed later: that late success still reports the attempt it
+// was confirmed with, marked `afterClose` so the host saves without touching
+// the screens open by then. A send confirmed without an attempt reports nothing
 // late (the host has nothing to do for it). Pure.
 
 export type SendSuccessReport = { txId: string; saveToken?: number; afterClose?: boolean };

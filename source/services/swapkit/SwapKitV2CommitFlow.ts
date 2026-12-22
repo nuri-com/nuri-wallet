@@ -13,6 +13,7 @@
 // What they no longer own is the ORDER of the steps, or the choice to skip one.
 import { EventBus } from "../events/AppEventBusService";
 import { paymentTimed, paymentTimingMark } from "../../lib/paymentTiming";
+import { markPreparationStep } from "../../lib/preparationSteps";
 import { warmV2Funding } from "./SwapKitV2FundingWarmup";
 import { finishInFlight, startSwapInFlight } from "../money/announce";
 import type { OwnDestinations } from "../money/assetRails";
@@ -81,6 +82,9 @@ export function isUnresolvedCommitOutcome(error: unknown): boolean {
 export type V2CommitConsent = {
   given: () => Promise<void>;
   onConfirmed?: (orderId: string) => void;
+  /** The review let go of this preparation before it was confirmed (closed,
+   * or out of time): nothing is committed for it any more. */
+  abandoned?: () => boolean;
 };
 
 /** The exact consent bounds and routing the user accepted. Amounts are exact
@@ -204,6 +208,12 @@ export async function commitAndTrackV2Order(
   const idempotencyKey =
     takeV2QuoteCommitKey(spec.quoteId) ?? newV2CommitIdempotencyKey(spec.owner);
   const recoveryKey = await paymentTimed("recovery key", () => getSwapKitV2RecoveryKey());
+  // The review this was prepared for is gone: no order to open and cancel again.
+  if (spec.consent?.abandoned?.()) {
+    const left = new Error("NotAllowedError: the review was left before the order was committed");
+    left.name = "NotAllowedError";
+    throw left;
+  }
 
   await paymentTimed("phone stores commit intent", () =>
     persistV2CommitIntent({
@@ -291,6 +301,7 @@ export async function commitAndTrackV2Order(
   // send waits for is read while the server commits.
   if (spec.from === "BTC_ARKADE" || spec.from === "BTC_LN") warmV2Funding();
   let view: SwapKitV2OrderView;
+  if (prepared) markPreparationStep("commit");
   try {
     view = await commitSwapKitV2({
       from: spec.from,
@@ -322,6 +333,7 @@ export async function commitAndTrackV2Order(
   }
 
   const orderId = asSwapKitV2OrderId(view.orderId);
+  if (prepared) markPreparationStep("order_committed");
   try {
     await paymentTimed("phone adopts order", () =>
       adoptCommittedOrder(idempotencyKey, orderId, view.status),

@@ -22,7 +22,9 @@ import {
   samePayoutDebit,
 } from "../../../lib/wirex/payoutReview";
 import { startSepaInFlight } from "../../../services/money/announce";
+import { emitTransactionsRefresh } from "../../../services/money/historyRefresh";
 import { startMovePill } from "../../../services/wallet/CardTransferPill";
+import { applyWirexPayoutDebit } from "../../../services/wirex/payoutOptimisticDebit";
 import {
   wirexService,
   type WirexCardTransferQuote,
@@ -195,10 +197,18 @@ const CardPayoutAmountModal: React.FC<Props> = ({
           amount: value,
           fiat: currency,
         }).catch(() => {});
+        // Off the card balance now, fee included; a failed transfer gives it back.
+        void applyWirexPayoutDebit({
+          transferId: transfer.transferId,
+          amount:
+            quote.debitAmount ?? (isPayoutCurrencyToken(priced.token, currency) ? value : null),
+          token: priced.token,
+        }).catch(() => {});
         startMovePill().settleByRows(transfer.transferId);
       }
       // Accepted without an id: nothing to follow, so no pill ever says
-      // "Completed" for it.
+      // "Completed" for it. The history reads the bank again either way (#2192).
+      emitTransactionsRefresh();
       if (current()) onSuccess();
     } catch {
       // Back on the amount, saying so. Never log card or amount details.

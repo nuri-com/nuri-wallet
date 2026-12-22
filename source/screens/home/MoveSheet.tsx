@@ -48,6 +48,12 @@ import { paymentTimingStart } from "../../lib/paymentTiming";
 import { carriedAmountText } from "../../lib/amounts";
 import { t } from "../../lib/i18n";
 import { reportErrorToSupport } from "../../lib/support/reportErrorToSupport";
+import { markPreparationStep } from "../../lib/preparationSteps";
+import {
+  PREPARE_DEADLINE_MS,
+  preparationTimeoutDetail,
+  watchPreparationDeadline,
+} from "./preparationDeadline";
 import { isUserCancelledAuth } from "../../lib/support/isUserCancelledAuth";
 import { isUnresolvedCommitOutcome } from "../../services/swapkit/SwapKitV2CommitFlow";
 import DsSheetHost from "../../components/DsSheetHost";
@@ -92,12 +98,16 @@ import { swapBoundBlock } from "../../services/swapkit/SwapAmountBounds";
 import { useArkadeExitCost } from "../../services/arkade/arkadeExitCost";
 import { exitMaxSats, exitSpendSats } from "../../services/arkade/internal/exitCost";
 import AppFooter from "../../components/AppFooter";
+import { bringCardMoneyIn } from "../../lib/send/cashSwitch";
 import type { SaveContactOffer } from "../../lib/send/sendSaveSlot";
 
 /** The longest a review waits on the wallet's payment before it lets go. */
 const PAID_WAIT_CAP_MS = 180_000;
 // A closing sheet stays on screen this long (its slide-away).
 const SHEET_EXIT_MS = 400;
+/** A price with less validity than this is priced again before its order is
+ * prepared: the commit must not race the quote's own expiry. */
+export const QUOTE_MIN_VALIDITY_MS = 20_000;
 
 /** One side of a move: a balance that can give or take. */
 export type SwapRail = {
@@ -253,6 +263,16 @@ type Props = {
   note?: string | null;
   /** Arkade to EURC or USDC has no route (swapkit #467): opens the Lightning to Onchain move. */
   onMoveOnchainFirst?: () => void;
+  /**
+   * The source's money on the card comes in first (a cash switch, #2194): the
+   * button withdraws it, waits until it is really onchain and prices that real
+   * total once. The amount is the whole of it, so there is no keypad.
+   */
+  cardFirst?: {
+    withdraw: () => Promise<void>;
+    /** The source's real onchain balance once the card money is in; null when late. */
+    arrived: () => Promise<number | null>;
+  } | null;
 };
 
 const MoveSheet: React.FC<Props> = ({
@@ -285,6 +305,7 @@ const MoveSheet: React.FC<Props> = ({
   saveContact,
   note,
   onMoveOnchainFirst,
+  cardFirst = null,
 }) => {
   // Which side the keypad is typing into. The other side shows its value small
   // in its own row.
@@ -292,6 +313,14 @@ const MoveSheet: React.FC<Props> = ({
   // A transfer's review is open (a priced move's review is its quote list).
   const [transferReview, setTransferReview] = useState(false);
   const { amount, setAmount, handleChangeText, parsedAmount } = useFiatAmountInput();
+  // An exact source amount read onchain (what arrived, or what the source
+  // really holds): priced as it is until the amount is edited.
+  const [pinnedSource, setPinnedSource] = useState<number | null>(null);
+  // The card part of a cash switch: "moving" while it is withdrawn and on its
+  // way, "late" when it did not show up in time, "in" once it is onchain.
+  const [cardStep, setCardStep] = useState<"idle" | "moving" | "late" | "unread" | "in">("idle");
+  const cardWithdrawnRef = useRef(false);
+  const openingRef = useRef(0);
   // The accepted price, kept on the review while the order is created and the
   // wallet pays (the swap's own quotes are gone once the order exists).
   const [acceptedQuote, setAcceptedQuote] = useState<SwapQuote | null>(null);
@@ -321,7 +350,15 @@ const MoveSheet: React.FC<Props> = ({
       setConfirming(false);
     });
   };
+  // The review's preparation ended without an order to confirm, and the review
+  // says so with a Try again in place of its button: the Bitcoin network did
+  // not answer (#2156), or the preparation ran out of time (#2028).
+  const [prepareFailed, setPrepareFailed] = useState<"network" | "timeout" | null>(null);
   const swap = useMoveSwap({
+    onRetryable: () => {
+      abandonPrepared();
+      setPrepareFailed("network");
+    },
     onExecuted: (result) => {
       // The caller books the destination side before this closes: it is the only
       // side that knows which rail was picked, and the arriving money has no
@@ -374,6 +411,7 @@ const MoveSheet: React.FC<Props> = ({
       }
       setFocus("from");
       setAmount(carriedAmountText(request.amount, from?.whole === true));
+      setPinnedSource(request.amount);
       onReopenOnFailure?.();
     },
   });
@@ -404,9 +442,11 @@ const MoveSheet: React.FC<Props> = ({
   // The sheet stays mounted between opens; a stale amount would survive into
   // the next pair.
   useEffect(() => {
+    openingRef.current += 1;
     const clearShown = () => {
       clearShownRef.current = null;
       setAmount("");
+      setPinnedSource(null);
       setTransferReview(false);
       setConfirming(false);
       setAwaitingPaid(false);
@@ -421,6 +461,8 @@ const MoveSheet: React.FC<Props> = ({
     }
     setFocus("from");
     resetSwap();
+    // Withdrawn already: reopened, it only waits for the money again.
+    setCardStep(cardWithdrawnRef.current ? "late" : "idle");
     // The sheet is still on screen while it slides away: clearing what it
     // shows now flashed "0.00" and a live button on a finished move. Cleared
     // once it is gone.
@@ -433,6 +475,12 @@ const MoveSheet: React.FC<Props> = ({
     },
     [],
   );
+
+  // A new switch starts with nothing withdrawn.
+  useEffect(() => {
+    cardWithdrawnRef.current = false;
+    setCardStep("idle");
+  }, [cardFirst]);
 
   // A payment request opens on the destination's fixed amount, priced at once:
   // there is nothing for the user to type.
@@ -460,6 +508,7 @@ const MoveSheet: React.FC<Props> = ({
     if (exactReceive !== undefined) return;
     setTransferReview(false);
     resetSwap();
+    setPinnedSource(null);
     handleChangeText(text);
   };
   // A "From" pick can reverse the pair (Exchange bitcoin: cash pays for a buy,
@@ -476,6 +525,7 @@ const MoveSheet: React.FC<Props> = ({
     if (!sources?.includes(key) && !pairOpenFor("from", key)) return;
     setTransferReview(false);
     resetSwap();
+    setPinnedSource(null);
     const focused = focus === "from" ? from : to;
     const other = focus === "from" ? to : from;
     // The same source again changes no pair, so there is nothing to carry.
@@ -572,9 +622,10 @@ const MoveSheet: React.FC<Props> = ({
     exitMaxSats: exitMax,
   });
   const sourceAmount =
-    focus === "from" && from
+    pinnedSource ??
+    (focus === "from" && from
       ? moveSourceAmount({ typed: typedSourceAmount, available: sourceCeiling, whole: from.whole })
-      : typedSourceAmount;
+      : typedSourceAmount);
   const hasAmount = sourceAmount > 0;
   // The operator's offboard floor, re-read on each open.
   const offboardMinSats = useArkadeOffboardMinSats(visible && from?.key === "arkade");
@@ -597,17 +648,18 @@ const MoveSheet: React.FC<Props> = ({
   // fees, spending everything so no change floor applies), not by the source
   // figure, which holds that floor back.
   const exitsNow = moveExits(from?.key, to?.key);
+  // A pinned amount was read onchain, and the quote reads it again.
   const overBalance =
     exitsNow && exitSpend
       ? moveExitOverBalance({ sourceAmount, spendSats: spendAmount, exitMaxSats: exitMax })
-      : from?.available != null && spendAmount > from.available;
+      : pinnedSource === null && from?.available != null && spendAmount > from.available;
   // An exit's fee is unknown until the operator's fees and the coins are read:
   // the CTA waits for it rather than let the balance itself be typed and sent.
   const exitCostUnknown = exitsNow && !exitSpend;
   // A source whose balance has not been read yet states no ceiling. That is not
   // "no limit": running a move against a figure nobody knows spends money the
   // rail may not hold, so the CTA waits for the read instead of guessing.
-  const unknownBalance = from != null && from.available == null;
+  const unknownBalance = from != null && from.available == null && pinnedSource === null;
   const pairChosen = !!from && !!to && from.key !== to.key && pairOpen(from.key, to.key);
   // Arkade to EURC or USDC (the wallet, the card or someone's address) has no
   // route for now (swapkit #467): the note stands instead of a quote.
@@ -657,7 +709,16 @@ const MoveSheet: React.FC<Props> = ({
   // ceiling on some routes; once the order exists its own figure is known, and
   // the review shows that: what is shown is what leaves.
   const [preparedSats, setPreparedSats] = useState<number | null>(null);
+  const stopDeadlineRef = useRef<(() => void) | null>(null);
+  const stopPrepareDeadline = () => {
+    stopDeadlineRef.current?.();
+    stopDeadlineRef.current = null;
+  };
+  useEffect(() => () => stopDeadlineRef.current?.(), []);
+  // A price about to lapse was already priced again once for this review.
+  const requotedForExpiryRef = useRef(false);
   const abandonPrepared = () => {
+    stopPrepareDeadline();
     setPreparedSats(null);
     const armed = consentRef.current;
     stopListeningRef.current?.();
@@ -691,20 +752,63 @@ const MoveSheet: React.FC<Props> = ({
     if (!preparableId) {
       // The review is gone (closed, another amount, the sheet itself).
       if (!signedRef.current) abandonPrepared();
+      setPrepareFailed(null);
       return;
     }
     if (preparedQuoteRef.current === preparableId) return;
     abandonPrepared();
+    // Too little of the price's validity left to prepare and commit it: price
+    // it again first. Nothing was accepted yet, so this is no re-quote of an
+    // accepted price; once per review, so a short-lived price still runs.
+    const expiresAt = selectedQuote?.expiresAt ?? null;
+    if (
+      expiresAt !== null &&
+      expiresAt - Date.now() < QUOTE_MIN_VALIDITY_MS &&
+      !requotedForExpiryRef.current
+    ) {
+      requotedForExpiryRef.current = true;
+      swap.requote();
+      return;
+    }
+    requotedForExpiryRef.current = false;
+    setPrepareFailed(null);
     signedRef.current = false;
     preparedQuoteRef.current = preparableId;
     const armed = armReviewConsent();
     consentRef.current = armed;
     setConsent(armed.state());
+    markPreparationStep(`start_${selectedQuote?.engine ?? "unknown"}`);
+    // Bounded: a preparation that never reaches its tap lets go, cancels what
+    // it prepared and offers to try again. Never once the user confirmed.
+    const reviewed = selectedQuote;
+    stopDeadlineRef.current = watchPreparationDeadline({
+      consent: armed,
+      stillCurrent: () => consentRef.current === armed && !signedRef.current,
+      onExpired: (last) => {
+        // Cancels the prepared order (when one exists) and stops its tracker.
+        abandonPrepared();
+        setPrepareFailed("timeout");
+        markPreparationStep("deadline");
+        const detail = preparationTimeoutDetail(reviewed, last);
+        console.warn(`[MoveSheet] preparation timed out ${detail}`);
+        void reportErrorToSupport({
+          error: new Error(`swap_prepare_timeout: not ready after ${PREPARE_DEADLINE_MS}ms`),
+          userMessage: "I tried to exchange money and the app kept preparing it. Nothing was sent.",
+          detail,
+        }).catch(() => {});
+      },
+    });
     // Heard for as long as this review is the armed one: the passkey becomes
     // ready well after the order exists, and the button must learn of it.
+    let readyMarked = false;
     stopListeningRef.current = armed.subscribe(() => {
       if (consentRef.current !== armed) return;
-      setConsent(armed.state());
+      const now = armed.state();
+      if (now.ready && !readyMarked) {
+        readyMarked = true;
+        markPreparationStep("ready");
+      }
+      setConsent(now);
       const orderId = preparedOrderRef.current;
       const asked = orderId ? v2OrderFundingSats(getSwapKitV2LastView(orderId)) : null;
       if (asked !== null) setPreparedSats(asked);
@@ -713,6 +817,7 @@ const MoveSheet: React.FC<Props> = ({
     void swap
       .confirm(saveContact?.token, {
         given: armed.given,
+        abandoned: () => consentRef.current !== armed || armed.state().ended,
         onOrderId: (orderId) => {
           // The review was left while the order was still being created.
           if (consentRef.current !== armed) {
@@ -752,7 +857,9 @@ const MoveSheet: React.FC<Props> = ({
     if (!visible) redoneRef.current = 0;
   }, [visible]);
   // A swap's button waits for its preparation; a transfer has none.
-  const preparing = quoting && !pending && !(consent?.ready ?? false);
+  const preparing = quoting && !pending && prepareFailed === null && !(consent?.ready ?? false);
+  // Gave up preparing: the review offers to price and prepare it again.
+  const retryPrepare = quoting && !pending && prepareFailed !== null;
   const reviewPriced = quoting || awaitingPaid;
 
   // The transfer runs with the review up and its button pending; the screen
@@ -813,7 +920,74 @@ const MoveSheet: React.FC<Props> = ({
       });
   };
 
+  const priceFor = (amountToPrice: number) => {
+    if (!from?.asset || !to?.asset) return;
+    void swap.requestQuotes({
+      from: from.asset,
+      to: to.asset,
+      amount: amountToPrice,
+      ...(from.sendSource ? { sendSource: from.sendSource } : {}),
+      ...(to.settleAddress ? { settleTarget: to.settleAddress } : {}),
+      ...(to.settleKind ? { destination: to.settleKind } : {}),
+    });
+  };
+
+  // The card's money first, then ONE price for what really arrived (#2194).
+  // Withdrawn once per switch: a retry only waits for it.
+  const bringCardIn = async () => {
+    if (!cardFirst || !pairChosen) return;
+    const opening = openingRef.current;
+    const withdrawn = cardWithdrawnRef.current;
+    cardWithdrawnRef.current = true;
+    setCardStep("moving");
+    const result = await bringCardMoneyIn({
+      withdrawn,
+      withdraw: cardFirst.withdraw,
+      arrived: cardFirst.arrived,
+    });
+    if (result.kind === "cancelled" || result.kind === "failed" || result.kind === "unread") {
+      cardWithdrawnRef.current = false;
+    }
+    // Closed meanwhile: nothing to show, nothing to price.
+    if (openingRef.current !== opening) return;
+    if (result.kind === "cancelled") return setCardStep("idle");
+    // The balance before could not be read: nothing moved, the button tries again.
+    if (result.kind === "unread") return setCardStep("unread");
+    if (result.kind === "failed") {
+      // Reported with the chat open by the withdrawal itself.
+      setCardStep("idle");
+      onClose();
+      return;
+    }
+    if (result.kind === "late") return setCardStep("late");
+    setCardStep("in");
+    setFocus("from");
+    setPinnedSource(result.amount);
+    setAmount(carriedAmountText(result.amount, from?.whole === true));
+    priceFor(result.amount);
+  };
+
+  // Less onchain than asked: the user takes what is there, deliberately.
+  const shortOf = swap.shortOf;
+  const shortText = shortOf !== null && from ? railAmount(shortOf, from.key) : null;
+  const takeShortAmount = () => {
+    if (shortOf === null || !(shortOf > 0)) return;
+    setFocus("from");
+    setPinnedSource(shortOf);
+    setAmount(carriedAmountText(shortOf, from?.whole === true));
+    priceFor(shortOf);
+  };
+  const cardPending = cardFirst !== null && cardStep !== "in";
+
   const next = () => {
+    if (cardPending) {
+      void bringCardIn();
+      return;
+    }
+    if (shortOf !== null) {
+      takeShortAmount();
+      return;
+    }
     if (
       !from ||
       !to ||
@@ -891,6 +1065,32 @@ const MoveSheet: React.FC<Props> = ({
     arkadeToStable ||
     swap.noRoute;
 
+  // A switch bringing card money in, or a source short of the amount, owns
+  // the button until that is settled.
+  const flowLabel = cardPending
+    ? t(
+        cardStep === "moving"
+          ? "screen.MoveSheet.movingFromCard"
+          : cardStep === "late" || cardStep === "unread"
+            ? "common.tryAgain"
+            : "component.SendReviewSheet.review",
+      )
+    : shortText !== null
+      ? t(
+          shortOf !== null && shortOf > 0
+            ? "screen.MoveSheet.useAmount"
+            : "screen.MoveSheet.onlyAvailable",
+          {
+            value: shortText,
+          },
+        )
+      : null;
+  const flowDisabled = cardPending
+    ? !pairChosen || cardStep === "moving"
+    : shortOf !== null
+      ? !(shortOf > 0)
+      : null;
+
   // The review is open while prices are on the table or a transfer is held.
   const reviewOpen = quoting || transferReview || awaitingPaid;
 
@@ -920,6 +1120,7 @@ const MoveSheet: React.FC<Props> = ({
   const btcPriced = !moveExits(from?.key, to?.key) || btcCost !== null;
   const preparedBtc = usePreparedReview({
     active: visible && btcTransfer && btcPriced,
+    shown: visible && btcTransfer,
     subject: btcSubject,
     start: (armed) => runTransfer(armed),
     onGiveUp: () => setTransferReview(false),
@@ -1049,7 +1250,8 @@ const MoveSheet: React.FC<Props> = ({
   // side, and the way to type in that unit. Same unit on both ends (the card
   // from its wallet) has nothing to switch to.
   const otherSide: Side = focus === "from" ? "to" : "from";
-  const switchable = !!from && !!to && from.unit !== to.unit && exactReceive === undefined;
+  const switchable =
+    !!from && !!to && from.unit !== to.unit && exactReceive === undefined && !cardFirst;
   const fromSlot = fixedTo ? (
     // A withdrawal says where the money lands: nothing to pick.
     <SendFixedBalance
@@ -1121,7 +1323,7 @@ const MoveSheet: React.FC<Props> = ({
             // unknown: switching Onchain and Lightning drew one frame without
             // it and the figure and chip jumped.
           />
-          {exactReceive === undefined ? (
+          {exactReceive === undefined && !cardFirst ? (
             <AmountKeypad
               onDigit={(digit) => changeAmount(`${amount}${digit}`)}
               onDecimal={() => changeAmount(`${amount}.`)}
@@ -1141,19 +1343,32 @@ const MoveSheet: React.FC<Props> = ({
             {note}
           </Text>
         ) : null}
+        {shortText !== null || (cardPending && (cardStep === "late" || cardStep === "unread")) ? (
+          <Text size="sm" muted align="center">
+            {shortText !== null
+              ? t("screen.MoveSheet.onlyAvailable", { value: shortText })
+              : cardStep === "unread"
+                ? t("screen.MoveSheet.balanceUnread")
+                : t("screen.MoveSheet.cardMoneyLate")}
+          </Text>
+        ) : null}
         {/* Pricing: the button waits with its pending circle; the review rises once the price is in. */}
         <Button
           size="lg"
           variant="solid"
           accent="lilac"
           disabled={
-            arkadeToStable && onMoveOnchainFirst ? false : ctaDisabled || swap.busy !== null
+            arkadeToStable && onMoveOnchainFirst
+              ? false
+              : (flowDisabled ?? ctaDisabled) || swap.busy !== null
           }
           onPress={arkadeToStable && onMoveOnchainFirst ? onMoveOnchainFirst : next}
         >
-          {swap.busy !== null ? <ButtonIcon name="spinner" /> : null}
+          {swap.busy !== null || (cardPending && cardStep === "moving") ? (
+            <ButtonIcon name="spinner" />
+          ) : null}
           <ButtonText>
-            {swap.busy !== null ? t("screen.MoveSheet.findingRoute") : ctaLabel}
+            {swap.busy !== null ? t("screen.MoveSheet.findingRoute") : (flowLabel ?? ctaLabel)}
           </ButtonText>
         </Button>
       </AppFooter>
@@ -1218,19 +1433,36 @@ const MoveSheet: React.FC<Props> = ({
           </View>
         </Scroll>
         <AppFooter canvas>
+          {retryPrepare ? (
+            <Text size="sm" muted align="center">
+              {t(
+                prepareFailed === "network"
+                  ? "screen.MoveSheet.bitcoinNetworkUnreachable"
+                  : "screen.MoveSheet.prepareTimedOut",
+              )}
+            </Text>
+          ) : null}
           <RNView>
             <Button
               size="lg"
               variant="solid"
               accent="lilac"
               disabled={
-                pending ||
-                preparing ||
-                (btcTransfer && (!btcPriced || preparedBtc.preparing)) ||
-                (quoting ? !swap.selectedQuote?.executable : false)
+                retryPrepare
+                  ? false
+                  : pending ||
+                    preparing ||
+                    (btcTransfer && (!btcPriced || preparedBtc.preparing)) ||
+                    (quoting ? !swap.selectedQuote?.executable : false)
               }
-              accessibilityLabel={verb}
+              accessibilityLabel={retryPrepare ? t("common.tryAgain") : verb}
               onPress={() => {
+                if (retryPrepare) {
+                  // Priced and prepared afresh; nothing of the last attempt ran.
+                  setPrepareFailed(null);
+                  swap.requote();
+                  return;
+                }
                 setConfirming(true);
                 if (quoting) {
                   // Prepared: this tap is the confirmation the order waits for.
@@ -1251,7 +1483,9 @@ const MoveSheet: React.FC<Props> = ({
               {pending || preparing || (btcTransfer && (!btcPriced || preparedBtc.preparing)) ? (
                 <ButtonIcon name="spinner" />
               ) : null}
-              {pending ? null : (
+              {pending ? null : retryPrepare ? (
+                <ButtonText>{t("common.tryAgain")}</ButtonText>
+              ) : (
                 <ButtonText>
                   {preparing || (btcTransfer && (!btcPriced || preparedBtc.preparing))
                     ? t("component.SendReviewSheet.preparing")
@@ -1259,7 +1493,7 @@ const MoveSheet: React.FC<Props> = ({
                 </ButtonText>
               )}
             </Button>
-            {pending ? null : (
+            {pending || retryPrepare ? null : (
               <ReviewPasskeyOverlay
                 consent={btcTransfer ? preparedBtc.consent : consentRef.current}
                 state={btcTransfer ? preparedBtc.state : consent}

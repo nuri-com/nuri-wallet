@@ -20,10 +20,12 @@ import { USDC_BASE_TOKEN } from "../swapkit/SwapKitStableAssets";
 import { BALANCE_CACHE_KEYS, getCachedBalance, setCachedBalance } from "./BalanceCacheService";
 import { createForegroundPoller, type ForegroundPoller } from "../app/ForegroundPoller";
 import { getNetworkStatus } from "../app/NetworkStatusService";
+import { createFreshReadCoalescer } from "../../lib/balance/freshReadCoalescer";
 import {
   addOptimisticMove,
   anchorTarget,
   decideAnchoredBalance,
+  rebaseAnchorOnIncoming,
   dropOptimisticMove,
   type OptimisticAnchor,
 } from "../../lib/balance/optimisticAnchor";
@@ -55,7 +57,7 @@ class UsdcBalanceStore {
   private readonly listeners = new Set<(snapshot: UsdcBalanceSnapshot) => void>();
   private poller: ForegroundPoller | null = null;
   private unsubscribe: Array<() => void> = [];
-  private inFlight: Promise<void> | null = null;
+  private readonly reads = createFreshReadCoalescer<void>();
   private generation = 0;
   private optimisticAnchor: OptimisticAnchor | null = null;
   // Credits that arrived before this rail had any balance at all, kept BY NAME:
@@ -270,7 +272,7 @@ class UsdcBalanceStore {
       intervalMs: POLL_INTERVAL_MS,
       canTick: () => !getNetworkStatus().isWaitingForNetwork,
       tick: () => {
-        void this.refresh();
+        void this.refresh("poll");
       },
     });
     this.poller.start();
@@ -290,7 +292,7 @@ class UsdcBalanceStore {
   /** Sign-out / relogin to a different wallet: the balance is identity-scoped. */
   reset(): void {
     this.generation += 1;
-    this.inFlight = null;
+    this.reads.reset();
     this.optimisticAnchor = null;
     this.queuedCredits = [];
     this.queuedCreditSeenBalance = null;
@@ -334,15 +336,12 @@ class UsdcBalanceStore {
   /**
    * Read the live USDC balance. Coalesced: the poll, a `wallet:refresh` and a
    * foreground return otherwise fan out into parallel RPC reads for one figure.
+   * Only a poll may join a read already running; any other refresh follows a
+   * payment, and a read that started before it would return the old figure.
    * A failed read keeps the last known balance rather than blanking it.
    */
-  refresh(): Promise<void> {
-    if (this.inFlight) return this.inFlight;
-    const run = this.readBalance().finally(() => {
-      if (this.inFlight === run) this.inFlight = null;
-    });
-    this.inFlight = run;
-    return run;
+  refresh(reason: "poll" | "event" = "event"): Promise<void> {
+    return this.reads.run(() => this.readBalance(), reason !== "poll");
   }
 
   private async readBalance(): Promise<void> {
@@ -359,8 +358,13 @@ class UsdcBalanceStore {
         BASE_USDC.decimals,
       );
       if (generation !== this.generation) return;
-      const anchor = this.optimisticAnchor;
-      if (anchor && decideAnchoredBalance(anchor, balance, Date.now()) === "hold") {
+      const now = Date.now();
+      // Money that arrived during a pending debit moves the anchor, not the screen.
+      const anchor = this.optimisticAnchor
+        ? rebaseAnchorOnIncoming(this.optimisticAnchor, balance, now)
+        : null;
+      this.optimisticAnchor = anchor;
+      if (anchor && decideAnchoredBalance(anchor, balance, now) === "hold") {
         // The chain has not caught up yet. The promised figure stands, and the
         // cache keeps the authoritative one so a restart never opens on money
         // that never arrived.

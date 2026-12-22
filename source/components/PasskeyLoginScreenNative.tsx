@@ -5,7 +5,7 @@ import { CEREMONY_DEADLINE_CODE, withCeremonyDeadline } from "../lib/auth/passke
 import { normalizePrfOutput, zeroize } from "../lib/crypto";
 import { t } from "../lib/i18n";
 import { formatWalletPasskeyLabel } from "../lib/passkeyLabels";
-import { getBitcoinAddress } from "../lib/secureKeyStorage";
+import { assertWalletKeyBiometryUsable, getBitcoinAddress } from "../lib/secureKeyStorage";
 import {
   arkadeBootstrapClaimAuth,
   arkadeCredentialHintOrNull,
@@ -199,6 +199,9 @@ export default function PasskeyLoginScreenNative({
     setActiveAction("create");
     let success = false;
     try {
+      // iOS (#1342): Face ID / Touch ID must be usable for Nuri before a
+      // passkey is made, or the key write fails after it. No-op elsewhere.
+      await assertWalletKeyBiometryUsable();
       const result = await runCeremony("create", () =>
         createWalletPasskey(WALLET_RP_ID, PRF_SALT, formatWalletPasskeyLabel()),
       );
@@ -217,6 +220,7 @@ export default function PasskeyLoginScreenNative({
       setActiveAction("existing");
       let success = false;
       try {
+        await assertWalletKeyBiometryUsable();
         const result = await runCeremony("existing", () =>
           // The plain restore accepts whatever the user picks where the platform
           // cannot filter the picker. The username-targeted path below never
@@ -268,6 +272,7 @@ export default function PasskeyLoginScreenNative({
     setActiveAction("existing");
     let success = false;
     try {
+      await assertWalletKeyBiometryUsable();
       const result = await runCeremony("existing", () =>
         useExistingWalletPasskey(WALLET_RP_ID, PRF_SALT, targetedAction.credentialId),
       );
@@ -296,6 +301,7 @@ export default function PasskeyLoginScreenNative({
         setTargetedAction({ kind: "sign-in", credentialId: hint.credential_id_b64u });
         return;
       }
+      await assertWalletKeyBiometryUsable();
       const created = await createWalletPasskeyCredential(
         WALLET_RP_ID,
         PRF_SALT,

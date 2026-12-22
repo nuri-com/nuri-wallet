@@ -208,7 +208,13 @@ import {
 // Suppress all native alerts globally; log instead.
 installAlertSuppression();
 
-const BIOMETRIC_SETUP_MESSAGE = () => t("screen.App.biometricSetupMessage");
+// iOS keeps wallet keys behind Face ID / Touch ID only, so the fix is in
+// Settings (#1342); Android also accepts the screen lock.
+const BIOMETRIC_SETUP_MESSAGE = () =>
+  Platform.OS === "ios"
+    ? t("screen.App.biometricSettingsMessage")
+    : t("screen.App.biometricSetupMessage");
+const WALLET_KEY_WRITE_UNCONFIRMED = () => t("screen.App.walletKeyWriteUnconfirmedMessage");
 const LOCK_SCREEN_SETUP_MESSAGE = () => t("screen.App.lockScreenSetupMessage");
 const PASSCODE_AUTH_UNSUPPORTED_MESSAGE = () => t("screen.App.passcodeAuthUnsupportedMessage");
 const PASSKEY_PRF_UNSUPPORTED_MESSAGE = () => t("screen.App.passkeyPrfUnsupportedMessage");
@@ -1374,6 +1380,17 @@ function WalletApp() {
       if (isMissingBiometricSetupError(error)) {
         console.log("[App:handleError] Missing biometrics during bootstrap - keeping welcome open");
         setWelcomeFooterMessage(BIOMETRIC_SETUP_MESSAGE());
+        resetToWelcome();
+        return;
+      }
+
+      if (
+        String(error || "")
+          .toLowerCase()
+          .includes("wallet key write not confirmed by device")
+      ) {
+        console.log("[App:handleError] Wallet key write not confirmed - keeping welcome open");
+        setWelcomeFooterMessage(WALLET_KEY_WRITE_UNCONFIRMED());
         resetToWelcome();
         return;
       }

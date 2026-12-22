@@ -2,6 +2,7 @@ import type { SaveContactOffer } from "../lib/send/sendSaveSlot";
 import type { SendSuccessReport } from "../lib/send/sendSuccessReport";
 import type { SendBalanceOption } from "../components/send/SendFromRow";
 import type { SendBalance } from "../lib/send/sendRouting";
+import type { LightningTopUpSource } from "../lib/send/lightningTopUp";
 // Centralized types for bitcoin domain — extracted from screen files
 
 export type BitcoinTransactionsProps = {
@@ -86,4 +87,12 @@ export type BitcoinSendProps = {
   onReviewDismiss?: () => void;
   /** The amount screen came up after all (something the review cannot say): the scanner can go. */
   onLeaveScanner?: () => void;
+  /**
+   * The other balances that can move sats to Bitcoin Lightning, each with the
+   * most it can move, in the order to offer them. A fixed invoice larger than
+   * the Lightning maximum then offers to move the difference (#1709).
+   */
+  lightningTopUpSources?: LightningTopUpSource[];
+  /** Opens the Move to Bitcoin Lightning from that balance, for that many sats. The invoice stays open. */
+  onMoveToLightning?: (from: LightningTopUpSource["key"], sats: number) => void;
 };
