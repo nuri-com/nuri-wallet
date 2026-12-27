@@ -16,7 +16,7 @@
 //
 // The pair is chosen in RAILS, not tokens: BTC is two balances here (arkade and
 // the legacy on-chain wallet) and they settle through different services.
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import {
   type ImageSourcePropType,
   LayoutAnimation,
@@ -511,6 +511,23 @@ const MoveSheet: React.FC<Props> = ({
     setPinnedSource(null);
     handleChangeText(text);
   };
+  // Keypad callbacks held stable: the memoised keypad then skips re-render on
+  // every digit, and only the figure repaints (#2209). The ref carries the
+  // latest amount and changeAmount to the stable closures.
+  const keypadRef = useRef({ amount, changeAmount });
+  keypadRef.current = { amount, changeAmount };
+  const onKeypadDigit = useCallback((digit: string) => {
+    const { amount: current, changeAmount: change } = keypadRef.current;
+    change(`${current}${digit}`);
+  }, []);
+  const onKeypadDecimal = useCallback(() => {
+    const { amount: current, changeAmount: change } = keypadRef.current;
+    change(`${current}.`);
+  }, []);
+  const onKeypadDelete = useCallback(() => {
+    const { amount: current, changeAmount: change } = keypadRef.current;
+    change(current.slice(0, -1));
+  }, []);
   // A "From" pick can reverse the pair (Exchange bitcoin: cash pays for a buy,
   // bitcoin for a sell), so it is a third path that changes which rail the
   // focused half points at. What the amount was worth is taken here; once the
@@ -1325,9 +1342,9 @@ const MoveSheet: React.FC<Props> = ({
           />
           {exactReceive === undefined && !cardFirst ? (
             <AmountKeypad
-              onDigit={(digit) => changeAmount(`${amount}${digit}`)}
-              onDecimal={() => changeAmount(`${amount}.`)}
-              onDelete={() => changeAmount(amount.slice(0, -1))}
+              onDigit={onKeypadDigit}
+              onDecimal={onKeypadDecimal}
+              onDelete={onKeypadDelete}
             />
           ) : null}
         </View>

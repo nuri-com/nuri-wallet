@@ -5,6 +5,7 @@ import { bytesToHex, zeroize } from "../../lib/crypto";
 import { getPrivateKey } from "../../lib/secureKeyStorage";
 import { getBaseViemTransport } from "../../lib/rpc/baseRpc";
 import { getChainTransport } from "../../lib/rpc/chainRpc";
+import { logBroadcastTiming, logPreflightTiming } from "../../lib/preparationSteps";
 import type { ChainId } from "../../lib/tokens";
 import { ensureBaseMainnetGas } from "../base/BaseTokenTransferService";
 import type { ParsedSwapActionTx } from "./SwapKitService";
@@ -156,26 +157,139 @@ async function loadAccount(): Promise<ReturnType<typeof privateKeyToAccount>> {
   }
 }
 
-/** How long a simulation may wait for the chain to show the previous step. */
-export const SIMULATION_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 3_000, 4_000];
+/** A promise's outcome as a value, so two of them can be raced and both
+ * awaited without either's refusal escaping unhandled. */
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
+  return promise.then(
+    (value): Settled<T> => ({ ok: true, value }),
+    (error: unknown): Settled<T> => ({ ok: false, error }),
+  );
+}
+
+/** Run one preflight sub-step and log how long it took. The log carries the
+ * step's fixed name and a duration only: nothing of the order reaches it. */
+async function preflightStep<T>(name: string, step: () => Promise<T>): Promise<T> {
+  const startedAt = Date.now();
+  try {
+    const value = await step();
+    logPreflightTiming(name, Date.now() - startedAt);
+    return value;
+  } catch (error) {
+    logPreflightTiming(name, Date.now() - startedAt, { outcome: "failed" });
+    throw error;
+  }
+}
+
+/** How often the pre-sign estimate looks again, and how long it may keep looking.
+ *
+ * A flat poll, not a backoff: a lagging node is no more likely to have caught
+ * up after four seconds than after 400 ms, so the wait is spent asking often
+ * instead of sleeping long (#2218 — 7.8 s of "Preparing" was mostly this
+ * sleep). The total window stays what it was, so a call that needs the chain
+ * to show the previous step is refused no earlier than before. */
+export const SIMULATION_RETRY_INTERVAL_MS = 400;
+export const SIMULATION_RETRY_DEADLINE_MS = 10_000;
+
+export type SimulateRetryOptions = {
+  intervalMs?: number;
+  deadlineMs?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  /** Called after every attempt, passing or failing, with its number, how long
+   * it took, and whether the loop is about to give up: `final` marks the last
+   * failing attempt, the one the refusal is raised from (#2229). */
+  onAttempt?: (info: {
+    attempt: number;
+    durationMs: number;
+    final: boolean;
+    error?: unknown;
+  }) => void;
+  /** Called once when the loop ends, passing or refusing, so one line can say
+   * how many attempts there were and how long they took in all. */
+  onDone?: (info: {
+    attempts: number;
+    durationMs: number;
+    outcome: "ok" | "failed";
+  }) => void;
+};
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Run the pre-sign simulation, retrying while it fails. A revert right after
- * an approval is almost always a node that has not applied it yet; a call that
- * is genuinely bad still fails after the last retry and is refused as before.
+ * Run the pre-sign estimate (eth_estimateGas), retrying while it fails. A
+ * revert right after an approval is almost always a node that has not applied
+ * it yet; a call that is genuinely bad still fails at the deadline and is
+ * refused as before.
  */
 export async function simulateUntilStateCatchesUp<T>(
   simulate: () => Promise<T>,
-  delays: readonly number[] = SIMULATION_RETRY_DELAYS_MS,
+  options: SimulateRetryOptions = {},
 ): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
+  const intervalMs = options.intervalMs ?? SIMULATION_RETRY_INTERVAL_MS;
+  const deadlineMs = options.deadlineMs ?? SIMULATION_RETRY_DEADLINE_MS;
+  const now = options.now ?? Date.now;
+  const pause = options.sleep ?? sleep;
+  const startedAt = now();
+  let attempts = 0;
+  for (let attempt = 1; ; attempt += 1) {
+    attempts = attempt;
+    const attemptStartedAt = now();
+    let value: T;
     try {
-      return await simulate();
+      value = await simulate();
     } catch (error) {
-      if (attempt >= delays.length) throw error;
-      await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+      // The refusal is the same one as before: nothing is signed until a
+      // simulation passes, and the deadline is the whole window there was.
+      const final = now() - startedAt >= deadlineMs;
+      options.onAttempt?.({
+        attempt,
+        durationMs: now() - attemptStartedAt,
+        final,
+        error,
+      });
+      // The refusal is the same one as before: nothing is signed until an
+      // estimate passes, and the deadline is the whole window there was.
+      if (final) {
+        options.onDone?.({
+          attempts,
+          durationMs: now() - startedAt,
+          outcome: "failed",
+        });
+        throw error;
+      }
+      await pause(intervalMs);
+      continue;
     }
+    options.onAttempt?.({
+      attempt,
+      durationMs: now() - attemptStartedAt,
+      final: false,
+    });
+    options.onDone?.({ attempts, durationMs: now() - startedAt, outcome: "ok" });
+    return value;
   }
+}
+
+/** The log lines of one simulation, kept few on purpose (#2229): the first
+ * attempt, every attempt that passed, and the one that ended it. A flat poll
+ * up to a 10 s deadline is up to ~25 attempts, and a line for each would fill
+ * the support dump (160 entries) with the very failure it should explain. One
+ * summary line carries how many attempts there were and their total time. */
+export function simulationLog(name: string): Pick<SimulateRetryOptions, "onAttempt" | "onDone"> {
+  return {
+    onAttempt: ({ attempt, durationMs, final, error }) => {
+      // A failing attempt in the middle of the poll says nothing a reader can
+      // act on; the first and the last say where it started and how it ended.
+      if (error && attempt !== 1 && !final) return;
+      logPreflightTiming(name, durationMs, {
+        attempt,
+        outcome: error ? (final ? "failed" : "retry") : "ok",
+      });
+    },
+    onDone: ({ attempts, durationMs, outcome }) =>
+      logPreflightTiming(`${name}_total`, durationMs, { attempt: attempts, outcome }),
+  };
 }
 
 export async function signAndBroadcastSwapKitEvmTx(
@@ -190,6 +304,14 @@ export async function signAndBroadcastSwapKitEvmTx(
      * server-authoritative action must be signed, not refused. */
     requireApprovalBound?: boolean;
     onBroadcast?: (hash: `0x${string}`) => void | Promise<void>;
+    /** Fires as the preflight's reads start. Its promise is the review's
+     * confirmation: the send waits for it alongside the verdict, so a review
+     * can be tapped while the reads run and nothing is signed before both are
+     * in (#2225). A refusal here (the review was closed) stops the action
+     * before anything is signed, like a refused read. */
+    onBeforePreflight?: () => void | Promise<void>;
+    /** THE irreversible boundary: fires only after the verdict and the
+     * confirmation, immediately before sendTransaction. */
     onBeforeBroadcast?: () => void | Promise<void>;
     /** EVM-SOURCE orders: bind every call to the accepted route's contracts
      * (see SwapKitV2EvmRouteBinding). Requires maxApprovalUnits. */
@@ -293,7 +415,10 @@ export async function signAndBroadcastSwapKitEvmTx(
 
   // Exact server-requested allowance for the contract called next. The parser
   // already guarantees spender === transaction target and native value === 0.
-  if (parsed.approval) {
+  // (Only the sweep lane carries approval metadata; an order's approve is its
+  // own action.)
+  const ensureAllowance = async () => {
+    if (!parsed.approval) return;
     const approval = parsed.approval;
     const approveData = (amount: bigint) =>
       encodeFunctionData({
@@ -334,53 +459,133 @@ export async function signAndBroadcastSwapKitEvmTx(
       const data = result.data;
       return !data || data === "0x" ? 0n : BigInt(data);
     };
-    const allowance = await readAllowance();
+    const allowance = await preflightStep("evm_allowance_read", () => readAllowance());
     if (allowance !== approval.amount) {
       bounds?.onApproving?.();
       if (allowance === 0n) {
-        await sendApprove(approval.amount, await estimateApprove(approval.amount));
+        await preflightStep("evm_allowance_approve", async () =>
+          sendApprove(approval.amount, await estimateApprove(approval.amount)),
+        );
       } else {
-        const resetBlock = await sendApprove(0n, await estimateApprove(0n));
+        const resetBlock = await preflightStep("evm_allowance_reset", async () =>
+          sendApprove(0n, await estimateApprove(0n)),
+        );
         // Read AND estimate at the reset's block. A load-balanced RPC can answer
         // one request from a caught-up node and the next from a lagging one, and
         // an approval priced against the old nonzero allowance runs out of gas.
         // A node without that block errors and is retried; there is no fallback
         // to an unpinned estimate.
-        const gas = await simulateUntilStateCatchesUp(async () => {
-          if ((await readAllowance(resetBlock)) !== 0n) {
-            throw new Error("The allowance reset is not visible on the current RPC yet.");
-          }
-          return estimateApprove(approval.amount, resetBlock);
-        });
-        await sendApprove(approval.amount, gas);
+        const gas = await simulateUntilStateCatchesUp(
+          async () => {
+            if ((await readAllowance(resetBlock)) !== 0n) {
+              throw new Error("The allowance reset is not visible on the current RPC yet.");
+            }
+            return estimateApprove(approval.amount, resetBlock);
+          },
+          {
+            ...simulationLog("evm_allowance_sim"),
+          },
+        );
+        await preflightStep("evm_allowance_approve", () => sendApprove(approval.amount, gas));
       }
     }
-  }
+  };
 
-  // Simulate the exact server action immediately before signing it.
+  // Estimate the exact server action immediately before signing it.
+  //
+  // The estimate IS the pre-sign simulation: eth_estimateGas executes the
+  // call against latest state and fails with the revert for any call that
+  // would revert onchain — the same verdict an eth_call gives, measured across
+  // eight revert classes on Base (#2226). The separate eth_call that used to
+  // run first caught nothing the estimate misses, cost one more RPC round trip
+  // per attempt, and was itself the false refusal in ord_ce25311c.
   //
   // Retried briefly: the step before this one is usually the approval, and on
   // Base its receipt can come back before every RPC node has applied it. The
-  // simulation then runs against state with no allowance, reverts, and the
+  // estimate then runs against state with no allowance, reverts, and the
   // swap was refused within a second of an approval that had landed. Nothing
-  // is signed until a simulation passes, so retrying costs nothing.
+  // is signed until one estimate passes, so retrying costs nothing.
   //
   // The estimate always runs, even with a provider advisory: the advisory
   // alone was too low for an OKX-routed swap and ran it out of gas.
-  const gas = await simulateUntilStateCatchesUp(async () => {
-    await publicClient.call({
-      account: account.address,
-      to: parsed.to,
-      data: parsed.data,
-      value: 0n,
-    });
-    const estimated = await publicClient.estimateGas({
-      account,
-      to: parsed.to,
-      data: parsed.data,
-    });
-    return swapGasLimit(parsed.gasLimit, estimated);
-  });
+  //
+  // The estimate and the two fee reads do not depend on each other, so they
+  // go out together: sequentially they were five round trips on the app's
+  // Base RPC at 0.75–1.4 s each (#2218, #2225); in parallel the preflight
+  // costs its slowest read.
+  // The gas estimate's own duration is kept and logged once the simulation has
+  // passed: inside the poll it would write one line per attempt (#2229), and a
+  // refused call never reached an estimate worth naming.
+  let gasEstimateMs = 0;
+  const simLog = simulationLog("evm_sim");
+  // The top-up's price. A failed read changes nothing: the top-up is skipped
+  // and the send below stays the verdict (see the top-up block below).
+  const readTopUpFee = async (): Promise<bigint | null> => {
+    if (parsed.chainId !== base.id) return null;
+    try {
+      const { maxFeePerGas } = await publicClient.estimateFeesPerGas();
+      return maxFeePerGas as bigint;
+    } catch {
+      return null;
+    }
+  };
+  const readPreflight = async () => {
+    await ensureAllowance();
+    const [gas, fees, topUpMaxFee]: [bigint, Fees, bigint | null] = await Promise.all([
+      simulateUntilStateCatchesUp(
+        async () => {
+          const estimateStartedAt = Date.now();
+          const estimated = await publicClient.estimateGas({
+            account,
+            to: parsed.to,
+            data: parsed.data,
+          });
+          gasEstimateMs = Date.now() - estimateStartedAt;
+          return swapGasLimit(parsed.gasLimit, estimated);
+        },
+        {
+          ...simLog,
+          onDone: (info) => {
+            simLog.onDone?.(info);
+            if (info.outcome === "ok") logPreflightTiming("evm_gas_estimate", gasEstimateMs);
+          },
+        },
+      ),
+      preflightStep("evm_fee_estimate", () => ethereumFees(publicClient, parsed.chainId)),
+      readTopUpFee(),
+    ]);
+    return { gas, fees, topUpMaxFee };
+  };
+  // The review's tap is offered as the reads start and the send waits for
+  // both (#2225): whoever reads the review for a few seconds taps a prepared
+  // payment, and an early tap waits on the review's pending circle until the
+  // verdict is in. The sign gate does not move: nothing is signed until the
+  // simulation passed.
+  //
+  // Whichever refuses first ends the action. A closed review waits for the
+  // reads to be over — they may still be sending the approval — so the next
+  // preparation of this wallet never overlaps this one's. A refused read
+  // waits for nothing: the tap is a waiter without side effects, and the
+  // review takes its button away now instead of offering a payment that will
+  // not be made.
+  const read = settle(readPreflight());
+  const tap = settle(Promise.resolve(bounds?.onBeforePreflight?.()));
+  const first = await Promise.race([
+    read.then((outcome) => ({ outcome })),
+    // A closed review is a refusal only once the reads are over.
+    tap.then(async (outcome) => {
+      if (outcome.ok === false) await read;
+      return { outcome };
+    }),
+  ]);
+  if (first.outcome.ok === false) throw first.outcome.error;
+  const verdict = await read;
+  const confirmation = await tap;
+  // A closed review is reported as what it is, whatever the reads came to.
+  if (confirmation.ok === false) throw confirmation.error;
+  if (verdict.ok === false) throw verdict.error;
+  const { gas, fees, topUpMaxFee } = verdict.value;
+
   // A Base swap is paid from the wallet's own ETH, and the node refuses the
   // broadcast unless the balance covers the whole gas limit at the maximum fee,
   // whatever the swap ends up using. The background top-up only looks at the
@@ -390,20 +595,27 @@ export async function signAndBroadcastSwapKitEvmTx(
   // faucet for exactly this call, with a quarter of headroom for a fee that
   // moves before the send. A failed read or a refused top-up changes nothing:
   // the send below stays the verdict.
-  if (parsed.chainId === base.id) {
+  if (parsed.chainId === base.id && topUpMaxFee !== null) {
     try {
-      const { maxFeePerGas } = await publicClient.estimateFeesPerGas();
-      await ensureBaseMainnetGas(account.address, {
-        awaitConfirmation: true,
-        minWei: (gas * maxFeePerGas * 5n) / 4n,
-      });
+      await preflightStep("evm_gas_topup", () =>
+        ensureBaseMainnetGas(account.address, {
+          awaitConfirmation: true,
+          minWei: (gas * topUpMaxFee * 5n) / 4n,
+        }),
+      );
     } catch {}
   }
-  // Fees are read before the STARTED marker: an interrupted read must leave an
-  // unsent action retryable, not marked as broadcast.
-  const fees = await ethereumFees(publicClient, parsed.chainId);
+  // Fees are read above, before the STARTED marker: an interrupted read must
+  // leave an unsent action retryable, not marked as broadcast.
   await bounds?.onBeforeBroadcast?.();
+  // Counted from the send's start, which is the tap for a Base source (its
+  // beforeFunding is a no-op) but not in general, so this is the send's own
+  // duration and the tap line stands on its own.
+  const sendStartedAt = Date.now();
   const hash = await send({ to: parsed.to, data: parsed.data, gas }, fees);
+  // The hash is the one timestamp the dump lacked: the transaction is on the
+  // network from here (#2221).
+  logBroadcastTiming("hash", sendStartedAt);
   await bounds?.onBroadcast?.(hash);
   try {
     const receipt = await publicClient.waitForTransactionReceipt({ hash });

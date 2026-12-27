@@ -345,6 +345,9 @@ export function makeV2ExecuteEvmCall(options?: {
       // allowance tx is actually sent (the signer decides that, after reading
       // the live allowance); "Executing…" once the route call itself goes out.
       onApproving: () => noteV2MoveStep(ctx.orderId, "approving"),
+      // The tap is offered as the signer's reads start; the send waits for
+      // both. Nothing is held or marked until the boundary below (#2225).
+      onBeforePreflight: () => ctx.awaitConsent?.(),
       // THE irreversible boundary for an EVM call: the signer fires this
       // immediately before sendTransaction. Everything earlier (chain
       // allowlist, approval/spend bounds, simulation) can still refuse

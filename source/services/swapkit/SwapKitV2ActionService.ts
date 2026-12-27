@@ -15,7 +15,7 @@
 // genuinely new signing primitive (= contract version bump server-side).
 import { LOG_EMOJI, errorWithId, logWithId } from "../../lib/OperationLogUtils";
 import { paymentTimed, paymentTimingMark } from "../../lib/paymentTiming";
-import { markPreparationStep } from "../../lib/preparationSteps";
+import { logBroadcastTiming, markPreparationStep } from "../../lib/preparationSteps";
 import { getCacheValue, setCacheValue } from "../balance/TransactionCacheService";
 import { noteV2MovePaid } from "./SwapKitV2MoveStatus";
 import { backgroundTimeSupported, holdBackgroundTime } from "../../lib/backgroundTime";
@@ -142,6 +142,15 @@ export type SwapKitV2ActionContext = {
    * it cannot prove happened pre-broadcast.
    */
   markStarted?: () => Promise<void>;
+  /**
+   * The review's confirmation on its own, WITHOUT the irreversible boundary:
+   * an executor whose preparation takes time (the EVM signer's reads) offers
+   * the tap through this while it runs, and still calls `markStarted` at its
+   * broadcast (#2225). Nothing is held or marked here, so a preparation that
+   * refuses after it leaves the action re-runnable. A no-op without a consent
+   * and on a reconciling start; the second call does not wait again.
+   */
+  awaitConsent?: () => Promise<void>;
   /**
    * Throws when the server's deadline for this action has passed. An executor
    * that waits on the user (passkey, approval) calls it right before value
@@ -733,15 +742,24 @@ async function runAndSubmitV2Action(
       throw v2UserCancelledError(actionId);
     }
   };
+  let consentGiven = false;
+  // A prepared order stops here until its review is confirmed. A started one
+  // (reconciling) only reports what already left and never waits.
+  const awaitConsent = async () => {
+    if (consentGiven || ctx.previouslyStarted || !options.consent) return;
+    consentGiven = true;
+    markPreparationStep("awaiting_tap");
+    await options.consent.given();
+    // The tap: the consent is resolved. Logged in release builds too, so a
+    // dump can time tap -> hash without inference (#2221). With the EVM signer
+    // offering the tap at its reads' start (#2225) this is the real tap time.
+    logBroadcastTiming("tap");
+    options.consent.onConfirmed?.();
+  };
+  ctx.awaitConsent = awaitConsent;
   const markStarted = async () => {
     if (markedStarted) return;
-    // A prepared order stops here until its review is confirmed. A started one
-    // (reconciling) only reports what already left and never waits.
-    if (options.consent && !ctx.previouslyStarted) {
-      markPreparationStep("awaiting_tap");
-      await options.consent.given();
-      options.consent.onConfirmed?.();
-    }
+    await awaitConsent();
     await (typeof options.beforeFunding === "function"
       ? options.beforeFunding()
       : options.beforeFunding);
@@ -816,6 +834,10 @@ async function runAndSubmitV2Action(
     { source: `${SOURCE}#executeAndSubmitV2Action`, event: "FLOW", action: action.kind },
   );
 
+  // The submit's own window: a release dump names the server's share of the
+  // time after the hash, not just the total (#2221).
+  logBroadcastTiming("submit_start");
+  const submitStartedAt = Date.now();
   const submitted = await submitSwapKitV2Evidence({
     orderId,
     recoveryKey: options.recoveryKey,
@@ -823,6 +845,7 @@ async function runAndSubmitV2Action(
     idempotencyKey: action.idempotencyKey,
     ...evidence,
   });
+  logBroadcastTiming("submit_end", submitStartedAt);
   // The payment is out AND the server knows: nothing left needs the app, so
   // it may be closed. Not after an approve, which only lets the payment that
   // follows it happen, and not for a step that moved nothing.
@@ -979,6 +1002,15 @@ function retryBackoffMs(intervalMs: number, consecutiveErrors: number): number {
  * back until the server expires the order. */
 export const STALE_REPOLL_MIN_MS = 3_000;
 
+/** Waits before the status reads that follow a submit (#2219). The order is
+ * usually actionable again within seconds — the next action turns ready, or
+ * the provider takes the leg — so the loop looks at once and then every 3 s
+ * for the first five reads, before it drops back to the idle interval. A
+ * 12 s sleep right after a broadcast is the one wait nothing is waiting for:
+ * the dump had submit 04:40:09 -> first `status_poll` 04:40:29. A caller's
+ * `intervalMs` still caps every entry, so a fast test stays fast. */
+export const SUBMIT_POLL_WAITS_MS: readonly number[] = [0, 3_000, 3_000, 3_000, 3_000];
+
 /**
  * Failures that repeating cannot resolve, so the loop must stop and let the
  * tracker publish an actionable status instead of spinning unattended:
@@ -1070,6 +1102,9 @@ export async function runSwapKitV2OrderLoop(
   let consecutiveErrors = 0;
   // Status reads in a row that found a stale ready call.
   let staleReads = 0;
+  // Index into SUBMIT_POLL_WAITS_MS. Past its end the loop uses intervalMs;
+  // a submit resets it to the start (#2219).
+  let submitWaits = SUBMIT_POLL_WAITS_MS.length;
   // A prepared order becomes the user's at its review's tap (onConfirmed).
   let confirmed = false;
   const consent = options.consent;
@@ -1111,6 +1146,7 @@ export async function runSwapKitV2OrderLoop(
         throwIfAborted();
         if (consent) markPreparationStep(`action_${ready[0].kind}`);
         view = await executeAndSubmitV2Action(orderId, ready[0], dispatch);
+        submitWaits = 0;
       } else {
         // A prepared order nobody confirmed yet whose call is still stale after
         // a refresh ends here (#2028), before anything of it started: the
@@ -1127,8 +1163,11 @@ export async function runSwapKitV2OrderLoop(
         }
         // A stale call is refreshed at once the first time, not after the idle
         // interval; the reads after that are spaced out.
-        if (!stale) await wait(intervalMs, options.signal);
-        else if (staleReads > 0)
+        if (!stale) {
+          const scheduled = SUBMIT_POLL_WAITS_MS[submitWaits];
+          if (scheduled !== undefined) submitWaits += 1;
+          await wait(Math.min(scheduled ?? intervalMs, intervalMs), options.signal);
+        } else if (staleReads > 0)
           await wait(Math.min(intervalMs, STALE_REPOLL_MIN_MS), options.signal);
         staleReads = stale ? staleReads + 1 : 0;
         throwIfAborted();

@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import { memo, type ComponentProps } from "react";
 
 import { NuriIcon, Pressable, Text, View } from "@ds";
 import { t } from "../lib/i18n";
@@ -40,7 +40,15 @@ type KeyProps = {
 
 // The soft DS button's look (variant, radius, press feedback), with the key
 // height as the one thing that varies.
-function Key({ accessibilityLabel, onPress, disabled, compact, children }: KeyProps) {
+// Memoised: with stable callbacks from the parent, a digit press re-renders
+// neither the keypad nor its 12 keys (#2209).
+const Key = memo(function Key({
+  accessibilityLabel,
+  onPress,
+  disabled,
+  compact,
+  children,
+}: KeyProps) {
   return (
     <Pressable
       variant="soft"
@@ -60,17 +68,17 @@ function Key({ accessibilityLabel, onPress, disabled, compact, children }: KeyPr
       {children}
     </Pressable>
   );
-}
+});
 
-function Digit({ children }: { children: string }) {
+const Digit = memo(function Digit({ children }: { children: string }) {
   return (
     <Text size="md" emphasis>
       {children}
     </Text>
   );
-}
+});
 
-export default function AmountKeypad({
+export default memo(function AmountKeypad({
   onDigit,
   onDecimal,
   onDelete,
@@ -112,4 +120,4 @@ export default function AmountKeypad({
       </View>
     </View>
   );
-}
+});

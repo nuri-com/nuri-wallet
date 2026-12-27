@@ -73,8 +73,11 @@ export interface StickyFallbackOptions {
    * broadcast): the first provider that ANSWERS owns the whole operation. Once
    * the primary has answered, a later primary failure is thrown instead of
    * failing over, so a transaction prepared from the primary's pending state is
-   * never broadcast through the secondary. The caller's retry starts a fresh
-   * operation (new transport), which can then begin on the secondary.
+   * never broadcast through the secondary. A transient primary failure also
+   * throws while another primary request is still in flight, so concurrent
+   * reads (#2234) never split across providers; the last failing in-flight
+   * request makes the switch. The caller's retry starts a fresh operation (new
+   * transport), which can then begin on the secondary.
    */
   singleProvider?: boolean;
 }
@@ -98,24 +101,35 @@ export function stickyFallback(
   // wallet clients of one operation (built from the same transport) share it.
   // Default: per client instance, so a long-lived transport (wagmi) gives each
   // new client a fresh try at the primary.
-  const shared = { current: "primary" as "primary" | "secondary", primaryAnswered: false };
+  const shared = {
+    current: "primary" as "primary" | "secondary",
+    primaryAnswered: false,
+    primaryInFlight: 0,
+  };
   return ({ chain, timeout, ...rest }) => {
     const state = singleProvider
       ? shared
-      : { current: "primary" as "primary" | "secondary", primaryAnswered: false };
+      : {
+          current: "primary" as "primary" | "secondary",
+          primaryAnswered: false,
+          primaryInFlight: 0,
+        };
     const first = primary({ ...rest, chain, timeout, retryCount: 0 });
     const second = secondary({ ...rest, chain, timeout, retryCount: 0 });
     const request = async ({ method, params }: { method: string; params?: unknown }) => {
       const args = { method, params } as Parameters<typeof first.request>[0];
       if (state.current === "primary") {
+        state.primaryInFlight++;
         try {
           const result = await first.request(args);
           state.primaryAnswered = true;
           return result;
         } catch (err) {
           if (shouldThrow(err as Error)) throw err;
-          if (singleProvider && state.primaryAnswered) throw err;
+          if (singleProvider && (state.primaryAnswered || state.primaryInFlight > 1)) throw err;
           state.current = "secondary";
+        } finally {
+          state.primaryInFlight--;
         }
       }
       return second.request(args);
