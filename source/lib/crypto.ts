@@ -3,6 +3,7 @@ import {
   sha256 as sha256Hash,
   xchacha20poly1305,
   randomBytes as nobleRandomBytes,
+  zeroize as zeroizeBuffer,
   // Import shared utils for internal use
   utf8ToBytes,
   taggedHash,
@@ -157,9 +158,7 @@ export function decryptSeed(ciphertext: Bytes, nonce: Bytes, dekBytes: Bytes): s
 
 // Securely clear sensitive data from memory (enhanced version)
 export function zeroize(buffer: Uint8Array): void {
-  const randomData = nobleRandomBytes(buffer.length);
-  buffer.set(randomData);
-  buffer.fill(0);
+  zeroizeBuffer(buffer);
   for (let i = 0; i < buffer.length; i++) {
     buffer[i] = 0xff;
   }

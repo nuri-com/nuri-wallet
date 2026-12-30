@@ -197,7 +197,6 @@ interface OnboardResultData {
   wallet?: string;
   credential_id?: string | null;
   kyc_url?: string | null;
-  kycSdkToken?: string | null; // Sumsub in-app SDK token; non-null while KYC pending
   verification_status?: string | null;
   bank_accounts?: WirexBankAccount[];
   cards?: WirexCard[];
@@ -326,7 +325,6 @@ interface ThreeDsPendingData {
 export interface WirexOnboardResult {
   outcome: "kyc_url" | "approved_without_link";
   kycUrl: string | null;
-  kycSdkToken: string | null; // native Sumsub SDK token when KYC is pending; null → use kycUrl webview
   wallet: string | null;
   credentialId: string | null;
   sumsubClientId: string | null;
@@ -571,6 +569,18 @@ export interface WirexIssuedCard {
   reconciled: boolean; // true = the card already existed (lost response), not newly created
 }
 
+/**
+ * The merged activity feed and what it could NOT read. A rail that failed has
+ * no rows — it is not an empty rail, and the page says so (#2291).
+ */
+export interface WirexActivityFeed {
+  rows: ActivityItem[];
+  /** The card rail could not be read. */
+  cardFailed: boolean;
+  /** The bank rail could not be read. */
+  bankFailed: boolean;
+}
+
 // ── Bounded polling ────────────────────────────────────────────────────
 const POLL_INTERVAL_MS = 3000;
 const POLL_MAX_ATTEMPTS = 40;
@@ -685,6 +695,22 @@ export const WIREX_PROVISIONING_GUARD_ERROR = "wirex_provisioning_guard_unavaila
 // cleared first, so the user can enter a different email.
 export const WIREX_EMAIL_IN_USE_ERROR = "wirex_account_email_in_use";
 const SERVER_EMAIL_IN_USE_CODE = "wirex_onboarding_failed:email_already_in_use";
+
+const WIREX_LOG_ERROR_CODES = new Set([
+  ...WIREX_SESSION_ERROR_CODES,
+  ...WITHDRAW_NOTHING_MOVED_CODES,
+  "wirex_activity_read_failed",
+  "wirex_bank_activity_read_failed",
+  "wirex_card_recipient_failed",
+  "wirex_card_tokenization_failed",
+  "wirex_card_transfer_estimate_failed",
+  "wirex_card_transfer_failed",
+  "wirex_onboarding_failed",
+  "wirex_sepa_estimate_failed",
+  "wirex_sepa_transfer_failed",
+  "wirex_uk_transfer_failed",
+  "wirex_wallet_read_failed",
+]);
 
 // The Wirex account is keyed by wallet+email server-side. The email is entered
 // by the user on the open-free-account screen and pinned per-wallet; it must be
@@ -941,24 +967,26 @@ class WirexService {
     // and immediately before the request goes out. Checking only before the mint
     // would let this URL (with the previous account's email) be sent under the
     // next account's freshly minted session.
-    const send = async (): Promise<RestEnvelope<T>> => {
+    const send = async (): Promise<{ envelope: RestEnvelope<T>; status: number }> => {
       if (opts.abortIf?.()) throw new Error(WIREX_REQUEST_ABANDONED_ERROR);
       const token = opts.cachedSessionOnly
         ? await this.peekReadSessionToken()
         : await this.getReadSessionToken();
       if (!token) throw new Error(WIREX_NO_READ_SESSION_ERROR);
       if (opts.abortIf?.()) throw new Error(WIREX_REQUEST_ABANDONED_ERROR);
-      return this.parseEnvelope<T>(
-        await fetch(url, { method: "GET", headers: { authorization: `Bearer ${token}` } }),
-        label,
-      );
+      const response = await fetch(url, {
+        method: "GET",
+        headers: { authorization: `Bearer ${token}` },
+      });
+      return { envelope: await this.parseEnvelope<T>(response, label), status: response.status };
     };
     const first = await send();
-    if (this.isSessionError(first.error)) {
+    if (this.isSessionError(first.envelope.error)) {
       this.readSession = null;
-      return this.finalizeEnvelope(await send(), label);
+      const retry = await send();
+      return this.finalizeEnvelope(retry.envelope, label, retry.status);
     }
-    return this.finalizeEnvelope(first, label);
+    return this.finalizeEnvelope(first.envelope, label, first.status);
   }
 
   // A read-session gated write: same token and the same re-mint-once retry as
@@ -975,7 +1003,7 @@ class WirexService {
   ): Promise<T> {
     const label = `POST ${path}`;
     const expected = opts.expectedWallet?.toLowerCase();
-    const send = async (): Promise<RestEnvelope<T>> => {
+    const send = async (): Promise<{ envelope: RestEnvelope<T>; status: number }> => {
       if (opts.abortIf?.()) throw new Error(WIREX_REQUEST_ABANDONED_ERROR);
       const token = await this.getReadSessionToken();
       if (!token) throw new Error(WIREX_NO_READ_SESSION_ERROR);
@@ -984,21 +1012,20 @@ class WirexService {
         const sessionWallet = this.readSession?.token === token ? this.readSession.wallet : null;
         if (sessionWallet !== expected) throw new Error(WIREX_REQUEST_ABANDONED_ERROR);
       }
-      return this.parseEnvelope<T>(
-        await fetch(`${this.restBaseUrl}${path}`, {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-          body: JSON.stringify(body),
-        }),
-        label,
-      );
+      const response = await fetch(`${this.restBaseUrl}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      });
+      return { envelope: await this.parseEnvelope<T>(response, label), status: response.status };
     };
     const first = await send();
-    if (this.isSessionError(first.error)) {
+    if (this.isSessionError(first.envelope.error)) {
       this.readSession = null;
-      return this.finalizeEnvelope(await send(), label);
+      const retry = await send();
+      return this.finalizeEnvelope(retry.envelope, label, retry.status);
     }
-    return this.finalizeEnvelope(first, label);
+    return this.finalizeEnvelope(first.envelope, label, first.status);
   }
 
   private async parseEnvelope<T>(response: Response, label: string): Promise<RestEnvelope<T>> {
@@ -1024,6 +1051,11 @@ class WirexService {
   ): T {
     if (!envelope.ok) {
       const code = this.getErrorString(envelope.error);
+      // Log only a known protocol code and the HTTP status from the response.
+      // Callers still receive the original error for their own handling.
+      const [name = ""] = code.split(/[:\s(]/, 1);
+      const logCode = WIREX_LOG_ERROR_CODES.has(name) ? name : "unknown_error";
+      console.warn(`${LOG_TAG} ${label} failed: code=${logCode} http=${httpStatus ?? "unknown"}`);
       throw new WirexApiError(`${LOG_TAG} ${label} failed: ${code}`, code, httpStatus);
     }
     if (envelope.data === null || envelope.data === undefined) {
@@ -1475,7 +1507,6 @@ class WirexService {
       return {
         outcome: "approved_without_link",
         kycUrl: null,
-        kycSdkToken: null,
         wallet: result.wallet ?? null,
         credentialId: result.credential_id ?? null,
         sumsubClientId: null,
@@ -1532,7 +1563,6 @@ class WirexService {
     return {
       outcome: "kyc_url",
       kycUrl,
-      kycSdkToken: data.kycSdkToken ?? null,
       wallet: data.wallet ?? null,
       credentialId: data.credential_id ?? null,
       sumsubClientId: parseSumsubClientId(kycUrl),
@@ -2479,7 +2509,7 @@ class WirexService {
     wallet: string,
     onBankCounterpartyPress?: (counterparty: WirexBankCounterparty) => void,
     rails?: Array<"card" | "bank" | "deposits">,
-  ): Promise<ActivityItem[]> {
+  ): Promise<WirexActivityFeed> {
     const wants = (rail: "card" | "bank" | "deposits") => !rails || rails.includes(rail);
     // The AA/smart-account address is the deposit target for the onchain scan —
     // skipped entirely when deposits are not wanted, so a bank-only feed costs
@@ -2501,6 +2531,10 @@ class WirexService {
     const rates = await fxRateService.getRates().catch((): undefined => undefined);
     const home = homeCurrencyService.getHomeCurrency();
 
+    // A rail that failed is NOT an empty rail: its rows are missing, and the
+    // page has to say so instead of showing "no transactions" (#2291).
+    let cardFailed = false;
+    let bankFailed = false;
     const [card, bank, deposits, withdrawals] = await Promise.all([
       !wants("card")
         ? Promise.resolve([] as ActivityItem[])
@@ -2510,6 +2544,7 @@ class WirexService {
               console.log(`${LOG_TAG} getActivityFeed: card feed failed`, {
                 message: e instanceof Error ? e.message : "unknown",
               });
+              cardFailed = true;
               return [] as ActivityItem[];
             }),
       !wants("bank")
@@ -2520,6 +2555,7 @@ class WirexService {
               console.log(`${LOG_TAG} getActivityFeed: bank feed failed`, {
                 message: e instanceof Error ? e.message : "unknown",
               });
+              bankFailed = true;
               return [] as ActivityItem[];
             }),
       aaAddress && wants("deposits")
@@ -2538,7 +2574,11 @@ class WirexService {
         : Promise.resolve([] as ActivityItem[]),
     ]);
 
-    return mergeWirexActivity(card, bank, [...deposits, ...withdrawals]);
+    return {
+      rows: mergeWirexActivity(card, bank, [...deposits, ...withdrawals]),
+      cardFailed,
+      bankFailed,
+    };
   }
 
   // ── Public: SEPA (EUR payout) estimate + transfer ────────────────────

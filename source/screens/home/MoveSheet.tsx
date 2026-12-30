@@ -96,6 +96,7 @@ import { useMoveSwapBounds } from "./hooks/useMoveSwapBounds";
 import { useArkadeOffboardMinSats } from "./hooks/useArkadeOffboardMinSats";
 import { swapBoundBlock } from "../../services/swapkit/SwapAmountBounds";
 import { useArkadeExitCost } from "../../services/arkade/arkadeExitCost";
+import { getArkadeBoardingAddress } from "../../services/arkade/ArkadeAddressService";
 import { exitMaxSats, exitSpendSats } from "../../services/arkade/internal/exitCost";
 import AppFooter from "../../components/AppFooter";
 import { bringCardMoneyIn } from "../../lib/send/cashSwitch";
@@ -152,6 +153,8 @@ export type SwapRail = {
    * to — the other one.
    */
   settleAddress?: string;
+  /** Only the wallet's own Arkade rail may request a boarding address. */
+  loadBoardingAddress?: () => Promise<string | null | undefined>;
   /**
    * Which of the app's own balances this rail IS, for a swap that settles on it.
    * The address alone tells the durable order nothing about whose figure needs
@@ -261,8 +264,6 @@ type Props = {
   saveContact?: SaveContactOffer | null;
   /** A line over the button, e.g. that a plain 0x... is paid on Base (#2173). */
   note?: string | null;
-  /** Arkade to EURC or USDC has no route (swapkit #467): opens the Lightning to Onchain move. */
-  onMoveOnchainFirst?: () => void;
   /**
    * The source's money on the card comes in first (a cash switch, #2194): the
    * button withdraws it, waits until it is really onchain and prices that real
@@ -304,7 +305,6 @@ const MoveSheet: React.FC<Props> = ({
   presetAmount,
   saveContact,
   note,
-  onMoveOnchainFirst,
   cardFirst = null,
 }) => {
   // Which side the keypad is typing into. The other side shows its value small
@@ -335,6 +335,9 @@ const MoveSheet: React.FC<Props> = ({
   const clearShownRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const backOutRef = useRef(false);
   const pendingOrderRef = useRef<string | null>(null);
+  // The quote the review is prepared for. Declared with the other refs because
+  // the swap's handoff clears it (see onExecuted below).
+  const preparedQuoteRef = useRef<string | null>(null);
   const cancelPendingOrder = (orderId: string) => {
     void cancelSwapKitV2OrderByUser(orderId).then((cancelled) => {
       if (pendingOrderRef.current !== orderId) return;
@@ -352,12 +355,15 @@ const MoveSheet: React.FC<Props> = ({
   };
   // The review's preparation ended without an order to confirm, and the review
   // says so with a Try again in place of its button: the Bitcoin network did
-  // not answer (#2156), or the preparation ran out of time (#2028).
-  const [prepareFailed, setPrepareFailed] = useState<"network" | "timeout" | null>(null);
+  // not answer (#2156), the preparation ran out of time (#2028), or a funded
+  // swap for this pair is still running (#2318).
+  const [prepareFailed, setPrepareFailed] = useState<"network" | "timeout" | "in_flight" | null>(
+    null,
+  );
   const swap = useMoveSwap({
-    onRetryable: () => {
+    onRetryable: (reason) => {
       abandonPrepared();
-      setPrepareFailed("network");
+      setPrepareFailed(reason === "order_in_flight" ? "in_flight" : "network");
     },
     onExecuted: (result) => {
       // The caller books the destination side before this closes: it is the only
@@ -377,6 +383,14 @@ const MoveSheet: React.FC<Props> = ({
       setConfirming(false);
       setAwaitingPaid(true);
       pendingOrderRef.current = orderId;
+      // The prepared quote's id is ROUTE-scoped, not amount-scoped
+      // (`stable-to-btc:<optionId>`, SwapContract.ts): the next quote of the
+      // same route carries the same id. Leaving it set made that next quote
+      // look already-prepared, so the review effect early-returned without
+      // arming a consent, without preparing and without arming the 45 s
+      // deadline — the sheet sat on "Preparing…" forever and only a reload
+      // cleared it (#2210). The preparation for this id is spent now.
+      preparedQuoteRef.current = null;
       // Close was tapped while the order was still being created.
       if (backOutRef.current) cancelPendingOrder(orderId);
       void Promise.race([
@@ -623,9 +637,33 @@ const MoveSheet: React.FC<Props> = ({
   // dust, and no "1 > 0.995018" refusal of the figure the sheet itself showed.
   const typedSourceAmount =
     focus === "from" ? parsedAmount : (counterValue(parsedAmount, focus) ?? 0);
+  // Arkade to a stable pays the swap's deposit through the same collaborative
+  // exit an Arkade to Bitcoin send uses, so it is read, shown and waited for
+  // exactly like that one. The provider names the deposit address only after
+  // the order exists, so the fee is priced with the boarding address this quote
+  // already binds as its refund address.
+  const arkadeToStable =
+    from?.key === "arkade" && !!to?.asset && !["BTC", "BTC_LN", "BTC_ARKADE"].includes(to.asset);
+  const [arkadeBoardingAddress, setArkadeBoardingAddress] = useState<string | null>(null);
+  useEffect(() => {
+    if (!visible || !arkadeToStable) {
+      setArkadeBoardingAddress(null);
+      return;
+    }
+    let live = true;
+    void getArkadeBoardingAddress()
+      .then((address) => live && setArkadeBoardingAddress(address || null))
+      .catch(() => live && setArkadeBoardingAddress(null));
+    return () => {
+      live = false;
+    };
+  }, [visible, arkadeToStable]);
   // arkade -> onchain is a collaborative exit at the operator's live exit fees.
-  const exitCost = useArkadeExitCost(visible && from?.key === "arkade" && to?.key === "onchain");
-  const exitAddress = to?.key === "onchain" ? to.settleAddress : undefined;
+  const exitCost = useArkadeExitCost(
+    visible && from?.key === "arkade" && (to?.key === "onchain" || arkadeToStable),
+  );
+  const exitAddress =
+    to?.key === "onchain" ? to.settleAddress : arkadeToStable ? arkadeBoardingAddress : undefined;
   const exitSpend =
     exitCost && exitAddress ? (sats: number) => exitSpendSats(sats, exitAddress, exitCost) : null;
   const exitMax = exitCost && exitAddress ? exitMaxSats(exitAddress, exitCost) : null;
@@ -661,6 +699,17 @@ const MoveSheet: React.FC<Props> = ({
     toKey: to?.key,
     exitSpend,
   });
+  // Only the on-chain BTC route pays its deposit through the exit; the native
+  // Arkade route settles off-chain and carries no exit fee.
+  const arkadeSwapExit =
+    arkadeToStable &&
+    (swap.selectedQuote?.detail as { rail?: string } | null | undefined)?.rail === "BTC";
+  // What leaves the Arkade balance for a priced Arkade-funded deposit: the
+  // quote's sats plus the exit's fees, the figure the review states.
+  const arkadeSwapDebit =
+    arkadeSwapExit && exitSpend && swap.selectedQuote
+      ? exitSpend(swap.selectedQuote.sendAmount)
+      : null;
   // An exit is bounded by what it can deliver (the whole balance net of its
   // fees, spending everything so no change floor applies), not by the source
   // figure, which holds that floor back.
@@ -669,19 +718,17 @@ const MoveSheet: React.FC<Props> = ({
   const overBalance =
     exitsNow && exitSpend
       ? moveExitOverBalance({ sourceAmount, spendSats: spendAmount, exitMaxSats: exitMax })
-      : pinnedSource === null && from?.available != null && spendAmount > from.available;
+      : pinnedSource === null &&
+        from?.available != null &&
+        (arkadeSwapDebit ?? spendAmount) > from.available;
   // An exit's fee is unknown until the operator's fees and the coins are read:
   // the CTA waits for it rather than let the balance itself be typed and sent.
-  const exitCostUnknown = exitsNow && !exitSpend;
+  const exitCostUnknown = (exitsNow || arkadeSwapExit) && !exitSpend;
   // A source whose balance has not been read yet states no ceiling. That is not
   // "no limit": running a move against a figure nobody knows spends money the
   // rail may not hold, so the CTA waits for the read instead of guessing.
   const unknownBalance = from != null && from.available == null && pinnedSource === null;
   const pairChosen = !!from && !!to && from.key !== to.key && pairOpen(from.key, to.key);
-  // Arkade to EURC or USDC (the wallet, the card or someone's address) has no
-  // route for now (swapkit #467): the note stands instead of a quote.
-  const arkadeToStable =
-    from?.key === "arkade" && !!to?.asset && !["BTC", "BTC_LN", "BTC_ARKADE"].includes(to.asset);
   // The pair's route bounds, known BEFORE any price: an amount below every
   // route's minimum (or above every maximum) says so on the button instead of
   // pricing a move nothing will take. Transfers and unknown bounds: no block.
@@ -715,7 +762,6 @@ const MoveSheet: React.FC<Props> = ({
   // and leaving the review cancels the order.
   const consentRef = useRef<ReviewConsent | null>(null);
   const [consent, setConsent] = useState<ReviewConsentState | null>(null);
-  const preparedQuoteRef = useRef<string | null>(null);
   const preparedOrderRef = useRef<string | null>(null);
   const signedRef = useRef(false);
   // A prepared order that went stale under an open review is redone a couple
@@ -761,7 +807,12 @@ const MoveSheet: React.FC<Props> = ({
   const pending = confirming || awaitingPaid;
   const shownQuote = selectedQuote ?? (awaitingPaid ? acceptedQuote : null);
   const preparable = visible && quoting && !!selectedQuote?.executable && swap.busy === null;
-  const preparableId = preparable ? (selectedQuote?.id ?? null) : null;
+  // An Arkade-funded deposit is only prepared once its exit debit is known:
+  // the commit carries that figure, and without it the order has no funder.
+  const preparableId =
+    preparable && !(arkadeSwapExit && (arkadeSwapDebit === null || overBalance))
+      ? (selectedQuote?.id ?? null)
+      : null;
   // Keyed on the reviewed quote and on each fresh pricing of it (the same
   // route can come back under the same id).
   // biome-ignore lint/correctness/useExhaustiveDependencies: see above
@@ -834,6 +885,9 @@ const MoveSheet: React.FC<Props> = ({
     void swap
       .confirm(saveContact?.token, {
         given: armed.given,
+        // The exit is locked to the total the review showed, exactly as a
+        // Bitcoin send locks its own debit.
+        ...(arkadeSwapDebit !== null ? { maxDebitSats: arkadeSwapDebit } : {}),
         abandoned: () => consentRef.current !== armed || armed.state().ended,
         onOrderId: (orderId) => {
           // The review was left while the order was still being created.
@@ -869,7 +923,7 @@ const MoveSheet: React.FC<Props> = ({
           swap.requote();
         });
       });
-  }, [preparableId, swap.quotes]);
+  }, [preparableId, swap.quotes, arkadeSwapDebit]);
   useEffect(() => {
     if (!visible) redoneRef.current = 0;
   }, [visible]);
@@ -937,14 +991,16 @@ const MoveSheet: React.FC<Props> = ({
       });
   };
 
-  const priceFor = (amountToPrice: number) => {
+  const priceFor = (amountToPrice: number, receive?: number) => {
     if (!from?.asset || !to?.asset) return;
     void swap.requestQuotes({
       from: from.asset,
       to: to.asset,
       amount: amountToPrice,
+      ...(receive !== undefined ? { exactReceive: receive } : {}),
       ...(from.sendSource ? { sendSource: from.sendSource } : {}),
       ...(to.settleAddress ? { settleTarget: to.settleAddress } : {}),
+      ...(to.loadBoardingAddress ? { loadBoardingAddress: to.loadBoardingAddress } : {}),
       ...(to.settleKind ? { destination: to.settleKind } : {}),
     });
   };
@@ -1013,8 +1069,7 @@ const MoveSheet: React.FC<Props> = ({
       overBalance ||
       unknownBalance ||
       exitCostUnknown ||
-      boundBlock ||
-      arkadeToStable
+      boundBlock
     )
       return;
     // No exchange, no price: the ends that no swap engine names are transfers,
@@ -1027,16 +1082,8 @@ const MoveSheet: React.FC<Props> = ({
       setTransferReview(true);
       return;
     }
-    void swap.requestQuotes({
-      from: from.asset,
-      to: to.asset,
-      // For a payment request the source amount is only an estimate.
-      amount: sourceAmount > 0 ? sourceAmount : (exactReceive ?? 0),
-      ...(exactReceive !== undefined ? { exactReceive } : {}),
-      ...(from.sendSource ? { sendSource: from.sendSource } : {}),
-      ...(to.settleAddress ? { settleTarget: to.settleAddress } : {}),
-      ...(to.settleKind ? { destination: to.settleKind } : {}),
-    });
+    // For a payment request the source amount is only an estimate.
+    priceFor(sourceAmount > 0 ? sourceAmount : (exactReceive ?? 0), exactReceive);
   };
 
   // ...and priced once it is in, without a press: a request has no amount to type.
@@ -1055,8 +1102,8 @@ const MoveSheet: React.FC<Props> = ({
 
   // A named bound replaces the generic line: "Minimum 10 000 sats" tells the
   // user what to change, "No route right now" does not.
-  const ctaLabel = arkadeToStable
-    ? t(onMoveOnchainFirst ? "swap.moveOnchainFirst" : "swap.arkadeToStableUnavailable")
+  const ctaLabel = swap.quoteFailed
+    ? t("common.tryAgain")
     : swap.noRoute
       ? swap.noRouteReason || t("screen.MoveSheet.noRoute")
       : from && to && !pairOpen(from.key, to.key)
@@ -1079,7 +1126,6 @@ const MoveSheet: React.FC<Props> = ({
     // returns immediately on an over-balance amount, so the CTA has to say so.
     overBalance ||
     boundBlock !== null ||
-    arkadeToStable ||
     swap.noRoute;
 
   // A switch bringing card money in, or a source short of the amount, owns
@@ -1234,6 +1280,24 @@ const MoveSheet: React.FC<Props> = ({
         ]
       : []),
     { key: "send", label: sendLabel, text: sentText, suffix: sentTail },
+    // An Arkade-funded deposit is that same exit: what leaves the balance on
+    // top of the deposit is its fee, stated here as the exit review states it.
+    ...(arkadeSwapDebit !== null && from
+      ? [
+          {
+            key: "fee",
+            label: t("component.SendReviewSheet.fee"),
+            text: railAmount(
+              Math.max(0, arkadeSwapDebit - (shownQuote?.sendAmount ?? 0)),
+              from.key,
+            ),
+            suffix: homeValue(
+              Math.max(0, arkadeSwapDebit - (shownQuote?.sendAmount ?? 0)),
+              from.key,
+            ),
+          },
+        ]
+      : []),
     ...(btcTransfer && btcCost && to && from
       ? [
           {
@@ -1350,11 +1414,6 @@ const MoveSheet: React.FC<Props> = ({
         </View>
       </Scroll>
       <AppFooter>
-        {arkadeToStable ? (
-          <Text size="sm" muted align="center">
-            {t("swap.arkadeToStableUnavailable")}
-          </Text>
-        ) : null}
         {note ? (
           <Text size="sm" muted align="center">
             {note}
@@ -1374,12 +1433,8 @@ const MoveSheet: React.FC<Props> = ({
           size="lg"
           variant="solid"
           accent="lilac"
-          disabled={
-            arkadeToStable && onMoveOnchainFirst
-              ? false
-              : (flowDisabled ?? ctaDisabled) || swap.busy !== null
-          }
-          onPress={arkadeToStable && onMoveOnchainFirst ? onMoveOnchainFirst : next}
+          disabled={(flowDisabled ?? ctaDisabled) || swap.busy !== null}
+          onPress={next}
         >
           {swap.busy !== null || (cardPending && cardStep === "moving") ? (
             <ButtonIcon name="spinner" />
@@ -1455,7 +1510,9 @@ const MoveSheet: React.FC<Props> = ({
               {t(
                 prepareFailed === "network"
                   ? "screen.MoveSheet.bitcoinNetworkUnreachable"
-                  : "screen.MoveSheet.prepareTimedOut",
+                  : prepareFailed === "in_flight"
+                    ? "screen.MoveSheet.swapAlreadyRunning"
+                    : "screen.MoveSheet.prepareTimedOut",
               )}
             </Text>
           ) : null}
@@ -1469,6 +1526,7 @@ const MoveSheet: React.FC<Props> = ({
                   ? false
                   : pending ||
                     preparing ||
+                    overBalance ||
                     (btcTransfer && (!btcPriced || preparedBtc.preparing)) ||
                     (quoting ? !swap.selectedQuote?.executable : false)
               }

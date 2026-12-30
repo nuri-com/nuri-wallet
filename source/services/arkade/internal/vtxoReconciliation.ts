@@ -59,6 +59,26 @@ function rowsOf(response: { vtxos?: unknown[] } | unknown[]): unknown[] {
   return [];
 }
 
+// Only apply indexer state to wallet-owned rows. Never carry an old amount
+// or introduce a coin absent from the current wallet snapshot.
+export type VtxoCorrections = Map<string, "exclude" | "swept">;
+
+export function applyVtxoCorrections(rows: unknown[], corrections: VtxoCorrections): unknown[] {
+  return rows.flatMap((coin) => {
+    const correction = corrections.get(vtxoOutpointKey(coin));
+    if (correction === "exclude") return [];
+    if (correction !== "swept" || !isRecord(coin)) return [coin];
+    const legacy = coin.virtualStatus;
+    return [
+      {
+        ...coin,
+        isSwept: true,
+        ...(isRecord(legacy) ? { virtualStatus: { ...legacy, state: "swept" } } : {}),
+      },
+    ];
+  });
+}
+
 /**
  * Drop cached VTXOs the indexer does not return for their own script.
  *
@@ -68,10 +88,21 @@ function rowsOf(response: { vtxos?: unknown[] } | unknown[]): unknown[] {
 export async function dropUnconfirmedVtxos(
   vtxos: readonly unknown[],
   indexer: VtxoConfirmingIndexer | null | undefined,
-): Promise<{ vtxos: unknown[]; reconciled: boolean; droppedCount: number; droppedSats: number }> {
+  isSpent: (row: unknown) => boolean = () => false,
+): Promise<{
+  vtxos: unknown[];
+  reconciled: boolean;
+  droppedCount: number;
+  droppedSats: number;
+  corrections: VtxoCorrections;
+  refresh: { txid: string; vout: number }[];
+}> {
+  const corrections: VtxoCorrections = new Map();
   const unchanged = {
     vtxos: [...vtxos],
     reconciled: false,
+    corrections,
+    refresh: [] as { txid: string; vout: number }[],
     droppedCount: 0,
     droppedSats: 0,
   };
@@ -82,11 +113,12 @@ export async function dropUnconfirmedVtxos(
   // Rows without a script cannot be checked; keeping them is the fail-open side.
   if (!scripts.length) return unchanged;
 
-  let confirmed: Set<string>;
+  let confirmed: Map<string, unknown>;
   try {
     const response = await indexer.getVtxos({ scripts });
     const rows = rowsOf(response);
-    confirmed = new Set(rows.map(vtxoOutpointKey).filter(Boolean));
+    confirmed = new Map(rows.map((row) => [vtxoOutpointKey(row), row]));
+    confirmed.delete("");
   } catch {
     return unchanged;
   }
@@ -95,7 +127,7 @@ export async function dropUnconfirmedVtxos(
   // or rate-limited read than a wallet that lost every coin at once.
   if (!confirmed.size) return unchanged;
 
-  const kept: unknown[] = [];
+  const refresh = [];
   let droppedCount = 0;
   let droppedSats = 0;
   const askedScripts = new Set(scripts);
@@ -104,14 +136,32 @@ export async function dropUnconfirmedVtxos(
     const script = isRecord(coin) ? String(coin.script || coin.contractScript || "").trim() : "";
     // An unkeyable row, or one whose script was never part of the question,
     // keeps the benefit of the doubt: the lookup said nothing about it.
-    if (!key || !script || !askedScripts.has(script) || confirmed.has(key)) {
-      kept.push(coin);
-      continue;
+    const live = confirmed.get(key);
+    if (!key || !script || !askedScripts.has(script)) continue;
+    if (live) {
+      if (isSpent(coin)) continue;
+      const spent = isSpent(live);
+      const swept = isRecord(live) && live.isSwept === true && isRecord(coin) && !coin.isSwept;
+      if (!spent && !swept) continue;
+      const [txid, vout] = key.split(":");
+      refresh.push({ txid, vout: Number(vout) });
+      if (!spent) {
+        corrections.set(key, "swept");
+        continue;
+      }
     }
+    corrections.set(key, "exclude");
     droppedCount += 1;
     const value = isRecord(coin) ? Number(coin.value ?? 0) : 0;
     droppedSats += Number.isFinite(value) ? value : 0;
   }
 
-  return { vtxos: kept, reconciled: true, droppedCount, droppedSats };
+  return {
+    vtxos: applyVtxoCorrections(unchanged.vtxos, corrections),
+    reconciled: true,
+    droppedCount,
+    droppedSats,
+    refresh,
+    corrections,
+  };
 }

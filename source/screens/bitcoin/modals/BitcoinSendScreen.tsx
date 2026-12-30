@@ -40,7 +40,11 @@ import { BTC_LOGO, SATS_UNIT, bitcoinSecondaryAmount } from "../../../components
 import { useKeypadFit } from "../../../lib/useKeypadFit";
 import { acceptsBitcoinSend, bitcoinSendCost } from "../../addressBook/addressBookModel";
 import DsSheetHost from "../../../components/DsSheetHost";
-import { btcSpotPriceService } from "../../../services/pricing/BtcSpotPriceService";
+import {
+  btcSpotPriceService,
+  isQuoteUsable,
+  QUOTE_PRICE_TTL_MS,
+} from "../../../services/pricing/BtcSpotPriceService";
 import { log } from "../../../services/logging/LoggerService";
 import {
   ARKADE_BITCOIN_ONCHAIN_MIN_SEND_SATS,
@@ -103,6 +107,12 @@ import {
 } from "../../../services/arkade/internal/exitCost";
 import { useCurrencyToggle, useKeypadEntry } from "../../../lib/useCurrencyToggle";
 import { useLiveBtcPrice } from "../../../lib/bitcoin/useLiveBtcPrice";
+import {
+  type BoundQuote,
+  bindQuote,
+  boundQuoteIsFresh,
+  quoteIsFresh,
+} from "../../../lib/bitcoin/quoteFreshness";
 import { satsFromAmountEntry } from "../../../lib/bitcoin/convert";
 import { sanitizeDigits, sanitizeFiatDigits } from "../../../lib/sanitizeDigits";
 import { useHomeCurrency } from "../../../lib/currency/useHomeCurrency";
@@ -249,7 +259,12 @@ export default function BitcoinSendScreen({
     movePillRef.current = null;
   }, []);
   // Preview UI removed; build and approve happen in one step now
-  const [fiatPerBtc, setFiatPerBtc] = useState<number | null>(null);
+  // The rate behind the typed fiat amount, with the moment it was OBSERVED.
+  // The observation travels with the price: the price service hands out a
+  // cached observation when it still has one, and a quote that is already old
+  // must not look fresh to the screen that reads it (#2329).
+  const [quote, setQuote] = useState<{ price: number; observedAt: number } | null>(null);
+  const fiatPerBtc = quote?.price ?? null;
   const fiatCode = useHomeCurrency();
   const [balanceSats, setBalanceSats] = useState<number | null>(null);
   // What an OFFBOARD may move. Everything spendable can go over Lightning or to
@@ -710,13 +725,13 @@ export default function BitcoinSendScreen({
   useEffect(() => {
     if (!visible) return;
     let mounted = true;
-    setFiatPerBtc(null);
+    setQuote(null);
     void (async () => {
       try {
-        const snap = await btcSpotPriceService.getFresh(fiatCode);
+        const snap = await btcSpotPriceService.getFresh(fiatCode, QUOTE_PRICE_TTL_MS);
         if (!mounted) return;
-        if (snap.valid && snap.price !== null && snap.price > 0) {
-          setFiatPerBtc(snap.price);
+        if (isQuoteUsable(snap, QUOTE_PRICE_TTL_MS)) {
+          setQuote({ price: snap.price as number, observedAt: snap.updatedAt });
         } else {
           setInfoMessage(t("screen.BitcoinSendScreen.infoFiatPriceUnavailable"));
         }
@@ -935,7 +950,15 @@ export default function BitcoinSendScreen({
     [isSatsMode, currentSats, fiatPerBtc],
   );
 
-  useLiveBtcPrice(visible, fiatCode, satsDigits, fiatDigits, setFiatPerBtc);
+  useLiveBtcPrice(
+    visible,
+    fiatCode,
+    satsDigits,
+    fiatDigits,
+    (price: number, observedAt: number) => {
+      setQuote({ price, observedAt });
+    },
+  );
 
   const handlePasteRecipient = useCallback(async () => {
     // Invalidate before awaiting the clipboard: a username lookup landing
@@ -1029,6 +1052,32 @@ export default function BitcoinSendScreen({
   // waits there for the review's tap. Until that tap nothing shows: no pill,
   // no held balance, no pending button.
   const preparedConsentRef = useRef<ReviewConsent | null>(null);
+  // The quote a prepared payment is bound to. Its amount was decided by that
+  // quote: when the quote is past its bound the amount may not be confirmed,
+  // even though the review was opened while the quote was still fresh
+  // (#2329). A bound of null is an amount that came from sats, not from a
+  // price: nothing expires it.
+  const preparedQuoteRef = useRef<BoundQuote | null>(null);
+  // The quote behind a prepared amount expired while the review was read: the
+  // amount is priced again, the review states the new sats and asks for a new
+  // confirmation.
+  const refreshQuote = useCallback(() => {
+    setErrorMessage(null);
+    setInfoMessage(t("screen.BitcoinSendScreen.errorPriceChanged"));
+    void (async () => {
+      try {
+        const snap = await btcSpotPriceService.getFresh(fiatCode, QUOTE_PRICE_TTL_MS);
+        if (isQuoteUsable(snap, QUOTE_PRICE_TTL_MS)) {
+          setQuote({ price: snap.price as number, observedAt: snap.updatedAt });
+        } else {
+          setQuote(null);
+        }
+      } catch {
+        setQuote(null);
+      }
+    })();
+  }, [fiatCode]);
+
   const handleConfirm = useCallback(() => {
     // Handed over by the review right before it calls this.
     const prepared = preparedConsentRef.current ?? undefined;
@@ -1058,6 +1107,29 @@ export default function BitcoinSendScreen({
       console.log("[BitcoinSendScreen] handleConfirm", {
         sats: currentSats,
       });
+      // A fiat amount is converted with the rate that was on screen. If that
+      // rate is older than the quote bound, the sats it produced are not
+      // trustworthy, so the send waits for a fresh quote instead of moving a
+      // stale amount (#2329). Sats entry is unaffected.
+      if (!isSatsMode && quote !== null) {
+        const observedAt = quote.observedAt;
+        if (!quoteIsFresh(observedAt)) {
+          log(
+            `🔐 STEP Arkade_v4=1 step=wallet_send_confirm_blocked status=blocked why=stale_fiat_rate age_ms=${Date.now() - observedAt} expected_next=fresh_quote_then_confirm src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleConfirm`,
+          );
+          setInfoMessage(t("screen.BitcoinSendScreen.infoFiatPriceUnavailable"));
+          setQuote(null);
+          void (async () => {
+            try {
+              const snap = await btcSpotPriceService.getFresh(fiatCode, QUOTE_PRICE_TTL_MS);
+              if (isQuoteUsable(snap, QUOTE_PRICE_TTL_MS)) {
+                setQuote({ price: snap.price as number, observedAt: snap.updatedAt });
+              }
+            } catch {}
+          })();
+          return;
+        }
+      }
 
       const addr = toAddress.trim();
       const lightningRequest = normalizeLightningInput(addr);
@@ -1635,6 +1707,7 @@ export default function BitcoinSendScreen({
     exitDebitCeiling,
     setInfoMessage,
     effectiveSendSource,
+    quote,
     amountEditable,
     toAddress,
     lockSubmittedAmount,
@@ -2051,10 +2124,30 @@ export default function BitcoinSendScreen({
   const prepared = usePreparedReview({
     active: reviewShown && !ctaDisabled && !sendFailed,
     shown: reviewShown,
-    subject: `${normalizedRecipient}|${currentSats}|${effectiveSendSource}`,
+    // The quote the amount came from is part of what is reviewed: a new
+    // observation prepares the payment again, so a preparation is never bound
+    // to a quote the screen has already replaced. Sats typed directly have no
+    // quote and are left alone.
+    subject: `${normalizedRecipient}|${currentSats}|${effectiveSendSource}|${
+      isSatsMode ? "" : (quote?.observedAt ?? "")
+    }`,
     start: (consent) => {
       preparedConsentRef.current = consent;
+      // Bind this preparation to the quote its amount was decided by.
+      preparedQuoteRef.current = bindQuote(isSatsMode ? null : (quote?.observedAt ?? null));
       return handleConfirmRef.current();
+    },
+    // The tap is refused when the quote behind the prepared amount expired
+    // while the review was read: the amount is priced again and confirmed
+    // again, instead of being sent with a stale price.
+    canConfirm: () => {
+      const bound = preparedQuoteRef.current;
+      if (boundQuoteIsFresh(bound)) return true;
+      log(
+        `🔐 STEP Arkade_v4=1 step=wallet_send_confirm_blocked status=blocked why=stale_fiat_rate age_ms=${Date.now() - (bound?.observedAt ?? 0)} expected_next=fresh_quote_then_confirm src=screens/bitcoin/modals/BitcoinSendScreen.tsx#canConfirm`,
+      );
+      refreshQuote();
+      return false;
     },
     // Over the scanner there is no amount screen under the review to step back to.
     onGiveUp: () => (overScanner ? (onReviewDismiss ?? onClose)() : setReviewOpen(false)),

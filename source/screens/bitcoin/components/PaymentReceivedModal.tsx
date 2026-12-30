@@ -19,11 +19,7 @@ import PasskeyWebAuthnPrfView, {
   type PasskeyWebAuthnPrfAssertionResult,
 } from "../../../components/PasskeyWebAuthnPrfView";
 import { t } from "../../../lib/i18n";
-import {
-  closesUnlockScreen,
-  nextUnlockFailureStep,
-  unlockRunOutcome,
-} from "../../../lib/support/unlockFailureReport";
+import { nextUnlockFailureStep, unlockRunOutcome } from "../../../lib/support/unlockFailureReport";
 import {
   acceptsUnlockPasskeyResult,
   armUnlockPasskey,
@@ -38,12 +34,10 @@ import { reportUnlockFailureToSupport } from "../../../services/arkade/ArkadeUnl
 import { isNativePasskeyLoginAvailable } from "../../../services/auth/PasskeyNativeModuleService";
 import { getOrCreateArkadeIdentity } from "../../../services/arkade/internal/identity";
 import type {
-  ArkadeReceiveUnlockProgressPayload,
   ArkadeReceiveUnlockResult,
   ArkadeReceiveUnlockState,
 } from "../../../services/arkade/ArkadeReceiveUnlockService";
-import { ARKADE_RECEIVE_UNLOCK_PROGRESS_EVENT } from "../../../services/arkade/ArkadeReceiveUnlockService";
-import { EventBus } from "../../../services/events/AppEventBusService";
+import { watchUnlockProgress } from "../hooks/useArkadeReceiveUnlock";
 import {
   noteV2TransferFailed,
   noteV2TransferPhase,
@@ -173,25 +167,6 @@ export default function PaymentReceivedModal({
     if (step.report) reportUnlockFailureToSupport(failure);
   }, []);
 
-  // A signed Lightning claim closes the modal early — but only when that claim
-  // is the whole job. With a boarding sweep still queued behind it, closing here
-  // ends the session before the sweep runs, and the sweep has no other path:
-  // there is no background auto-sweep, so those sats wait for the next modal.
-  // A boarding sweep closes the modal the moment its passkey approval is done:
-  // the settlement round runs on without the user (it is the same session, so
-  // closing the screen does not stop it) and the pill shows its progress.
-  useEffect(() => {
-    if (!visible || !running) return;
-    return EventBus.on<ArkadeReceiveUnlockProgressPayload>(
-      ARKADE_RECEIVE_UNLOCK_PROGRESS_EVENT,
-      (payload) => {
-        if (!closesUnlockScreen(payload?.phase, usesReceiveClaimPasskey)) return;
-        failureCountRef.current = 0;
-        onClose();
-      },
-    );
-  }, [onClose, running, usesReceiveClaimPasskey, visible]);
-
   const handleUnlock = useCallback(() => {
     void (async () => {
       setRunning(true);
@@ -202,11 +177,14 @@ export default function PaymentReceivedModal({
       // Set once the screen closed for this run: a failure after that has no
       // screen to retry on, so it goes to support straight away.
       let closedEarly = false;
-      const offProgress = EventBus.on<ArkadeReceiveUnlockProgressPayload>(
-        ARKADE_RECEIVE_UNLOCK_PROGRESS_EVENT,
-        (payload) => {
-          if (closesUnlockScreen(payload?.phase, usesReceiveClaimPasskey)) closedEarly = true;
-          if (pillShown) return;
+      const offProgress = watchUnlockProgress(
+        usesReceiveClaimPasskey,
+        () => {
+          closedEarly = true;
+          failureCountRef.current = 0;
+          onClose();
+        },
+        () => {
           pillShown = true;
           noteV2TransferPhase(pillId, "processing");
         },
@@ -222,7 +200,7 @@ export default function PaymentReceivedModal({
         const outcome = unlockRunOutcome(result, closedEarly);
         if (outcome.failed) registerFailure(result, outcome.closedEarly);
         else failureCountRef.current = 0;
-        if (outcome.close) {
+        if (outcome.close && !closedEarly) {
           failureCountRef.current = 0;
           onClose();
         }

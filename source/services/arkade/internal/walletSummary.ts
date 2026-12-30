@@ -14,7 +14,7 @@
 // Instead, this file fires `emitArkadeWalletSummaryLoaded` after a successful
 // load. The receive modules each register a listener at module-load time and
 // schedule what they care about. walletSummary stays acyclic.
-import { isVtxoSpent } from "@arkade-os/sdk";
+import { isVtxoSpent, type Wallet } from "@arkade-os/sdk";
 
 // SDK 0.5 removed `isSpendable`. Its body was exactly `!hasTerminalSpend(vtxo)`
 // (sdk 0.4.62, chunk-URT2RVGB.js:2376), and 0.5 ships that body unchanged as
@@ -51,9 +51,18 @@ import { isZeroArkadeWalletSummary, truncateForLog, withTimeout } from "./utils"
 import { formatVtxoDebugLine } from "./vtxoFormat";
 import { selectArkadeVtxoRenewalCandidates } from "./vtxoRenewalPolicy";
 import { readArkadeRenewalEligibleVtxos } from "./vtxoRenewalEligibility";
-import { dropUnconfirmedVtxos, type VtxoConfirmingIndexer } from "./vtxoReconciliation";
+import {
+  applyVtxoCorrections,
+  type VtxoCorrections,
+  dropUnconfirmedVtxos,
+  type VtxoConfirmingIndexer,
+} from "./vtxoReconciliation";
 import { getCurrentArkadeWalletCacheKey, getOrCreateWallet } from "./walletCache";
-import { readBoardingUtxosShared, resetBoardingUtxoCache } from "./boardingUtxoCache";
+import {
+  lastBoardingRowsForDisplay,
+  readBoardingUtxosShared,
+  resetBoardingUtxoCache,
+} from "./boardingUtxoCache";
 import {
   isRateLimitErrorMessage,
   isTransientWalletSummaryErrorMessage,
@@ -62,7 +71,8 @@ import {
 import { createFreshReadCoalescer } from "../../../lib/balance/freshReadCoalescer";
 import { emitArkadeWalletSummaryLoaded } from "./walletSummaryEvents";
 
-export const ARKADE_WALLET_SUMMARY_BALANCE_TIMEOUT_MS = 8_000;
+const SDK_VTXOS_TIMEOUT_MS = 20_000;
+export const ARKADE_WALLET_SUMMARY_BALANCE_TIMEOUT_MS = 600;
 export const ARKADE_WALLET_SUMMARY_RECOVERY_CSV_TIMEOUT_MS = 3_000;
 export const ARKADE_WALLET_SUMMARY_WATCHDOG_MS = 10_000;
 
@@ -88,6 +98,11 @@ export const WALLET_SUMMARY_MIN_INTERVAL_MS = 3_000;
 // the last known-good summary instead.
 export const WALLET_SUMMARY_RATE_LIMIT_BACKOFF_MS = 30_000;
 
+// Keep successful corrections for this identity until a newer answer arrives.
+// Polling can pause indefinitely while the PWA is in the background.
+let lastConfirmation: { corrections: VtxoCorrections; sequence: number } | null = null;
+let confirmationSequence = 0;
+let confirmationGeneration = 0;
 let cachedWalletSummary: ArkadeWalletSummary | null = null;
 let lastGoodWalletSummary: ArkadeWalletSummary | null = null;
 let lastWalletSummarySuccessAtMs = 0;
@@ -100,10 +115,6 @@ let walletSummaryCacheKey: string | null = null;
 let lastWalletSummaryBackoffRateLimited = false;
 const walletSummaryExports = createFreshReadCoalescer<ArkadeWalletSummary>();
 let walletSummaryExportInFlightStartedAtMs = 0;
-
-type ArkadeWalletWithPendingRecovery = {
-  pendingRecoveryOutpoints?: () => Promise<Set<string>>;
-};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -189,10 +200,20 @@ function isBoardingConfirmed(coin: unknown): boolean {
   return Boolean(status?.confirmed);
 }
 
-async function readPendingRecoveryOutpoints(wallet: unknown): Promise<Set<string>> {
-  const candidate = wallet as ArkadeWalletWithPendingRecovery;
-  if (typeof candidate.pendingRecoveryOutpoints !== "function") return new Set<string>();
-  return candidate.pendingRecoveryOutpoints();
+// SDK pendingRecoveryOutpoints() syncs the entire wallet again when the
+// operator has retired keys. Classify the same rows we are about to display.
+async function readPendingRecoveryOutpoints(wallet: Wallet, rows: unknown[]): Promise<Set<string>> {
+  if (!rows.length) return new Set();
+  const contracts = await (await wallet.getContractManager()).getContracts();
+  const coins = rows as Awaited<ReturnType<Wallet["getVtxos"]>>;
+  const byScript = new Set(contracts.map((contract) => contract.script));
+  if (coins.some((coin) => !byScript.has(coin.script))) return wallet.pendingRecoveryOutpoints();
+  return wallet.pendingRecoveryOutpointsIn(
+    contracts.map((contract) => ({
+      contract,
+      vtxos: coins.filter((coin) => coin.script === contract.script),
+    })),
+  );
 }
 
 // Diagnostic breadcrumbs derived in the same pass as the balance so the
@@ -326,6 +347,8 @@ function buildBalanceFromWalletRows(
 }
 
 function clearWalletSummaryMemory(): void {
+  confirmationGeneration++;
+  lastConfirmation = null;
   cachedWalletSummary = null;
   lastGoodWalletSummary = null;
   lastWalletSummarySuccessAtMs = 0;
@@ -644,14 +667,9 @@ export async function loadArkadeWalletSummary(
     status: "vtxos_start",
     detail: "stage=read_vtxos",
   });
-  logWalletSummaryStep("vtxos_start", {
-    limitMs: ARKADE_NODE_INFO_TIMEOUT_MS,
-  });
-  const vtxosPromise = withTimeout<unknown[]>(
-    "wallet_summary_vtxos",
-    ARKADE_NODE_INFO_TIMEOUT_MS,
-    wallet.getVtxos(),
-  )
+  logWalletSummaryStep("vtxos_start");
+  const sdkVtxos = wallet
+    .getVtxos()
     .then((value) => {
       emitTrace({
         atMs: Date.now(),
@@ -703,6 +721,10 @@ export async function loadArkadeWalletSummary(
         `wallet_vtxos_failed err=${truncateForLog(errorText, 180)} contractStatus=${diagnostics.status} invalidContracts=${diagnostics.invalidCount} detail=${truncateForLog(diagnostics.logLine, 220)}`,
       );
     });
+
+  // Restoring history and exit branches can take more than eight seconds.
+  // Bound only this export. The SDK can still hydrate its store for the next read.
+  const vtxosPromise = withTimeout("wallet_summary_vtxos", SDK_VTXOS_TIMEOUT_MS, sdkVtxos);
 
   const boardingUtxosStartedAtMs = Date.now();
   emitTrace({
@@ -778,88 +800,77 @@ export async function loadArkadeWalletSummary(
         durMs: Date.now() - boardingUtxosStartedAtMs,
         err: truncateForLog(errorText, 120),
       });
-      if (transientFailure) armWalletSummaryBackoff(errorText);
+      // A display deadline says nothing about rate limiting. The shared read
+      // can still populate the boarding cache for the next refresh.
+      if (isRateLimitErrorMessage(errorText)) armWalletSummaryBackoff(errorText);
       // Non-fatal: a boarding/L1 failure must NOT reject the whole summary and
       // wipe an otherwise-good VTXO balance. Surface a sentinel and let the
       // carry-forward below preserve the last-known boarding bucket.
-      return BOARDING_UNAVAILABLE;
+      return lastBoardingRowsForDisplay(loadCacheKey) ?? BOARDING_UNAVAILABLE;
     });
 
-  const [vtxosRaw, boardingRaw] = await Promise.all([vtxosPromise, boardingUtxosPromise]);
-  const boardingUnavailable = boardingRaw === BOARDING_UNAVAILABLE;
-  let vtxos: unknown[] = Array.isArray(vtxosRaw) ? vtxosRaw : [];
-  const boardingUtxos = boardingUnavailable ? [] : (boardingRaw as unknown[]);
-
-  // Force a live reconciliation of the terminal-spend flags before the balance
-  // is derived. The repo is offline-first and merge-only (`saveVtxos` upserts
-  // by outpoint, nothing clears a row), so a spend whose indexer update was
-  // missed leaves the LOCAL row unspent forever — and the state-based balance
-  // kept counting those sats (user-visible as a headline far above spendable
-  // while the send gate read the truth). Refreshing the wallet's own outpoints
-  // through refreshOutpoints asks the indexer for exactly those coins and
-  // persists the result, so spent coins lose their spendability here and in
-  // every later offline read. Best-effort: on failure the stale rows stand and
-  // the balance may over-report as before — never under-report.
-  try {
-    const spendableCoins = (Array.isArray(vtxos) ? vtxos : []).filter((coin) =>
-      isSpendable(coin as Parameters<typeof isSpendable>[0]),
-    );
-    const outpoints = spendableCoins
-      .map((coin) => readOutpointKey(coin))
-      .filter((key) => key.includes(":"));
-    if (outpoints.length > 0) {
-      const contractManager = await wallet.getContractManager();
-      await withTimeout(
-        "wallet_summary_vtxo_reconcile",
+  // One script batch answers both questions: does each cached outpoint
+  // exist, and has it been spent? Keep wallet-owned rows for all accounting.
+  // Run alongside boarding so the two best-effort deadlines never stack.
+  const confirmedRows = vtxosPromise.then(async (rows) => {
+    const cached = Array.isArray(rows) ? rows : [];
+    assertWalletSummaryCacheKey(loadCacheKey);
+    const generation = confirmationGeneration;
+    const sequence = ++confirmationSequence;
+    const fallback = () =>
+      generation === confirmationGeneration && lastConfirmation
+        ? applyVtxoCorrections(cached, lastConfirmation.corrections)
+        : cached;
+    const confirmation = dropUnconfirmedVtxos(
+      cached,
+      wallet.indexerProvider as VtxoConfirmingIndexer | undefined,
+      (coin) => !isSpendable(coin as Parameters<typeof isSpendable>[0]),
+    ).then((reconciliation) => {
+      if (
+        generation !== confirmationGeneration ||
+        loadCacheKey !== getCurrentArkadeWalletCacheKey()
+      )
+        return cached;
+      if (!reconciliation.reconciled) return fallback();
+      if (lastConfirmation && sequence < lastConfirmation.sequence) return fallback();
+      lastConfirmation = { corrections: reconciliation.corrections, sequence };
+      if (reconciliation.droppedCount > 0) {
+        logWalletSummaryStep("vtxo_unconfirmed_dropped", {
+          droppedCount: reconciliation.droppedCount,
+          droppedSats: reconciliation.droppedSats,
+          kept: reconciliation.vtxos.length,
+        });
+      }
+      // Persist missed spends and sweeps through the SDK only when there is a delta.
+      // No balance re-read or mutation of this snapshot on late completion.
+      if (reconciliation.refresh.length) {
+        void wallet
+          .getContractManager()
+          .then((manager) => manager.refreshOutpoints(reconciliation.refresh))
+          .catch(() => logWalletSummaryStep("vtxo_reconcile_failed"));
+      }
+      return reconciliation.vtxos;
+    });
+    try {
+      return await withTimeout(
+        "wallet_summary_vtxo_confirm",
         ARKADE_WALLET_SUMMARY_BALANCE_TIMEOUT_MS,
-        contractManager.refreshOutpoints(
-          outpoints.map((key) => {
-            const [txid, vout] = key.split(":");
-            return { txid, vout: Number(vout) };
-          }),
+        confirmation,
+      );
+    } catch (error: unknown) {
+      logWalletSummaryStep("vtxo_confirm_failed", {
+        err: truncateForLog(
+          error instanceof Error ? error.message : String(error || "unknown"),
+          160,
         ),
-      );
-      // Re-read after reconciliation so the derived balance reflects the
-      // indexer's terminal-spend flags, not the pre-reconcile repo rows.
-      vtxos = await withTimeout<unknown[]>(
-        "wallet_summary_vtxos_reread",
-        ARKADE_NODE_INFO_TIMEOUT_MS,
-        wallet.getVtxos(),
-      );
-    }
-  } catch (error: unknown) {
-    logWalletSummaryStep("vtxo_reconcile_failed", {
-      err: truncateForLog(error instanceof Error ? error.message : String(error || "unknown"), 160),
-      expected_next: "derive_balance_from_stale_rows",
-    });
-  }
-
-  // refreshOutpoints above can only correct rows the indexer still knows about.
-  // A row it does not return at all comes back untouched — an LNURL receive
-  // whose lockup was never funded stays cached forever, because the repository
-  // merges on save and nothing ever evicts it. Such a row is flag-identical to
-  // a funded coin, so only the operator can tell them apart: ask which
-  // outpoints exist and drop the rest. Fail-open — see vtxoReconciliation.
-  try {
-    const reconciliation = await withTimeout(
-      "wallet_summary_vtxo_confirm",
-      ARKADE_WALLET_SUMMARY_BALANCE_TIMEOUT_MS,
-      dropUnconfirmedVtxos(vtxos, wallet.indexerProvider as VtxoConfirmingIndexer | undefined),
-    );
-    if (reconciliation.droppedCount > 0) {
-      logWalletSummaryStep("vtxo_unconfirmed_dropped", {
-        droppedCount: reconciliation.droppedCount,
-        droppedSats: reconciliation.droppedSats,
-        kept: reconciliation.vtxos.length,
+        expected_next: "derive_balance_from_unconfirmed_rows",
       });
+      return fallback();
     }
-    vtxos = reconciliation.vtxos;
-  } catch (error: unknown) {
-    logWalletSummaryStep("vtxo_confirm_failed", {
-      err: truncateForLog(error instanceof Error ? error.message : String(error || "unknown"), 160),
-      expected_next: "derive_balance_from_unconfirmed_rows",
-    });
-  }
+  });
+  const [vtxos, boardingRaw] = await Promise.all([confirmedRows, boardingUtxosPromise]);
+  const boardingUnavailable = boardingRaw === BOARDING_UNAVAILABLE;
+  const boardingUtxos = boardingUnavailable ? [] : (boardingRaw as unknown[]);
 
   const contractDiagnostics = await getArkadeContractDiagnosticsSummary("wallet_summary");
   if (contractDiagnostics.status !== "ok") {
@@ -883,7 +894,7 @@ export async function loadArkadeWalletSummary(
   });
   let pendingRecoveryOutpoints = new Set<string>();
   try {
-    pendingRecoveryOutpoints = await readPendingRecoveryOutpoints(wallet);
+    pendingRecoveryOutpoints = await readPendingRecoveryOutpoints(wallet, vtxos);
   } catch (error: unknown) {
     logWalletSummaryStep("pending_recovery_outpoints_failed", {
       err: truncateForLog(error instanceof Error ? error.message : String(error || "unknown"), 120),

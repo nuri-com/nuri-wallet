@@ -40,6 +40,7 @@ export type MoveSwapRequest = {
   sendSource?: "arkade" | "onchain";
   /** Where the receive side settles, when the rail names its own address. */
   settleTarget?: string;
+  loadBoardingAddress?: () => Promise<string | null | undefined>;
   /** Which of the app's own balances that address IS, when it is one of them;
    * "external" when it is someone else's (a send that swaps on the way). */
   destination?: "card" | "external";
@@ -64,6 +65,13 @@ export type MoveSwapExecuted = {
   /** The "Save as contact" attempt the swap was accepted with (SaveContactOffer). */
   saveToken?: number;
 };
+
+/** A funded order for the same pair is still running: the server's refusal is
+ * a normal state, not a failure (#2318). */
+export function isOrderInFlightRefusal(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === "order_in_flight" || /order_in_flight|already in flight/i.test(errMsg(error));
+}
 
 /**
  * The server refused the commit because the accepted price no longer holds —
@@ -94,9 +102,10 @@ export function useMoveSwap(options: {
    * after the support report is on its way: a review still up closes. */
   onFailure?: () => void;
   /** Fires instead of the support report when a pre-handoff failure is one
-   * asking again may fix (the Bitcoin network did not answer, #2156). Nothing
-   * moved; the prices stay, and the sheet offers to try again. */
-  onRetryable?: (reason: "bitcoin_network") => void;
+   * asking again may fix (the Bitcoin network did not answer, #2156; a funded
+   * order for the same pair is still running, #2318). Nothing moved; the prices
+   * stay, and the sheet offers to try again. */
+  onRetryable?: (reason: "bitcoin_network" | "order_in_flight") => void;
 }) {
   const { onExecuted, onRequote, onFailure, onRetryable } = options;
   const [quotes, setQuotes] = useState<SwapQuote[] | null>(null);
@@ -104,6 +113,7 @@ export function useMoveSwap(options: {
   const [busy, setBusy] = useState<MoveSwapBusy | null>(null);
   // The pair was priced and nothing runnable came back. Carried on the button,
   // never as an error line.
+  const [quoteFailed, setQuoteFailed] = useState(false);
   const [noRoute, setNoRoute] = useState(false);
   // The actionable version of `noRoute`, when the contract named a bound the
   // user can meet. Null means the generic "no route right now".
@@ -119,18 +129,28 @@ export function useMoveSwap(options: {
   const reset = useCallback(() => {
     setQuotes(null);
     setSelectedId(null);
+    setQuoteFailed(false);
     setNoRoute(false);
     setShortOf(null);
   }, []);
 
   const requestQuotes = useCallback(async (request: MoveSwapRequest) => {
     lastRequestRef.current = request;
+    setQuoteFailed(false);
     setNoRoute(false);
     setNoRouteReason(null);
     setShortOf(null);
     setBusy("quoting");
     try {
-      const priced = await quoteSwap(request);
+      const { loadBoardingAddress, ...pair } = request;
+      // A cold wallet may still be loading when Review is tapped. Join that
+      // load only for the explicitly selected boarding rail.
+      if (loadBoardingAddress && !pair.settleTarget && pair.to === "BTC" && !pair.destination) {
+        const address = await loadBoardingAddress();
+        if (!address) throw new Error("Boarding address unavailable");
+        pair.settleTarget = address;
+      }
+      const priced = await quoteSwap(pair);
       // Ranked best-first by the contract, runnable ones ahead of the rest, so
       // the head of the list is the offer to preselect.
       const preferred =
@@ -145,8 +165,6 @@ export function useMoveSwap(options: {
       setQuotes(priced);
       setSelectedId(preferred.id);
     } catch (error) {
-      // A pair no engine covers throws the same way a provider outage does, and
-      // means the same thing to the user: there is nothing to accept.
       setQuotes(null);
       setSelectedId(null);
       const short = shortSourceBalance(error);
@@ -154,12 +172,14 @@ export function useMoveSwap(options: {
         setShortOf(short);
         return;
       }
-      setNoRoute(true);
-      // Except when the contract names an amount the user can act on. "No route
-      // right now" and "Minimum 10 000 sats" are different problems and only
-      // one of them has a fix; collapsing both into the generic line made the
-      // floor message dead code.
       const message = errMsg(error);
+      // A failed Bitcoin quote is retryable. Only a response without an
+      // executable option establishes that no route was offered.
+      if (request.to === "BTC" && !/minimum/i.test(message)) {
+        setQuoteFailed(true);
+        return;
+      }
+      setNoRoute(true);
       setNoRouteReason(/minimum/i.test(message) ? message : null);
     } finally {
       setBusy(null);
@@ -181,6 +201,9 @@ export function useMoveSwap(options: {
         /** The review let go of this preparation (closed, or it ran out of
          * time): no order is committed for it from here. */
         abandoned?: () => boolean;
+        /** The reviewed total for an Arkade-funded deposit (#2347): what the
+         * review showed leaves the Arkade balance, the exit's fees included. */
+        maxDebitSats?: number | null;
       },
     ) => {
       const accepted = quotes?.find((quote) => quote.id === selectedId) ?? null;
@@ -206,9 +229,11 @@ export function useMoveSwap(options: {
       const holdBalance = () => {
         if (!spendsArkade || balanceHeld) return;
         balanceHeld = true;
+        // An Arkade-funded deposit also takes the exit's fees: hold the total
+        // the review showed, not just the deposit.
         bitcoinBalanceStore.holdArkadeOutgoingBalance(
           "move_swap",
-          accepted.sendAmount,
+          prepared?.maxDebitSats ?? accepted.sendAmount,
           holdTtlMs(),
         );
       };
@@ -265,6 +290,7 @@ export function useMoveSwap(options: {
           accepted,
           prepared
             ? {
+                ...(prepared.maxDebitSats != null ? { maxDebitSats: prepared.maxDebitSats } : {}),
                 ...(prepared.onOrderId ? { onOrderId: prepared.onOrderId } : {}),
                 consent: {
                   given: prepared.given,
@@ -362,6 +388,16 @@ export function useMoveSwap(options: {
           void requestQuotes(request);
           return;
         }
+        // A funded order for this pair is still running (#2318): the server's
+        // refusal is a normal state, not a failure. Neither a support report
+        // nor closing the review — say so and keep the prices up.
+        if (onRetryable && isOrderInFlightRefusal(error)) {
+          console.warn(
+            `[MoveSwap] pre-handoff retryable known=order_in_flight ${moveFailureContext(accepted, error)}`,
+          );
+          onRetryable("order_in_flight");
+          return;
+        }
         // The Bitcoin network did not answer (#2156): nothing was built or sent,
         // and the same move may well work in a moment. The prices stay and the
         // sheet offers to try again instead of opening the support chat.
@@ -408,6 +444,7 @@ export function useMoveSwap(options: {
     selectedId,
     busy,
     noRoute,
+    quoteFailed,
     noRouteReason,
     shortOf,
     requestQuotes,

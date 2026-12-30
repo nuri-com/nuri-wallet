@@ -984,6 +984,8 @@ export const tr = {
       findingRoute: "Rota aranıyor…",
       verbMove: "Taşı",
       bitcoinNetworkUnreachable: "Bitcoin ağına ulaşılamadı. Hiçbir şey gönderilmedi.",
+      swapAlreadyRunning:
+        "Bu çift için zaten bir takas sürüyor. Bitmesini bekleyip tekrar deneyin.",
       prepareTimedOut: "Bu takas hazırlanamadı. Hiçbir şey gönderilmedi.",
       switchWithCard: "Cüzdanındaki %{wallet} ve kartındaki %{card} yaklaşık %{target} olur.",
       switchCardOnly: "Kartındaki %{card} yaklaşık %{target} olur.",
@@ -1074,6 +1076,7 @@ export const tr = {
     tryAgain: "Tekrar dene",
     contactSupport: "Destek",
     pending: "Bekliyor",
+    bankTransactionsLoadFailed: "Banka işlemleri yüklenemedi. Tekrar dene.",
   },
   swap: {
     // Arkade to EURC or USDC has no route for now (swapkit #467).

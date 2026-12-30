@@ -55,6 +55,51 @@ export interface VtxoPaginationProvider {
 
 const INSTALL_FLAG = "__nuriVtxoPaginationFixInstalled";
 
+// Per-provider list caches, so an authoritative reconciliation can drop the
+// cached rows it just corrected (see invalidateVtxoListCache).
+const listCaches = new WeakMap<object, Map<string, CachedListResult>>();
+
+/**
+ * Drop every cached list read for this provider.
+ *
+ * The wallet summary reconciles spend flags through the indexer's
+ * outpoint-scoped read and then re-reads the wallet's vtxo list. Without
+ * this, that reread can be served from the 5 s list cache, whose rows were
+ * fetched BEFORE the reconciliation: a spent coin comes back unspent and the
+ * reread overwrites the corrected row (balance inflated, an already-spent
+ * coin selectable again). Call it right after an authoritative reconciliation.
+ */
+export function invalidateVtxoListCache(provider: unknown): void {
+  if (!provider || typeof provider !== "object") return;
+  listCaches.get(provider as object)?.clear();
+}
+
+// The SDK's own list reads (getAllNormalizedVtxos: scripts + pageSize) are the
+// ones that repeat: a wallet summary re-reads the same scripts several times
+// per poll and multiple foreground triggers overlap (2026-12-28 debug log:
+// 502 vtxos calls in ~6 h, bursts of ~40/min). Coalesce identical list reads
+// and reuse the answer for 5 s. Requests that pass specific `outpoints` (spend
+// reconciliation) or omit `pageSize` (direct app calls such as the fund-output
+// confirmation in ArkadeSendService, which deliberately retries until a new
+// output appears) bypass the cache entirely — stale rows on a money path are
+// not worth the saved call.
+// ponytail: 5 s fixed TTL, per provider instance. Lower if a fresh receive is
+// ever seen lagging behind the indexer by more than the poll gap.
+const VTXO_LIST_CACHE_TTL_MS = 5_000;
+
+type CachedListResult = { at: number; promise: Promise<GetVtxosResult> };
+
+function listReadCacheKey(opts: GetVtxosOpts): string | null {
+  if (!Array.isArray(opts.scripts) || opts.scripts.length === 0) return null;
+  if (opts.outpoints !== undefined) return null;
+  if (typeof opts.pageSize !== "number") return null;
+  const { pageIndex: _i, pageSize: _s, ...filters } = opts;
+  return JSON.stringify({
+    ...filters,
+    scripts: [...(opts.scripts as string[])].sort(),
+  });
+}
+
 // The production indexer caps each page at 100 rows regardless of the
 // requested size. Discovered live against arkade.computer (2026-08-29).
 export const INDEXER_VTXO_PAGE_CAP = 100;
@@ -78,18 +123,10 @@ export function installVtxoPaginationFix<P extends VtxoPaginationProvider>(provi
   if (patchable[INSTALL_FLAG]) return provider;
 
   const originalGetVtxos = provider.getVtxos.bind(provider);
-  patchable.getVtxos = async (opts: GetVtxosOpts): Promise<GetVtxosResult> => {
-    // An explicit pageIndex > 0 means the caller drives pagination itself.
-    // The SDK only reaches that branch after a first-page response it judged
-    // incomplete — and this wrapper's aggregate always carries
-    // page: undefined, which the stock SDK maps to hasMore=false, so the SDK
-    // never emits pageIndex>0 on this path. The only real pageIndex>0
-    // callers are surgical ones (e.g. refreshOutpoints by outpoints), which
-    // must pass through untouched.
-    if (typeof opts.pageIndex === "number" && opts.pageIndex > 0) {
-      return originalGetVtxos(opts);
-    }
+  const listCache = new Map<string, CachedListResult>();
+  listCaches.set(patchable as object, listCache);
 
+  const fetchAllPages = async (opts: GetVtxosOpts): Promise<GetVtxosResult> => {
     const requestedPageSize =
       typeof opts.pageSize === "number" && opts.pageSize > 0
         ? opts.pageSize
@@ -139,6 +176,53 @@ export function installVtxoPaginationFix<P extends VtxoPaginationProvider>(provi
     // closed-over pageSize. No row is ever dropped.
     return { vtxos: all, page: undefined };
   };
+
+  patchable.getVtxos = (opts: GetVtxosOpts): Promise<GetVtxosResult> => {
+    // An explicit pageIndex > 0 means the caller drives pagination itself.
+    // The SDK only reaches that branch after a first-page response it judged
+    // incomplete — and this wrapper's aggregate always carries
+    // page: undefined, which the stock SDK maps to hasMore=false, so the SDK
+    // never emits pageIndex>0 on this path. The only real pageIndex>0
+    // callers are surgical ones (e.g. refreshOutpoints by outpoints), which
+    // must pass through untouched.
+    if (typeof opts.pageIndex === "number" && opts.pageIndex > 0) {
+      return originalGetVtxos(opts);
+    }
+
+    // An outpoint-scoped read is authoritative: the indexer just told us the
+    // real spend state of those coins. Any cached LIST read was fetched before
+    // that answer and may still claim a spent coin is unspent, so it goes now
+    // (#2329). A later list read then sees the new state instead of replaying
+    // the old rows.
+    if (opts.outpoints !== undefined) {
+      const authoritative = originalGetVtxos(opts).then(
+        (result: GetVtxosResult) => {
+          listCache.clear();
+          return result;
+        },
+        (error: unknown) => {
+          listCache.clear();
+          throw error;
+        },
+      );
+      return authoritative;
+    }
+
+    const cacheKey = listReadCacheKey(opts);
+    if (cacheKey) {
+      const hit = listCache.get(cacheKey);
+      if (hit && Date.now() - hit.at <= VTXO_LIST_CACHE_TTL_MS) return hit.promise;
+    }
+    const task = fetchAllPages(opts);
+    if (cacheKey) {
+      listCache.set(cacheKey, { at: Date.now(), promise: task });
+      task.catch(() => {
+        if (listCache.get(cacheKey)?.promise === task) listCache.delete(cacheKey);
+      });
+    }
+    return task;
+  };
+
   patchable[INSTALL_FLAG] = true;
   return provider;
 }

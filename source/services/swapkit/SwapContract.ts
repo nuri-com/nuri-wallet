@@ -5,11 +5,7 @@ import { getEthereumAddress } from "../../lib/secureKeyStorage";
 import { isValidEvmAddress } from "../../lib/validation";
 import { type SwapAmountBounds, foldSwapAmountBounds } from "./SwapAmountBounds";
 import { type SwapKitV2LimitsResponse, getSwapKitV2Limits } from "./SwapKitV2Service";
-import {
-  executeV2StableToBtc,
-  quoteV2StableToBtc,
-  type V2StableToBtcQuote,
-} from "./SwapKitV2StableToBtcService";
+import { executeV2StableToBtc, quoteV2StableToBtc } from "./SwapKitV2StableToBtcService";
 import {
   type BtcRail,
   type V2BtcToStableQuote,
@@ -173,6 +169,10 @@ export type SwapExecuteOptions = {
   /** The review prepares this order ahead of the user's confirmation: nothing
    *  is sent and nothing shows until `given` resolves (see V2CommitConsent). */
   consent?: V2CommitConsent;
+  /** Arkade-funded on-chain deposit only: what leaves the Arkade balance (the
+   *  deposit plus the exit's fees), as the review showed it. The exit is locked
+   *  to it exactly as a Bitcoin send locks its own debit. */
+  maxDebitSats?: number | null;
 };
 
 export type SwapExecution = {
@@ -338,7 +338,7 @@ const stableToBtcEngine: SwapEngine = {
         side: exactBtc === undefined ? "deposit" : "settle",
         owner: eoa,
         settleTarget: target,
-      }).catch(() => ({ options: [] as V2StableToBtcQuote[] }));
+      });
       return options.flatMap((option) => {
         // The server's own deposit term, or no option: the requested amount is
         // what was ASKED, not what this option was priced at, and committing it
@@ -433,12 +433,11 @@ const stableToBtcEngine: SwapEngine = {
 // ── Engine: Bitcoin → Base stable, over SwapKit v2 ───────────────────────────
 
 /** The Bitcoin corridor each wallet funds: the Arkade balance pays the native
- * BTC_ARKADE route, the on-chain wallet the BTC one. Never Arkade into an
- * on-chain route: moving the sats on-chain first only adds a fee, a block of
- * waiting and a step that can fail, for a swap Arkade pays directly (dev
- * excludes it for the same reason). Shared by quote() and limitPairs(). */
+ * BTC_ARKADE route, the on-chain wallet the BTC one. An Arkade source also
+ * prices the BTC route, which it funds with a plain offboard to the
+ * provider's deposit address (#2347). Shared by quote() and limitPairs(). */
 const btcRailsFor = (sendSource: "arkade" | "onchain"): BtcRail[] =>
-  sendSource === "onchain" ? [BTC_ONCHAIN_ASSET] : [BTC_ARKADE_ASSET];
+  sendSource === "onchain" ? [BTC_ONCHAIN_ASSET] : [BTC_ARKADE_ASSET, BTC_ONCHAIN_ASSET];
 
 type BtcToStableDetail = {
   sats: number;
@@ -530,6 +529,7 @@ const btcToStableEngine: SwapEngine = {
           owner,
           settleTarget,
           refundAddress,
+          sendSource,
           // A payment request is priced on the settle side.
           ...(request.exactReceive !== undefined
             ? { settleExact: String(request.exactReceive) }
@@ -626,6 +626,7 @@ const btcToStableEngine: SwapEngine = {
       settleTarget: detail.settleTarget,
       destination: detail.destination,
       sendSource: detail.sendSource,
+      ...(options.maxDebitSats != null ? { maxDebitSats: options.maxDebitSats } : {}),
       ...(detail.settleExact ? { settleExact: detail.settleExact } : {}),
       ...(options.onStatus ? { onStatus: options.onStatus } : {}),
       ...(options.onOrderId ? { onOrderId: options.onOrderId } : {}),

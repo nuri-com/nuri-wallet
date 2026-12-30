@@ -9,7 +9,15 @@ import type { FiatCode } from "../../lib/tokens";
 import { errMsg, errName } from "../../lib/errorMessage";
 import { logWithId, LOG_EMOJI } from "../../lib/OperationLogUtils";
 
-const CACHE_TTL_MS = 30_000;
+// Display consumers (balance, send/receive fiat preview, rate store) are fine
+// with a ~10 minute old median: the owner's bar for a shown price, and it cuts
+// the steady-state feed traffic to the same 4 feeds every 10 min instead of
+// every 30 s (issue #2292).
+export const DISPLAY_PRICE_TTL_MS = 10 * 60_000;
+// Amount-entry / quote paths that derive sats from typed fiat keep the tight
+// 30 s bound so the quote is never more than 30 s stale.
+export const QUOTE_PRICE_TTL_MS = 30_000;
+const CACHE_TTL_MS = DISPLAY_PRICE_TTL_MS;
 const MAX_SPREAD = 0.03;
 const FEED_TIMEOUT_MS = 5_000;
 const SOURCE = "services/pricing/BtcSpotPriceService.ts";
@@ -31,6 +39,27 @@ export type BtcSpotSnapshot = {
   updatedAt: number;
   reason?: "no_valid_feeds" | "feed_spread_too_wide" | "stale_fallback";
 };
+
+/**
+ * True when the snapshot may decide a money amount.
+ *
+ * A usable quote is a real, successful observation that is not older than
+ * `maxAgeMs`. A stale fallback fails on all three counts: it is not valid,
+ * it carries a reason, and its timestamp is the ORIGINAL observation time -
+ * so a feed outage can never turn yesterday's price into today's amount
+ * (#2329).
+ */
+export function isQuoteUsable(
+  snapshot: BtcSpotSnapshot | null | undefined,
+  maxAgeMs: number = QUOTE_PRICE_TTL_MS,
+  now: number = Date.now(),
+): boolean {
+  if (!snapshot) return false;
+  if (!snapshot.valid) return false;
+  if (snapshot.reason) return false;
+  if (snapshot.price === null || snapshot.price <= 0) return false;
+  return now - snapshot.updatedAt <= maxAgeMs;
+}
 
 type CurrencyState = {
   snapshot: BtcSpotSnapshot | null;
@@ -140,11 +169,20 @@ export class BtcSpotPriceService {
   private states: Map<FiatCode, CurrencyState> = new Map();
   private inflight: Map<FiatCode, Promise<BtcSpotSnapshot>> = new Map();
 
-  async getFresh(currency: FiatCode): Promise<BtcSpotSnapshot> {
+  async getFresh(currency: FiatCode, maxAgeMs: number = CACHE_TTL_MS): Promise<BtcSpotSnapshot> {
     const state = this.getState(currency);
     const now = Date.now();
-    if (state.snapshot && now - state.snapshot.updatedAt <= CACHE_TTL_MS) {
-      return state.snapshot;
+    if (state.snapshot) {
+      // The long display TTL belongs to a snapshot that actually holds a
+      // price. A failed refresh (or a stale fallback) must not sit in the
+      // cache for 10 minutes: the display path would keep being served the
+      // invalid snapshot long after the feeds came back.
+      const isPriced =
+        state.snapshot.valid && state.snapshot.price !== null && !state.snapshot.reason;
+      const bound = isPriced ? maxAgeMs : Math.min(maxAgeMs, QUOTE_PRICE_TTL_MS);
+      if (now - state.snapshot.updatedAt <= bound) {
+        return state.snapshot;
+      }
     }
 
     const existing = this.inflight.get(currency);
@@ -203,10 +241,16 @@ export class BtcSpotPriceService {
     );
 
     if (state.lastValid) {
+      // A stale fallback keeps the ORIGINAL observation time: the price was
+      // really seen at lastValid.updatedAt, not now. Marking it invalid keeps
+      // it out of every money path - a quote derived from a price nobody can
+      // vouch for must not decide how much is sent (#2329). The last good
+      // price stays readable for display via getCachedValid.
       const fallback: BtcSpotSnapshot = {
         ...state.lastValid,
+        valid: false,
         reason: "stale_fallback",
-        updatedAt: fresh.updatedAt,
+        updatedAt: state.lastValid.updatedAt,
       };
       state.snapshot = fallback;
       return fallback;

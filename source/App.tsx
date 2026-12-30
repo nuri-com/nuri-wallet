@@ -4,13 +4,7 @@ import { View, StyleSheet, Platform, Linking, AppState } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider, initialWindowMetrics } from "react-native-safe-area-context";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import {
-  useFonts,
-  Inter_400Regular,
-  Inter_500Medium,
-  Inter_600SemiBold,
-  Inter_700Bold,
-} from "@expo-google-fonts/inter";
+import { useFonts } from "expo-font";
 import { View as DsView } from "@ds";
 import UnifiedHomeScreen from "./screens/home/UnifiedHomeScreen";
 import { openHomeRail } from "./screens/home/rails";
@@ -269,13 +263,9 @@ function clearPasskeyUsernameLocation(): void {
   window.history?.replaceState?.(null, "", "/");
 }
 
-// The faces the DS is drawn in, loaded before anything renders.
+// The only face anything draws: DS typeStyle emits fontWeight only, no
+// fontFamily, so no sans-serif face is ever applied (#2243).
 const APP_FONTS = {
-  Inter_400Regular,
-  Inter_500Medium,
-  Inter_600SemiBold,
-  Inter_700Bold,
-  SharpGroteskBold: require("./assets/SharpGroteskBold25.ttf"),
   HarrietDisplayThin: require("./assets/Harriet-v2-Display-Thin.ttf"),
 };
 

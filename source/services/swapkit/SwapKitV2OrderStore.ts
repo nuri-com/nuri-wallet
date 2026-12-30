@@ -96,6 +96,10 @@ export type SwapKitV2ExecutorSpec =
       /** hub-USDC leg size, if the accepted option carried one (approval cap) */
       expectedUsdc?: number | null;
       sendSource?: "arkade" | "onchain" | null;
+      /** Arkade-funded deposit only: the reviewed total that leaves the Arkade
+       * balance (deposit + exit fees). A resumed row without one gets no
+       * funder. */
+      maxDebitSats?: number | null;
     }
   | {
       flow: "sweep";

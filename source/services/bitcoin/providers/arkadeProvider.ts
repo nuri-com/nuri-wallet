@@ -25,7 +25,6 @@ import type { BitcoinTransaction } from "../BitcoinTransactionsService";
 import type { BitcoinSendResult, BitcoinSendTarget } from "../BitcoinSendService";
 import type {
   BtcL2GetBalanceOptions,
-  BtcL2GetTransactionsOptions,
   BtcL2GetTransactionsResult,
   BtcL2Provider,
   BtcL2SubscribeHandlers,
@@ -102,9 +101,9 @@ export const arkadeProvider: BtcL2Provider = {
     }
   },
 
-  async getTransactions(opts: BtcL2GetTransactionsOptions): Promise<BtcL2GetTransactionsResult> {
+  async getTransactions(): Promise<BtcL2GetTransactionsResult> {
     try {
-      const history = await getUnifiedTransactionHistory({ legacyAddress: opts.address });
+      const history = await getUnifiedTransactionHistory();
       const rows = history.map(unifiedArkadeRowToTransaction);
       return { rows, legacyRaw: [], isFullCache: false, error: null };
     } catch (e) {

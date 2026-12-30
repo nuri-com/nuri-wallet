@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ARKADE_BOARDING_MONITOR_INTERVAL_MS } from "../../../config/constants";
 import {
+  ARKADE_RECEIVE_UNLOCK_PROGRESS_EVENT,
+  type ArkadeReceiveUnlockProgressPayload,
   addArkadeReceiveUnlockStateListener,
   getArkadeReceiveUnlockState,
   refreshArkadeReceiveUnlockState,
@@ -9,6 +11,32 @@ import {
   type ArkadeReceiveUnlockState,
 } from "../../../services/arkade/ArkadeReceiveUnlockService";
 import { EventBus } from "../../../services/events/AppEventBusService";
+
+import { closesUnlockScreen } from "../../../lib/support/unlockFailureReport";
+
+// Subscribe before starting the run. A prefetched approval can arrive before
+// React has rendered the disabled button. Mixed work waits for sweep approval.
+export function watchUnlockProgress(
+  receiveOnly: boolean,
+  close: () => void,
+  processing: () => void,
+) {
+  let closed = false;
+  let started = false;
+  return EventBus.on<ArkadeReceiveUnlockProgressPayload>(
+    ARKADE_RECEIVE_UNLOCK_PROGRESS_EVENT,
+    (payload) => {
+      if (!closed && closesUnlockScreen(payload?.phase, receiveOnly)) {
+        closed = true;
+        close();
+      }
+      if (!started) {
+        started = true;
+        processing();
+      }
+    },
+  );
+}
 
 // Subscribe-only view of the receive-unlock state. Used where a component just
 // needs to read the latest state (e.g. optimistic balance) without driving the

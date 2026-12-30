@@ -1002,6 +1002,8 @@ export const nl = {
       findingRoute: "Route zoeken…",
       verbMove: "Verplaatsen",
       bitcoinNetworkUnreachable: "Het Bitcoin-netwerk was niet bereikbaar. Er is niets verzonden.",
+      swapAlreadyRunning:
+        "Er loopt al een ruil voor dit paar. Wacht tot die klaar is en probeer het dan opnieuw.",
       prepareTimedOut: "Deze wissel kon niet worden voorbereid. Er is niets verzonden.",
       switchWithCard: "%{wallet} in je wallet en %{card} op je kaart worden ongeveer %{target}.",
       switchCardOnly: "%{card} op je kaart wordt ongeveer %{target}.",
@@ -1092,6 +1094,7 @@ export const nl = {
     tryAgain: "Opnieuw proberen",
     contactSupport: "Support",
     pending: "In behandeling",
+    bankTransactionsLoadFailed: "Banktransacties konden niet worden geladen. Probeer het opnieuw.",
   },
   swap: {
     // Arkade to EURC or USDC has no route for now (swapkit #467).

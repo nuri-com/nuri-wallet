@@ -68,6 +68,7 @@ export async function rebuildV2ExecutorsForOrder(
       sats: spec.sats ?? null,
       expectedUsdc: spec.expectedUsdc ?? null,
       sendSource: spec.sendSource ?? null,
+      maxDebitSats: spec.maxDebitSats ?? null,
     });
     // btc_to_stable settles on Base; EVM legs (if any) are Base-only.
     return { executors, allowedEvmChains: [BASE_CHAIN_ID] };

@@ -312,17 +312,40 @@ async function buildArkadeRecoveryDefaultScripts(
 
 async function deleteNonRecoveryWalletContracts(
   storage: ArkadeStorageAdapterBundle,
-  currentScriptHex: string,
+  scripts: ArkadeRecoveryDefaultScripts,
   reason: string,
 ): Promise<number> {
   const repo = storage?.contractRepository;
   if (!repo?.getContracts || !repo?.deleteContracts) return 0;
   const contracts = await repo.getContracts();
+  const current = buildArkadeRecoveryDefaultContracts(scripts);
+  // SDK writes a contract before its first history fetch. A backup taken
+  // between those writes can contain a recent global cursor but no coins.
+  // Never rely on delta sync alone for such a script.
+  const hydrated = new Set<string>();
+  for (const row of current) {
+    if (!contracts.some((contract) => contract.script === row.script)) continue;
+    const page = await storage.walletRepository.getVtxosPage(row.address, { limit: 1 });
+    if (page.items.some((coin) => coin.script === row.script)) hydrated.add(row.script);
+  }
   const targetScripts = contracts
     .filter((contract) => {
       const type = String(contract?.type || "");
       if (type === "default" || type === "delegate") return true;
-      return type === ARKADE_CLIENT_RECOVERY_CONTRACT_TYPE;
+      if (type !== ARKADE_CLIENT_RECOVERY_CONTRACT_TYPE) return false;
+      // Deleting a matching row forces SDK createContracts to hydrate its
+      // entire history (and capture every exit branch) on every login.
+      const expected = current.find((row) => row.script === contract.script);
+      return (
+        !expected ||
+        !hydrated.has(contract.script) ||
+        contract.state !== "active" ||
+        (contract.watch ?? "watched") !== "watched" ||
+        (contract.scope ?? "offchain") !== "offchain" ||
+        contract.address !== expected.address ||
+        JSON.stringify(contract.params) !== JSON.stringify(expected.params) ||
+        JSON.stringify(contract.metadata) !== JSON.stringify(expected.metadata)
+      );
     })
     .map((contract) => String(contract?.script || ""))
     .filter(Boolean);
@@ -331,7 +354,7 @@ async function deleteNonRecoveryWalletContracts(
     logArkadeWalletSignTrace("recovery_default_contract_prune", {
       reason,
       deleted,
-      current_script: scriptHashForLog(currentScriptHex),
+      current_script: scriptHashForLog(scripts.offchainScriptHex),
       expected_next: "register_only_recovery_default_contract",
     });
   }
@@ -389,10 +412,10 @@ async function registerArkadeRecoveryDefaultContract(
   reason: string,
 ): Promise<void> {
   const contracts = buildArkadeRecoveryDefaultContracts(scripts);
-  for (const contract of contracts) {
-    const registered = await manager.createContract(
-      contract as unknown as Parameters<ContractManager["createContract"]>[0],
-    );
+  // SDK validates both scripts even on a hit and batches hydration on a miss.
+  const registeredContracts = await manager.createContracts(contracts);
+  for (const [index, contract] of contracts.entries()) {
+    const registered = registeredContracts[index];
     if (registered?.state !== "active" || registered?.address !== contract.address) {
       await manager.updateContract?.(contract.script, {
         label: contract.label,
@@ -433,6 +456,7 @@ function patchArkadeRecoveryNotifyIncomingFunds(
 ): void {
   wallet.notifyIncomingFunds = async (eventCallback: (funds: IncomingFunds) => void) => {
     const boardingAddress = await wallet.getBoardingAddress();
+    let stopped = false;
     let onchainStopFunc: (() => void) | undefined;
     let indexerStopFunc: (() => void) | undefined;
 
@@ -449,9 +473,12 @@ function patchArkadeRecoveryNotifyIncomingFunds(
         Array.isArray(tx?.vout)
           ? tx.vout.findIndex((vout) => vout?.scriptpubkey_address === boardingAddress)
           : -1;
-      onchainStopFunc = await onchainProvider.watchAddresses(
-        [boardingAddress],
-        (txs: IncomingUtxoTx[]) => {
+      // SDK watchAddresses awaits Esplora history and tip. Register the
+      // offchain listener immediately, even when that baseline is slow.
+      const started = Date.now();
+      void onchainProvider
+        .watchAddresses([boardingAddress], (txs: IncomingUtxoTx[]) => {
+          if (stopped) return;
           const coins = (Array.isArray(txs) ? txs : [])
             .filter((tx) => findVoutOnTx(tx) !== -1)
             .map((tx) => {
@@ -465,8 +492,15 @@ function patchArkadeRecoveryNotifyIncomingFunds(
               };
             });
           eventCallback({ type: "utxo", coins } as unknown as IncomingFunds);
-        },
-      );
+        })
+        .then((stop) => {
+          if (stopped) stop();
+          else onchainStopFunc = stop;
+          logArkadeWalletSignTrace("boarding_watch_ready", { durMs: Date.now() - started });
+        })
+        .catch(() =>
+          logArkadeWalletErrorTrace("boarding_watch_failed", { durMs: Date.now() - started }),
+        );
     }
 
     if (wallet.indexerProvider) {
@@ -497,6 +531,7 @@ function patchArkadeRecoveryNotifyIncomingFunds(
     }
 
     return () => {
+      stopped = true;
       onchainStopFunc?.();
       indexerStopFunc?.();
     };
@@ -509,7 +544,7 @@ export async function installArkadeRecoveryDefaultWallet(
   reason: string,
 ): Promise<ArkadeRecoveryDefaultScripts> {
   const scripts = await buildArkadeRecoveryDefaultScripts(wallet);
-  await deleteNonRecoveryWalletContracts(storage, scripts.offchainScriptHex, reason);
+  await deleteNonRecoveryWalletContracts(storage, scripts, reason);
 
   // Reach-in mutations into SDK Wallet backing fields. In SDK 0.4.x the public
   // offchainTapscript/boardingTapscript properties became getter-only and the
@@ -537,7 +572,11 @@ export async function installArkadeRecoveryDefaultWallet(
       [scripts.boardingScriptHex, scripts.boardingScript],
     ]);
   mutableWallet.initializeContractManager = async () => {
+    const started = Date.now();
     const manager = await ContractManager.create({
+      // Keep SDK reconciliation, pending frontier and watcher startup off
+      // the critical path. The balance still awaits wallet.getVtxos().
+      lazyInitialization: true,
       indexerProvider: wallet.indexerProvider as Parameters<
         typeof ContractManager.create
       >[0]["indexerProvider"],
@@ -551,7 +590,18 @@ export async function installArkadeRecoveryDefaultWallet(
       // recovery-contract coin ever gets its exit branch captured or pruned.
       ...exitCaptureHooks(wallet),
     });
+    void manager.whenBooted().then(() =>
+      logArkadeWalletSignTrace("contract_boot", {
+        durMs: Date.now() - started,
+        mode: manager.getSyncState().mode,
+      }),
+    );
+    const registerStarted = Date.now();
     await registerArkadeRecoveryDefaultContract(manager, scripts, "contract_manager_init");
+    logArkadeWalletSignTrace("contract_registration", {
+      createMs: registerStarted - started,
+      durMs: Date.now() - registerStarted,
+    });
     return manager;
   };
   mutableWallet._contractManager = undefined;

@@ -1,3 +1,4 @@
+import type { ArkTransaction } from "@arkade-os/sdk";
 import { readArkadePendingLnurlSwapsCache } from "./ArkadeReceiveOrchestrator";
 import {
   arkadeCounterparties,
@@ -56,12 +57,41 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;
 }
 
+function keyTxid(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim().toLowerCase() : undefined;
+}
+
+/** SDK 0.5 names the row's mechanism in `tag`; `gated` is offchain escrow movement. */
+function kindFromTag(tag: unknown): ArkadeRawTransaction["kind"] {
+  switch (tag) {
+    case "boarding":
+    case "exit":
+    case "batch":
+    case "offchain":
+    case "lightning_receive":
+    case "lightning_send":
+      return tag;
+    case undefined:
+      return undefined;
+    default:
+      return "offchain";
+  }
+}
+
 function coerceRawTx(v: unknown): ArkadeRawTransaction {
   if (!isRecord(v)) return {};
   const r = v;
+  const key = isRecord(r.key) ? r.key : undefined;
+  const arkTxid = keyTxid(key?.arkTxid);
+  const commitmentTxid = keyTxid(key?.commitmentTxid);
+  const boardingTxid = keyTxid(key?.boardingTxid);
+  // SDK 0.5 has no flat `txid`/`id`: the key names the row. A boarding row
+  // also gets the commitment that swept it once it settles, so the deposit
+  // keeps its own txid first and the row's identity never changes.
+  const txid = arkTxid || boardingTxid || commitmentTxid;
   return {
-    id: typeof r.id === "string" ? r.id : undefined,
-    txid: typeof r.txid === "string" ? r.txid : undefined,
+    id: txid || (typeof r.id === "string" ? r.id : undefined),
+    txid: txid || (typeof r.txid === "string" ? r.txid : undefined),
     createdAt:
       r.createdAt instanceof Date
         ? r.createdAt
@@ -71,36 +101,28 @@ function coerceRawTx(v: unknown): ArkadeRawTransaction {
     type: typeof r.type === "string" ? r.type : undefined,
     amount: typeof r.amount === "number" || typeof r.amount === "string" ? r.amount : undefined,
     settled: typeof r.settled === "boolean" ? r.settled : undefined,
-    boarding:
-      isRecord(r.key) && typeof r.key.boardingTxid === "string" && r.key.boardingTxid !== "",
-    boardingTxid:
-      isRecord(r.key) && typeof r.key.boardingTxid === "string" && r.key.boardingTxid
-        ? r.key.boardingTxid.toLowerCase()
-        : undefined,
-    arkTxid:
-      isRecord(r.key) && typeof r.key.arkTxid === "string" && r.key.arkTxid
-        ? r.key.arkTxid
-        : undefined,
-    exitTxid:
-      r.tag === "exit" &&
-      isRecord(r.key) &&
-      typeof r.key.commitmentTxid === "string" &&
-      r.key.commitmentTxid
-        ? r.key.commitmentTxid.toLowerCase()
-        : undefined,
-    kind: typeof r.kind === "string" ? (r.kind as ArkadeRawTransaction["kind"]) : undefined,
+    boarding: boardingTxid !== undefined,
+    boardingTxid,
+    arkTxid,
+    exitTxid: r.tag === "exit" ? commitmentTxid : undefined,
+    // `kind` is only read as a fallback for hand-built rows; SDK rows carry `tag`.
+    kind: kindFromTag(typeof r.tag === "string" ? r.tag : r.kind),
   };
 }
 
-export async function getArkadeTransactionHistory(): Promise<ArkadeRawTransaction[]> {
-  const wallet = await getOrCreateWallet();
+/** One SDK read path for both the shaped history and the txid reconciliation set. */
+async function readSdkHistory(): Promise<ArkTransaction[]> {
   try {
-    const history: unknown = await wallet.getTransactionHistory();
-    if (!Array.isArray(history)) return [];
-    return history.map(coerceRawTx);
+    const wallet = await getOrCreateWallet();
+    const history = await wallet.getTransactionHistory();
+    return Array.isArray(history) ? history : [];
   } catch {
     return [];
   }
+}
+
+export async function getArkadeTransactionHistory(): Promise<ArkadeRawTransaction[]> {
+  return (await readSdkHistory()).map(coerceRawTx);
 }
 
 // The SDK keeps a tx's ids in `key: { arkTxid, commitmentTxid, boardingTxid }`,
@@ -111,22 +133,13 @@ export async function getArkadeHistoryTxidSet(options?: {
   settledOnly?: boolean;
 }): Promise<Set<string>> {
   const set = new Set<string>();
-  try {
-    const wallet = await getOrCreateWallet();
-    const history: unknown = await wallet.getTransactionHistory();
-    if (!Array.isArray(history)) return set;
-    for (const row of history) {
-      if (!isRecord(row)) continue;
-      if (options?.settledOnly && row.settled !== true) continue;
-      const key = isRecord(row.key) ? row.key : null;
-      for (const candidate of [key?.arkTxid, key?.commitmentTxid, key?.boardingTxid]) {
-        const id = String(candidate || "")
-          .trim()
-          .toLowerCase();
-        if (id) set.add(id);
-      }
+  for (const row of await readSdkHistory()) {
+    if (options?.settledOnly && row.settled !== true) continue;
+    for (const candidate of [row.key?.arkTxid, row.key?.commitmentTxid, row.key?.boardingTxid]) {
+      const id = keyTxid(candidate);
+      if (id) set.add(id);
     }
-  } catch {}
+  }
   return set;
 }
 
@@ -180,10 +193,11 @@ function counterpartyFor(
   return String(tx.type).toLowerCase() === "sent" ? party.paidTo : party.paidFrom;
 }
 
-export async function getUnifiedTransactionHistory(opts: {
-  legacyAddress?: string;
-}): Promise<UnifiedTransaction[]> {
+export async function getUnifiedTransactionHistory(): Promise<UnifiedTransaction[]> {
   const results: UnifiedTransaction[] = [];
+  // The SDK writes one row per received coin, so two coins of one
+  // transaction share its key txid: the list index keeps their ids apart.
+  const seen = new Set<string>();
 
   try {
     const arkHistory = await getArkadeTransactionHistory();
@@ -194,13 +208,16 @@ export async function getUnifiedTransactionHistory(opts: {
         const address = arkAddressForScript(script, ownAddress);
         return address ? [address] : [];
       });
+      const keyId = tx.txid || tx.id || `ark-${tx.createdAt}-${index}`;
+      const id = seen.has(keyId) ? `${keyId}-${index}` : keyId;
+      seen.add(id);
       results.push({
         // The index keeps the fallback unique. `ark-${createdAt}` alone collides
         // whenever two Arkade rows share a timestamp — seen live as a duplicate
         // React key, and React's own warning says such rows may be "duplicated
         // and/or omitted". A silently missing transaction is not acceptable in a
         // history list. Only the fallback is affected; a real txid still wins.
-        id: tx.txid || tx.id || `ark-${tx.createdAt}-${index}`,
+        id,
         type: String(tx.type).toLowerCase() === "sent" ? "sent" : "received",
         amountSats: Number(tx.amount) || 0,
         timestamp:
@@ -237,13 +254,6 @@ export async function getUnifiedTransactionHistory(opts: {
   // history row via getArkadeTransactionHistory().
 
   results.sort((a, b) => b.timestamp - a.timestamp);
-
-  if (opts.legacyAddress) {
-    const firstBoarding = results.find((tx) => tx.kind === "boarding" && tx.type === "received");
-    if (firstBoarding) {
-      firstBoarding.isMigrationTx = true;
-    }
-  }
 
   return results;
 }

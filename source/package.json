@@ -24,9 +24,7 @@
     "@scure/base": "2.4.0",
     "@scure/bip32": "^2.0.0",
     "@scure/btc-signer": "2.4.1",
-    "@sumsub/react-native-mobilesdk-module": "^1.40.2",
     "@walletconnect/core": "^2.26.1",
-    "@walletconnect/types": "^2.26.1",
     "@walletconnect/utils": "^2.26.1",
     "@wirexapp/card-reveal-web": "1.1.0",
     "@wirexapp/mobile-sdk": "0.3.15",
@@ -59,7 +57,6 @@
     "jsqr": "^1.4.0",
     "light-bolt11-decoder": "3.2.0",
     "light-bolt12-decoder": "1.0.3",
-    "nostr-tools": "2.24.1",
     "punycode": "2.3.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -82,10 +79,11 @@
     "@babel/plugin-transform-class-static-block": "^7.24.7",
     "@biomejs/biome": "^1.9.4",
     "@types/react": "~19.3.0",
+    "eventsource": "^5.1.9",
     "patch-package": "^8.0.1",
     "pngjs": "^7.0.0",
     "typescript": "~6.0.3",
-    "vitest": "^4.1.4"
+    "vitest": "^4.1.12"
   },
   "private": true,
   "overrides": {

@@ -44,6 +44,7 @@ import {
 } from "./internal/sendMinimums";
 import { createArkadeServerSwapIntent } from "./internal/swapIntents";
 import { truncateForLog } from "./internal/utils";
+import { invalidateVtxoListCache } from "./internal/vtxoPagination";
 import { getOrCreateWallet } from "./internal/walletCache";
 import { arkadeServerConfigService } from "./ArkadeServerConfigService";
 import { loadArkadeWalletSummary } from "./ArkadeWalletService";
@@ -63,6 +64,10 @@ export async function readSendChangeCoins(): Promise<ArkadeSendCoin[] | null> {
   try {
     return await paymentTimed("arkade send split", async () => {
       const wallet = await getOrCreateWallet();
+      // A spend reads the coin list. The list cache may hold rows fetched
+      // before the last spend, so it goes first: the coins a send may spend
+      // are read fresh (#2329).
+      invalidateVtxoListCache(wallet.indexerProvider);
       return await wallet.getSpendableVtxos({ withRecoverable: false });
     });
   } catch {
@@ -239,6 +244,9 @@ export async function sendArkadeBitcoinOnchain(params: {
     // spendable coin can fund the exit; the fee is on each coin's whole value,
     // so the exit names the coins it needs (free ones first) rather than
     // settling, and paying for, the whole balance.
+    // The coins a spend may use are read fresh: a cached list can still call
+    // a just-spent coin spendable (#2329).
+    invalidateVtxoListCache(wallet.indexerProvider);
     const coins = await wallet.getSpendableVtxos({
       withRecoverable: true,
       withUnrolled: false,

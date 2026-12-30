@@ -26,6 +26,8 @@ export const BOARDING_UTXO_CACHE_TTL_MS = 8_000;
 
 type BoardingUtxoReader<T> = { getBoardingUtxos: () => Promise<T[]> };
 
+let readSequence = 0;
+let lastAcceptedSequence = 0;
 let cachedAtMs = 0;
 let cachedRows: unknown[] | null = null;
 let cacheOwnerKey: string | null = null;
@@ -37,8 +39,15 @@ let inFlight: Promise<unknown[]> | null = null;
 // together on the same tick, before anything is cached).
 let inFlightOwnerKey: string | null = null;
 
+// Display only. The next 15s balance poll may miss the shared-read TTL.
+// Always start a fresh read first and consult this only if it misses paint.
+export function lastBoardingRowsForDisplay(ownerKey: string): unknown[] | null {
+  return cacheOwnerKey === ownerKey ? cachedRows : null;
+}
+
 /** Drop the cache — call whenever the wallet identity/instance changes. */
 export function resetBoardingUtxoCache(reason = "reset"): void {
+  lastAcceptedSequence = ++readSequence;
   cachedAtMs = 0;
   cachedRows = null;
   cacheOwnerKey = null;
@@ -82,22 +91,21 @@ export async function readBoardingUtxosShared<T>(
     return inFlight as Promise<T[]>;
   }
 
-  const run = (async () => {
-    const rows = await wallet.getBoardingUtxos();
-    const list = Array.isArray(rows) ? rows : [];
-    // Only a successful read replaces the cache. A failure must not install an
-    // empty set — an empty boarding list is indistinguishable from "this wallet
-    // owns nothing", which is what strands a sweep.
-    cachedRows = list;
-    cachedAtMs = Date.now();
-    cacheOwnerKey = scope;
-    return list as unknown[];
-  })();
-
+  const sequence = ++readSequence;
+  const run = wallet.getBoardingUtxos().then((rows) => (Array.isArray(rows) ? rows : []));
   inFlight = run;
   inFlightOwnerKey = scope;
   try {
-    return (await run) as T[];
+    const list = await run;
+    // A reset or newer successful read supersedes this result. A failed
+    // concurrent refresh must not discard a valid late deposit.
+    if (sequence > lastAcceptedSequence) {
+      lastAcceptedSequence = sequence;
+      cachedRows = list;
+      cachedAtMs = Date.now();
+      cacheOwnerKey = scope;
+    }
+    return list;
   } finally {
     if (inFlight === run) {
       inFlight = null;

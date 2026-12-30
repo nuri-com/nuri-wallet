@@ -30,7 +30,6 @@ export const FILE_EMOJI: Record<string, string> = {
   "services/arkade/internal/receiveAutoSweep.ts": "🧹",
   "services/arkade/internal/receiveAutoRecover.ts": "♻️",
   "services/arkade/internal/reverseSwapClaim.ts": "🔁",
-  "services/arkade/internal/resumeLightningClaims.ts": "⚡",
   "services/arkade/internal/lightningHelpers.ts": "💡",
   "services/arkade/ArkadeLightningSendService.ts": "🌩️",
   "services/arkade/ArkadeSendService.ts": "🚀",

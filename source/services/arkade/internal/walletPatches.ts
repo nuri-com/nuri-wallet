@@ -2,8 +2,6 @@
 //   - PrefetchedExpoArkProvider: skip the first getInfo() roundtrip.
 //   - installArkadeBatchDebugPatch: wrap createBatchHandler with batch/tree-signing traces.
 //   - installArkadeProviderTracePatch: wrap registerIntent / confirmRegistration / getEventStream with traces.
-//   - installArkadeCheckpointOrderPatch: reorder submitTx response checkpoints to the submitted order.
-//   - forceIntegerArkadeFeeRate: round non-integer fee rates from the onchain provider.
 //   - summarizeArkadeError: structured error formatter used in trace lines.
 import {
   ArkError,
@@ -32,7 +30,6 @@ import {
 const ARKADE_BATCH_PATCH_FLAG = "__arkadeBatchDebugPatchInstalled";
 const ARKADE_BATCH_STREAM_READY_SOFT_GATE_MS = 2_000;
 const ARKADE_PROVIDER_TRACE_PATCH_FLAG = "__arkadeProviderTracePatchInstalled";
-const ARKADE_CHECKPOINT_ORDER_PATCH_FLAG = "__arkadeCheckpointOrderPatchInstalled";
 
 // Minimal extension interfaces for the SDK reach-ins below. The SDK does not
 // expose `forfeitPubkey`, `createBatchHandler`, or `arkProvider` on its public
@@ -40,7 +37,6 @@ const ARKADE_CHECKPOINT_ORDER_PATCH_FLAG = "__arkadeCheckpointOrderPatchInstalle
 export interface PatchableArkadeWallet {
   forfeitPubkey?: Uint8Array;
   arkProvider?: PatchableArkProvider;
-  onchainProvider?: PatchableOnchainProvider;
   createBatchHandler?: (
     intentId: string,
     inputs: unknown,
@@ -86,15 +82,7 @@ export interface PatchableArkProvider {
     pubkey: string,
     nonces: Map<string, unknown>,
   ) => Promise<unknown>;
-  submitTx?: (signedArkTx: string, checkpointTxs: string[]) => Promise<ArkProviderSubmitTxResponse>;
   [ARKADE_PROVIDER_TRACE_PATCH_FLAG]?: boolean;
-  [ARKADE_CHECKPOINT_ORDER_PATCH_FLAG]?: boolean;
-}
-
-interface ArkProviderSubmitTxResponse {
-  arkTxid?: string;
-  finalArkTx?: string;
-  signedCheckpointTxs?: string[];
 }
 
 interface ArkProviderIntent {
@@ -106,11 +94,6 @@ interface ArkProviderIntent {
     expire_at?: number;
   };
   proof?: unknown;
-}
-
-export interface PatchableOnchainProvider {
-  getFeeRate?: () => Promise<number>;
-  __nuriIntegerFeeRatePatchInstalled?: boolean;
 }
 
 export class PrefetchedExpoArkProvider extends ExpoArkProvider {
@@ -212,29 +195,6 @@ export function isLikelyTransientNetworkError(error: unknown): boolean {
 
 export function arkadeErrorText(error: unknown, max = 220): string {
   return truncateForLog(errMsg(error, "unknown"), max).replace(/\s+/g, "_");
-}
-
-export function forceIntegerArkadeFeeRate(
-  onchainProvider: PatchableOnchainProvider | undefined | null,
-  label: string,
-): void {
-  if (!onchainProvider || onchainProvider.__nuriIntegerFeeRatePatchInstalled) return;
-  if (typeof onchainProvider.getFeeRate !== "function") return;
-  const originalGetFeeRate = onchainProvider.getFeeRate.bind(onchainProvider);
-  onchainProvider.getFeeRate = async () => {
-    const rawFeeRate = await originalGetFeeRate();
-    const safeFeeRate = Math.max(1, Math.ceil(Number(rawFeeRate || 1)));
-    if (safeFeeRate !== rawFeeRate) {
-      logArkadeWalletSignTrace("arkade_fee_rate_rounded", {
-        label,
-        raw: rawFeeRate,
-        safe: safeFeeRate,
-        expected_next: "sdk_fee_bigint_safe",
-      });
-    }
-    return safeFeeRate;
-  };
-  onchainProvider.__nuriIntegerFeeRatePatchInstalled = true;
 }
 
 export function installArkadeBatchDebugPatch(wallet: PatchableArkadeWallet): void {
@@ -450,74 +410,6 @@ interface ArkProviderStreamEvent {
   id?: string;
   intentIdHashes?: string[];
   reason?: string;
-}
-
-/**
- * The SDK's batch-sign finalize path (active since our Identity implements
- * signMultiple, #768) pairs the client-signed checkpoints with the submitTx
- * response BY ARRAY INDEX — combineTapscriptSigs never checks txids. When the
- * server returns the checkpoints in a different order than submitted, the
- * client signature for checkpoint A is merged into checkpoint B and finalizeTx
- * fails with INVALID_SIGNATURE, leaving the send half-finalized and the input
- * vtxos stranded (seen on device 2026-07-05: 2-input Lightning swap; the
- * signed msg32 values matched the server-stored checkpoint sighashes exactly,
- * so ordering was the only possible mismatch). Single-checkpoint sends cannot
- * be affected, which is why they kept working.
- *
- * Fix: reorder the response checkpoints to the submitted order by txid so the
- * SDK's index pairing is always correct. Reordering is a no-op when the order
- * already matches; on any parse/match anomaly we return the server response
- * untouched (fail-open to the SDK's existing behavior, never worse).
- */
-export function installArkadeCheckpointOrderPatch(wallet: PatchableArkadeWallet): void {
-  const provider = wallet?.arkProvider;
-  if (!provider || provider[ARKADE_CHECKPOINT_ORDER_PATCH_FLAG]) return;
-  const originalSubmitTx =
-    typeof provider.submitTx === "function" ? provider.submitTx.bind(provider) : null;
-  if (!originalSubmitTx) return;
-
-  const checkpointTxid = (psbtB64: string): string =>
-    Transaction.fromPSBT(base64.decode(psbtB64)).id;
-
-  provider.submitTx = async (signedArkTx: string, checkpointTxs: string[]) => {
-    const response = await originalSubmitTx(signedArkTx, checkpointTxs);
-    try {
-      const returned = response?.signedCheckpointTxs;
-      if (!Array.isArray(returned) || returned.length < 2) return response;
-      if (!Array.isArray(checkpointTxs) || checkpointTxs.length !== returned.length) {
-        return response;
-      }
-      const byTxid = new Map(returned.map((psbt) => [checkpointTxid(psbt), psbt]));
-      const reordered = checkpointTxs.map((psbt) => byTxid.get(checkpointTxid(psbt)));
-      if (byTxid.size !== returned.length || reordered.some((psbt) => !psbt)) {
-        logArkadeWalletSignTrace("checkpoint_order_patch_txid_mismatch", {
-          submitted: checkpointTxs.length,
-          returned: returned.length,
-          matched: reordered.filter(Boolean).length,
-          expected_next: "keep_server_order_finalize_may_fail",
-        });
-        return response;
-      }
-      const changed = reordered.some((psbt, index) => psbt !== returned[index]);
-      if (changed) {
-        logArkadeWalletSignTrace("checkpoint_order_patch_reordered", {
-          checkpoints: returned.length,
-          expected_next: "index_pairing_now_matches_submitted_order",
-        });
-      }
-      return { ...response, signedCheckpointTxs: reordered as string[] };
-    } catch (error: unknown) {
-      logArkadeWalletSignTrace("checkpoint_order_patch_error", {
-        err: truncateForLog(errMsg(error, "unknown"), 120),
-        expected_next: "keep_server_order_finalize_may_fail",
-      });
-      return response;
-    }
-  };
-  provider[ARKADE_CHECKPOINT_ORDER_PATCH_FLAG] = true;
-  logArkadeWalletSignTrace("checkpoint_order_patch_installed", {
-    expected_next: "submit_tx_responses_reordered_to_submitted_order",
-  });
 }
 
 export function installArkadeProviderTracePatch(wallet: PatchableArkadeWallet): void {

@@ -10,10 +10,6 @@
 //  - lib/secureKeyStorage.ts — expo-local-authentication is a native-optional module behind the
 //    Android-only guard; a load-time throw IS the desired behavior on old binaries (OTA
 //    constraint, commit 1533b4ed).
-//  - services/arkade/internal/resumeLightningClaims.ts — the void import("./receiveAutoClaim")
-//    edge breaks the receiveAutoClaim → resumeLightningClaims → receiveAutoClaim cycle (#875);
-//    receiveAutoClaim is statically imported by ArkadeReceiveUnlockService and receiveAutoSweep,
-//    so it is always in the bundle.
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
@@ -44,10 +40,7 @@ const SKIP_DIRS = new Set([
 const EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs"]);
 const TEST_PATTERN = /\.test\.[jt]sx?$|\.spec\.[jt]sx?$|__tests__|__mocks__/;
 
-const ALLOWLIST = [
-  { file: "lib/secureKeyStorage.ts", target: "expo-local-authentication" },
-  { file: "services/arkade/internal/resumeLightningClaims.ts", target: "./receiveAutoClaim" },
-];
+const ALLOWLIST = [{ file: "lib/secureKeyStorage.ts", target: "expo-local-authentication" }];
 
 /** Find executable import() call sites. TypeScript import types are distinct AST nodes. */
 function findDynamicImports(source, fileName) {

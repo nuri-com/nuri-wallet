@@ -18,7 +18,7 @@ import { getRandomBytes } from "expo-crypto";
 import "react-native-get-random-values";
 import "@azure/core-asynciterator-polyfill";
 import { Buffer } from "buffer";
-import "text-encoding";
+import "./lib/polyfills/textEncoding";
 
 import { installDebugLogBuffer } from "./services/logging/DebugLogBuffer";
 import { setLogLevel } from "./lib/log";

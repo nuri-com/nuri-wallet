@@ -1,6 +1,10 @@
 import { useEffect } from "react";
 
-import { btcSpotPriceService } from "../../services/pricing/BtcSpotPriceService";
+import {
+  btcSpotPriceService,
+  isQuoteUsable,
+  QUOTE_PRICE_TTL_MS,
+} from "../../services/pricing/BtcSpotPriceService";
 import type { FiatCode } from "../tokens";
 
 const REQUOTE_DEBOUNCE_MS = 600;
@@ -16,13 +20,17 @@ const REQUOTE_DEBOUNCE_MS = 600;
  *
  * `currency` is the currency the fiat digits are typed in: the price has to be
  * in that same currency, or the sats sent are the wrong amount.
+ *
+ * The price travels with the moment it was OBSERVED (`onPrice` gets both):
+ * the service hands out a cached observation when it still has one, and a
+ * quote that is already old must not look fresh to the consumer (#2329).
  */
 export function useLiveBtcPrice(
   active: boolean,
   currency: FiatCode,
   satsDigits: string,
   fiatDigits: string,
-  onPrice: (price: number) => void,
+  onPrice: (price: number, observedAt: number) => void,
 ): void {
   useEffect(() => {
     if (!active) return;
@@ -34,10 +42,10 @@ export function useLiveBtcPrice(
     const timer = setTimeout(() => {
       void (async () => {
         try {
-          const snapshot = await btcSpotPriceService.getFresh(currency);
+          const snapshot = await btcSpotPriceService.getFresh(currency, QUOTE_PRICE_TTL_MS);
           if (cancelled) return;
-          if (snapshot.valid && snapshot.price !== null && snapshot.price > 0) {
-            onPrice(snapshot.price);
+          if (isQuoteUsable(snapshot, QUOTE_PRICE_TTL_MS)) {
+            onPrice(snapshot.price as number, snapshot.updatedAt);
           }
         } catch {}
       })();

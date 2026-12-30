@@ -14,14 +14,20 @@ import DsSheetHost from "../DsSheetHost";
 import SendAmountHero from "../send/SendAmountHero";
 import SendToTopbar from "../send/SendToTopbar";
 import { satsFromAmountEntry } from "../../lib/bitcoin/convert";
+import { quoteIsFresh } from "../../lib/bitcoin/quoteFreshness";
 import { useLiveBtcPrice } from "../../lib/bitcoin/useLiveBtcPrice";
+import { type DisplayCurrency, homeCurrencyService } from "../../lib/currency/HomeCurrencyService";
 import { useHomeCurrency } from "../../lib/currency/useHomeCurrency";
 import { groupCount } from "../../lib/formatting";
 import { t } from "../../lib/i18n";
 import { sanitizeDigits, sanitizeFiatDigits } from "../../lib/sanitizeDigits";
 import { useCurrencyToggle, useKeypadEntry } from "../../lib/useCurrencyToggle";
 import { useKeypadFit } from "../../lib/useKeypadFit";
-import { btcSpotPriceService } from "../../services/pricing/BtcSpotPriceService";
+import {
+  btcSpotPriceService,
+  isQuoteUsable,
+  QUOTE_PRICE_TTL_MS,
+} from "../../services/pricing/BtcSpotPriceService";
 
 type Props = {
   visible: boolean;
@@ -31,10 +37,13 @@ type Props = {
   onDone: (sats: number) => void;
 };
 
+type FiatQuote = { price: number; observedAt: number; currency: DisplayCurrency };
+
 export default function ReceiveAmountSheet({ visible, onClose, problem, onDone }: Props) {
   type InputMode = "sats" | "fiat";
   const fiatSymbol = useHomeCurrency();
-  const [fiatPerBtc, setFiatPerBtc] = useState<number | null>(null);
+  const [quote, setQuote] = useState<FiatQuote | null>(null);
+  const [retry, setRetry] = useState(0);
   const keypadFit = useKeypadFit();
   const {
     digitsA: satsDigits,
@@ -52,22 +61,27 @@ export default function ReceiveAmountSheet({ visible, onClose, problem, onDone }
     visible,
   });
 
+  const onPrice = useCallback(
+    (price: number, observedAt: number) => setQuote({ price, observedAt, currency: fiatSymbol }),
+    [fiatSymbol],
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Each retry restarts the same currency request.
   useEffect(() => {
     if (!visible) return;
     let mounted = true;
     void btcSpotPriceService
-      .getFresh(fiatSymbol)
+      .getFresh(fiatSymbol, QUOTE_PRICE_TTL_MS)
       .then((snapshot) => {
-        if (mounted && snapshot.valid && snapshot.price !== null && snapshot.price > 0) {
-          setFiatPerBtc(snapshot.price);
+        if (mounted && isQuoteUsable(snapshot, QUOTE_PRICE_TTL_MS)) {
+          onPrice(snapshot.price as number, snapshot.updatedAt);
         }
       })
       .catch(() => {});
     return () => {
       mounted = false;
     };
-  }, [visible, fiatSymbol]);
-  useLiveBtcPrice(visible, fiatSymbol, satsDigits, fiatDigits, setFiatPerBtc);
+  }, [visible, fiatSymbol, onPrice, retry]);
+  useLiveBtcPrice(visible, fiatSymbol, satsDigits, fiatDigits, onPrice);
 
   const onSats = useCallback(
     (text: string) => setSatsDigits(sanitizeDigits(text)),
@@ -85,6 +99,11 @@ export default function ReceiveAmountSheet({ visible, onClose, problem, onDone }
     onChangeB: onFiat,
   });
 
+  const fiatQuote = quote?.currency === fiatSymbol ? quote : null;
+  const quoteExpired = fiatQuote !== null && !quoteIsFresh(fiatQuote.observedAt);
+  const fiatPerBtc = quoteExpired ? null : (fiatQuote?.price ?? null);
+  const hasFiatInput = !isSatsMode && Number(fiatDigits) > 0;
+  const needsQuote = hasFiatInput && fiatPerBtc === null;
   const sats = useMemo(() => {
     const value = satsFromAmountEntry(isSatsMode, satsDigits, fiatDigits, fiatPerBtc);
     return Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
@@ -95,6 +114,22 @@ export default function ReceiveAmountSheet({ visible, onClose, problem, onDone }
   const primaryGlyph = isSatsMode ? "\u20bf" : fiatGlyph;
   const secondaryGlyph = isSatsMode ? fiatGlyph : "\u20bf";
   const blocked = sats > 0 ? problem(sats) : null;
+  const message = needsQuote && quoteExpired ? t("screen.PayLink.wallet.quoteExpired") : blocked;
+
+  const submit = () => {
+    if (!visible) return;
+    // A rendered Done button can outlive its quote or the home-currency setting.
+    if (
+      hasFiatInput &&
+      (needsQuote ||
+        fiatQuote?.currency !== homeCurrencyService.getHomeCurrency() ||
+        !quoteIsFresh(fiatQuote?.observedAt))
+    ) {
+      setRetry((current) => current + 1);
+      return;
+    }
+    if (sats > 0 && blocked === null) onDone(sats);
+  };
 
   return (
     <DsSheetHost visible={visible} onClose={onClose} mode="full">
@@ -131,7 +166,7 @@ export default function ReceiveAmountSheet({ visible, onClose, problem, onDone }
               onPress: toggle,
             }}
             from={null}
-            message={blocked ? { text: blocked, tone: "alert" } : null}
+            message={message ? { text: message, tone: "alert" } : null}
           />
           <AmountKeypad
             compact={keypadFit.compact}
@@ -147,10 +182,10 @@ export default function ReceiveAmountSheet({ visible, onClose, problem, onDone }
           size="lg"
           variant="solid"
           accent="lilac"
-          disabled={sats <= 0 || blocked !== null}
-          onPress={() => onDone(sats)}
+          disabled={!needsQuote && (sats <= 0 || blocked !== null)}
+          onPress={submit}
         >
-          <ButtonText>{t("screen.Receive.done")}</ButtonText>
+          <ButtonText>{t(needsQuote ? "common.tryAgain" : "screen.Receive.done")}</ButtonText>
         </Button>
       </AppFooter>
     </DsSheetHost>

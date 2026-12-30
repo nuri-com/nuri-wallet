@@ -2603,8 +2603,10 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         : {}),
       // Into Lightning a swap settles onchain to the boarding address (no
       // provider swaps into the wallet's own Lightning address, swapkit #467).
-      ...(rail.key === "arkade" && addressSnapshot.currentAddress
-        ? { settleAddress: addressSnapshot.currentAddress }
+      ...(rail.key === "arkade"
+        ? addressSnapshot.currentAddress
+          ? { settleAddress: addressSnapshot.currentAddress }
+          : { loadBoardingAddress: () => walletService.generateNewAddress() }
         : {}),
     };
   };
@@ -3100,7 +3102,6 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
         counterValue={swapCounterValue}
         onConfirm={confirmSwap}
         // Arkade to EURC or USDC has no route (swapkit #467): the plain Lightning to Onchain move.
-        onMoveOnchainFirst={() => openLockedMove("arkade", "onchain", "to", ["arkade", "onchain"])}
         prepareBitcoinMove={prepareBitcoinMove}
         onExecuted={({ quote, execution, saveToken: executedToken }) => {
           // A swap on the way to someone the user named: they are saved now.
@@ -3584,6 +3585,7 @@ const UnifiedHomeScreen: React.FC<UnifiedHomeScreenProps> = ({ signedInHandle })
             items={walletHistory}
             loading={walletActivity.loading}
             hideEmpty={walletActivity.failed}
+            error={walletActivity.bankError}
             emptyText={t("screen.HomeScreen.activityEmpty")}
           />
         </Scroll>

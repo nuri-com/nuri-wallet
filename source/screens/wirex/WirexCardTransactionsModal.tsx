@@ -70,7 +70,11 @@ const WirexCardTransactionsModal: React.FC<Props> = ({
       setError(null);
       try {
         const feed = await wirexService.getActivityFeed(wallet, onSendAgain, rails);
-        setItems(feed);
+        setItems(feed.rows);
+        // A rail that failed is not an empty rail: say which one, so a missing
+        // feed never reads as "no transactions" (#2291).
+        if (feed.bankFailed) setError(t("common.bankTransactionsLoadFailed"));
+        else if (feed.cardFailed) setError(t("screen.CardTransactionsModal.errorDefault"));
       } catch {
         setError(t("screen.CardTransactionsModal.errorDefault"));
       } finally {

@@ -1,3 +1,4 @@
+import { readWithDeadline } from "../../lib/bitcoin/readWithDeadline";
 import { newOp, LOG_EMOJI } from "../../lib/OperationLogUtils";
 import { ESPLORA_FALLBACK_API_BASE_URL, MEMPOOL_API_BASE_URL } from "../../config/endpoints";
 import { errMsg } from "../../lib/errorMessage";
@@ -151,8 +152,12 @@ class BlockchainService {
     after?: string,
   ): Promise<{ value: T } | BitcoinNetworkError> {
     const host = this.hostOf(url);
+    const timeoutMs =
+      path === "address" || path === "utxo"
+        ? Math.min(2500, this.requestTimeoutMs)
+        : this.requestTimeoutMs;
     try {
-      const answer = await this.fetchOnce(url, this.tagInit(source), consume);
+      const answer = await this.fetchOnce(url, this.tagInit(source), consume, timeoutMs);
       if (answer.ok) return { value: answer.value as T };
       return new BitcoinNetworkError({
         kind: "http",
@@ -167,7 +172,7 @@ class BlockchainService {
         kind: timedOut ? "timeout" : "transport",
         host,
         path,
-        timeoutMs: this.requestTimeoutMs,
+        timeoutMs,
         after,
         cause: error,
       });
@@ -178,47 +183,17 @@ class BlockchainService {
     url: string,
     init: RequestInit,
     consume: (response: Response) => Promise<T>,
+    ms: number,
   ): Promise<EsploraAnswer<T>> {
-    const ms = this.requestTimeoutMs;
-    const timeout = () =>
-      Object.assign(new Error(`timeout after ${ms}ms`), { [TIMED_OUT]: true as const });
+    const timeout = Object.assign(new Error(`timeout after ${ms}ms`), {
+      [TIMED_OUT]: true as const,
+    });
     const answer = async (signal?: AbortSignal): Promise<EsploraAnswer<T>> => {
       const response = await fetch(url, signal ? { ...init, signal } : init);
       if (!response.ok) return { ok: false, status: response.status };
       return { ok: true, status: response.status, value: await consume(response) };
     };
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    if (controller) {
-      const id = setTimeout(() => {
-        try {
-          controller.abort();
-        } catch {}
-      }, ms);
-      try {
-        return await answer(controller.signal);
-      } catch (error: unknown) {
-        if (controller.signal.aborted) throw timeout();
-        throw error;
-      } finally {
-        clearTimeout(id);
-      }
-    }
-
-    // Fallback: timeout without abort (avoids hanging refresh locks).
-    const p = answer();
-    // Prevent "losing" race branch from becoming an unhandled rejection.
-    p.catch(() => {});
-    let id: ReturnType<typeof setTimeout> | null = null;
-    try {
-      return await Promise.race([
-        p,
-        new Promise<never>((_, reject) => {
-          id = setTimeout(() => reject(timeout()), ms);
-        }),
-      ]);
-    } finally {
-      if (id) clearTimeout(id);
-    }
+    return readWithDeadline(ms, answer, timeout);
   }
 
   /**

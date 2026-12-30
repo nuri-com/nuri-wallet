@@ -995,6 +995,8 @@ export const ptBR = {
       findingRoute: "Buscando rota…",
       verbMove: "Mover",
       bitcoinNetworkUnreachable: "Não foi possível acessar a rede Bitcoin. Nada foi enviado.",
+      swapAlreadyRunning:
+        "Já há uma troca em andamento para este par. Aguarde terminar e tente novamente.",
       prepareTimedOut: "Não foi possível preparar esta troca. Nada foi enviado.",
       switchWithCard: "%{wallet} na sua carteira e %{card} no seu cartão viram cerca de %{target}.",
       switchCardOnly: "%{card} no seu cartão viram cerca de %{target}.",
@@ -1085,6 +1087,8 @@ export const ptBR = {
     tryAgain: "Tentar de novo",
     contactSupport: "Suporte",
     pending: "Pendente",
+    bankTransactionsLoadFailed:
+      "Não foi possível carregar as transações bancárias. Tente novamente.",
   },
   swap: {
     // Arkade to EURC or USDC has no route for now (swapkit #467).

@@ -6,7 +6,11 @@
 // Place it as the button's sibling inside a wrapper the size of the button.
 import { useEffect } from "react";
 import { View as RNView } from "react-native";
-import type { ReviewConsent, ReviewConsentState } from "../../services/auth/reviewConsent";
+import {
+  reviewConsentExpiredError,
+  type ReviewConsent,
+  type ReviewConsentState,
+} from "../../services/auth/reviewConsent";
 import { rejectPrfRequest, resolvePrfRequest } from "../../services/auth/WebAuthnPrfService";
 import { EventBus } from "../../services/events/AppEventBusService";
 import PasskeyWebAuthnPrfView from "../PasskeyWebAuthnPrfView";
@@ -32,7 +36,13 @@ export default function ReviewPasskeyOverlay({
   }, [requestId, consent]);
   if (!request || !consent) return null;
   const answered = (result: Parameters<typeof resolvePrfRequest>[1]) => {
-    consent.confirmedInline();
+    // Refused: the prepared payment went stale (its quote expired while the
+    // review was read). The tap signs nothing, so the ceremony is not
+    // answered and the review asks for a new confirmation.
+    if (!consent.confirmedInline()) {
+      rejectPrfRequest(request.id, reviewConsentExpiredError());
+      return;
+    }
     resolvePrfRequest(request.id, result);
   };
   return (

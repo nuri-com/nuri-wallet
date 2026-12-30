@@ -33,14 +33,28 @@ export type ReviewConsent = {
   /** The same wait for a bystander (the screen itself): it does not make the
    *  button tappable. */
   whenConfirmed: () => Promise<void>;
-  /** The button was tapped. */
-  confirm: () => void;
-  /** The in-page passkey tap answered (iPhone): confirmed, ceremony done. */
-  confirmedInline: () => void;
+  /** The button was tapped. False when the tap was refused (the prepared
+   *  payment is no longer valid): nothing is confirmed and nothing continues. */
+  confirm: () => boolean;
+  /** The in-page passkey tap answered (iPhone): confirmed, ceremony done.
+   *  False when the tap was refused: the ceremony must not be answered. */
+  confirmedInline: () => boolean;
   /** The user backed out. */
   cancel: () => void;
   /** The prepared payment is no longer usable (its ceremony timed out). */
   expire: () => void;
+};
+
+/**
+ * How the review is armed.
+ *
+ * `canConfirm` is the screen's own veto: the tap is refused when the prepared
+ * payment is no longer valid - its quote expired while the review was read,
+ * so the amount it decided may not be sent. The refusal confirms nothing: the
+ * screen refreshes the quote and asks again.
+ */
+export type ReviewConsentOptions = {
+  canConfirm?: () => boolean;
 };
 
 /** A prepared payment waits this long for the tap before it is redone. */
@@ -48,8 +62,6 @@ export const REVIEW_CONSENT_WAIT_MS = 75_000;
 
 class ReviewConsentEnded extends Error {
   constructor(reason: "cancelled" | "expired") {
-    // NotAllowedError is what a dismissed passkey prompt reports: the same
-    // "the user said no, nothing moved" every caller already handles.
     super(
       reason === "cancelled"
         ? "NotAllowedError: the review was closed before it was confirmed"
@@ -59,6 +71,11 @@ class ReviewConsentEnded extends Error {
   }
 }
 
+/** A refused stale confirmation is the same expected stop as a timed-out review. */
+export function reviewConsentExpiredError(): Error {
+  return new ReviewConsentEnded("expired");
+}
+
 let armed: ReviewConsent | null = null;
 
 export function isReviewConsentExpired(error: unknown): boolean {
@@ -66,7 +83,7 @@ export function isReviewConsentExpired(error: unknown): boolean {
 }
 
 /** The review opened: what it prepares from here waits for its tap. */
-export function armReviewConsent(): ReviewConsent {
+export function armReviewConsent(options: ReviewConsentOptions = {}): ReviewConsent {
   const listeners = new Set<() => void>();
   let current: ReviewConsentState = {
     ready: false,
@@ -93,13 +110,19 @@ export function armReviewConsent(): ReviewConsent {
     for (const waiter of waiters.splice(0)) waiter.reject(new ReviewConsentEnded(reason));
     if (armed === consent) armed = null;
   };
-  const confirmNow = () => {
-    if (current.confirmed || current.ended) return;
+  const confirmNow = (): boolean => {
+    if (current.confirmed) return true;
+    if (current.ended) return false;
+    // The prepared payment may have gone stale while the review was read (its
+    // quote expired). Then the tap confirms nothing: the prepared payment
+    // does not continue, and the screen prices the amount again.
+    if (options.canConfirm && !options.canConfirm()) return false;
     stopTimer();
     set({ confirmed: true, ready: false, inlineRequest: null });
     for (const waiter of waiters.splice(0)) waiter.resolve();
     // One tap, one payment: whatever asks later prompts the usual way.
     if (armed === consent) armed = null;
+    return true;
   };
   const consent: ReviewConsent = {
     state: () => current,

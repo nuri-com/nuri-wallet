@@ -15,7 +15,7 @@ import {
 } from "../ArkadeClientRecoveryContract";
 import { emitArkadeWalletCacheEvent } from "./walletCacheEvents";
 import { setArkadeContractRepositoryProvider } from "./diagnostics";
-import { buildArkadeOnchainProvider, resolveArkadeEsploraUrl } from "./esploraFailover";
+import { buildArkadeOnchainProvider } from "./esploraFailover";
 import { emitTrace, logArkadeWalletSignTrace } from "./logging";
 import {
   buildWalletNodeCandidates,
@@ -41,9 +41,7 @@ import {
 import { ExpoIndexerProvider } from "@arkade-os/sdk/adapters/expo";
 import { installVtxoPaginationFix } from "./vtxoPagination";
 import {
-  forceIntegerArkadeFeeRate,
   installArkadeBatchDebugPatch,
-  installArkadeCheckpointOrderPatch,
   installArkadeProviderTracePatch,
   isLikelyTransientNetworkError,
   PrefetchedExpoArkProvider,
@@ -140,6 +138,7 @@ export function resetArkadeWalletCacheState(): void {
 }
 
 export async function getOrCreateWallet(): Promise<ArkadeWallet> {
+  const started = Date.now();
   await authStateManager.initialize();
   const configuredNodeUrl = arkadeServerConfigService.getArkadeNodeUrl().replace(/\/+$/, "");
   const walletIdentityKey = getCurrentArkadeWalletIdentityKey();
@@ -186,11 +185,23 @@ export async function getOrCreateWallet(): Promise<ArkadeWallet> {
   }
 
   const initPromise = (async () => {
+    let lastStep = started;
+    const step = (stage: string) => {
+      const now = Date.now();
+      logArkadeWalletSignTrace("wallet_create_step", {
+        stage,
+        durMs: now - lastStep,
+        elapsedMs: now - started,
+      });
+      lastStep = now;
+    };
+    step("auth_ready");
     // Lightning dispose runs via the wallet-cache event listener registered
     // in lightningCache. Awaited inside emit so the old swap manager is gone
     // before we start the new wallet init (preserves the lightning-before-
     // wallet teardown order without an inbound import from this module).
     await emitArkadeWalletCacheEvent("recreating", "wallet_recreate");
+    step("teardown");
     stopArkadeIncomingFundsSubscription("wallet_recreate");
     cachedWallet = null;
     cachedIdentity = null;
@@ -211,12 +222,11 @@ export async function getOrCreateWallet(): Promise<ArkadeWallet> {
 
       try {
         const prefetchedNodeInfo = await fetchArkNodeInfoWithRetry(nodeUrl);
+        step("node_info");
         const walletNetwork = inferArkadeNetwork(nodeUrl);
-        // A single unreachable Esplora stalls every send, so the host is
-        // chosen by whether it answers rather than by a constant.
-        const onchainEsploraUrl = await resolveArkadeEsploraUrl(
-          getOnchainEsploraUrl(walletNetwork),
-        );
+        // The provider fails over on reads. Probing both hosts before
+        // wallet creation would also stall the offchain balance offline.
+        const onchainEsploraUrl = getOnchainEsploraUrl(walletNetwork);
         const identity = new ArkadeRemoteIdentity();
         cachedIdentity = identity;
         const arkProvider = new PrefetchedExpoArkProvider(nodeUrl, prefetchedNodeInfo);
@@ -229,6 +239,7 @@ export async function getOrCreateWallet(): Promise<ArkadeWallet> {
         });
         await deleteInvalidArkadeRecoveryContracts("wallet_init_cleanup");
 
+        step("contract_cleanup");
         console.log(
           `🔐 [${shortTime()} ArkadeWalletBootstrap.init] nuri_server_api=${NURI_SERVER_API_VERSION} cfgNode=${configuredNodeUrl} node=${nodeUrl} onchain=${onchainEsploraUrl || "n/a"} storage=async_repository namespace=${ARKADE_V4_STORAGE_PREFIX}`,
         );
@@ -269,6 +280,7 @@ export async function getOrCreateWallet(): Promise<ArkadeWallet> {
                 settlementConfig: false,
               }),
             );
+            step("sdk_wallet");
             const recoveryDefault = await installArkadeRecoveryDefaultWallet(
               wallet as unknown as ArkadeRecoveryDefaultWallet,
               storage,
@@ -278,12 +290,11 @@ export async function getOrCreateWallet(): Promise<ArkadeWallet> {
               wallet as unknown as ArkadeRecoveryDefaultWallet,
               "wallet_init",
             );
+            step("recovery_installed");
             cachedWallet = wallet;
             const patchable = wallet as unknown as PatchableArkadeWallet;
-            forceIntegerArkadeFeeRate(patchable.onchainProvider, "wallet_onchain_provider");
             installArkadeProviderTracePatch(patchable);
             installArkadeBatchDebugPatch(patchable);
-            installArkadeCheckpointOrderPatch(patchable);
             cachedNodeUrl = configuredNodeUrl;
             cachedResolvedNodeUrl = nodeUrl;
             cachedWalletIdentityKey = walletIdentityKey;
@@ -292,7 +303,9 @@ export async function getOrCreateWallet(): Promise<ArkadeWallet> {
               nodeUrl,
               "wallet_init",
             );
+            step("subscription");
             await emitArkadeWalletCacheEvent("ready", "wallet_init");
+            step("ready");
             logArkadeWalletSignTrace("recovery_wallet_contract_ready", {
               contract_mode: ARKADE_CLIENT_RECOVERY_CONTRACT_TYPE,
               ark: truncateForLog(recoveryDefault.offchainAddress, 28),

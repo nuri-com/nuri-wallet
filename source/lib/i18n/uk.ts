@@ -987,6 +987,8 @@ export const uk = {
       findingRoute: "Шукаємо маршрут…",
       verbMove: "Перемістити",
       bitcoinNetworkUnreachable: "Не вдалося зʼєднатися з мережею Bitcoin. Нічого не надіслано.",
+      swapAlreadyRunning:
+        "Обмін для цієї пари вже виконується. Дочекайтеся завершення й спробуйте ще раз.",
       prepareTimedOut: "Не вдалося підготувати цей обмін. Нічого не надіслано.",
       switchWithCard: "%{wallet} у гаманці та %{card} на картці стануть приблизно %{target}.",
       switchCardOnly: "%{card} на картці стануть приблизно %{target}.",
@@ -1077,6 +1079,7 @@ export const uk = {
     tryAgain: "Спробувати ще раз",
     contactSupport: "Підтримка",
     pending: "В очікуванні",
+    bankTransactionsLoadFailed: "Не вдалося завантажити банківські транзакції. Спробуйте ще раз.",
   },
   swap: {
     // Arkade to EURC or USDC has no route for now (swapkit #467).

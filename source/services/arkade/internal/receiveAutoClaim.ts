@@ -37,7 +37,6 @@ import {
 } from "./pendingLnurlSwaps";
 import { truncateForLog } from "./utils";
 import { claimInFlightSwapIds, clearLnReceiveClaimCooldowns } from "./lnClaimCooldown";
-import { clearLnReceiveResumeDedupeState } from "./resumeLightningClaims";
 import {
   isReverseClaimableStatus,
   isReverseFailedFinalStatus,
@@ -853,7 +852,6 @@ export function resetArkadeReceiveAutoClaimState(): void {
   lastLnurlPendingAutoLoadAtMs = 0;
   lastLnurlPendingSnapshotReason = "";
   lastLnurlPendingSnapshotSkippedAuth = false;
-  clearLnReceiveResumeDedupeState();
   clearLnReceiveClaimCooldowns();
   claimInFlightSwapIds.clear();
   resetPendingLnurlSwapsCache();

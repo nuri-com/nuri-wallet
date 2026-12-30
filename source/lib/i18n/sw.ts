@@ -993,6 +993,8 @@ export const sw = {
       findingRoute: "Inatafuta njia…",
       verbMove: "Hamisha",
       bitcoinNetworkUnreachable: "Imeshindwa kufikia mtandao wa Bitcoin. Hakuna kilichotumwa.",
+      swapAlreadyRunning:
+        "Ubadilishaji wa jozi hii tayari unaendelea. Subiri uishe, kisha ujaribu tena.",
       prepareTimedOut: "Imeshindwa kuandaa ubadilishaji huu. Hakuna kilichotumwa.",
       switchWithCard:
         "%{wallet} kwenye pochi yako na %{card} kwenye kadi yako zinakuwa takriban %{target}.",
@@ -1084,6 +1086,7 @@ export const sw = {
     tryAgain: "Jaribu tena",
     contactSupport: "Msaada",
     pending: "Inasubiri",
+    bankTransactionsLoadFailed: "Hawewezi kupakia miamala ya benki. Jaribu tena.",
   },
   swap: {
     // Arkade to EURC or USDC has no route for now (swapkit #467).

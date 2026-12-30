@@ -127,11 +127,15 @@ export function taggedHash(tag: string, data: Bytes): Bytes {
 export function zeroize(buffer: Uint8Array): void {
   // Overwrite with random data first using @noble
   // This helps prevent compiler optimizations from removing the operation
-  const randomData = _nobleRandomBytes(buffer.length);
-  buffer.set(randomData);
-
-  // Then fill with zeros
-  buffer.fill(0);
+  // Noble enforces Web Crypto's 64 KiB limit per getRandomValues call.
+  const chunkSize = 65_536;
+  try {
+    for (let offset = 0; offset < buffer.length; offset += chunkSize) {
+      buffer.set(_nobleRandomBytes(Math.min(chunkSize, buffer.length - offset)), offset);
+    }
+  } finally {
+    buffer.fill(0);
+  }
 }
 
 /**

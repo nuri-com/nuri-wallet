@@ -22,7 +22,7 @@
 // Both go to the currently preferred host and are left alone otherwise.
 import type { OnchainProvider } from "@arkade-os/sdk";
 import { emitTrace } from "./logging";
-import { truncateForLog } from "./utils";
+import { truncateForLog, withTimeout } from "./utils";
 
 type ProviderRead<T> = (provider: OnchainProvider) => Promise<T>;
 
@@ -85,7 +85,7 @@ export class FailoverOnchainProvider implements OnchainProvider {
   }
 
   getCoins(address: string) {
-    return this.read("getCoins", (p) => p.getCoins(address));
+    return this.read("getCoins", (p) => withTimeout("esplora_coins", 2500, p.getCoins(address)));
   }
 
   getFeeRate() {

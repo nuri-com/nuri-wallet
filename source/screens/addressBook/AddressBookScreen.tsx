@@ -881,6 +881,7 @@ const AddressBookScreen: React.FC<Props> = ({
               items={activity.items}
               loading={activity.loading}
               hideEmpty={activity.failed}
+              error={activity.bankError}
               emptyText={t(`${K}.historyEmpty`, { name: open?.label ?? "" })}
               onlyContact={open}
             />

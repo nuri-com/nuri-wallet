@@ -175,13 +175,19 @@ export function resolvePrfRequest(
   }
 }
 
-/** Called by the overlay on WebView error or user dismiss/cancel. */
-export function rejectPrfRequest(id: string, message: string): void {
+/** Called by the overlay on WebView error or user dismiss/cancel.
+ *
+ *  The reason travels as given: an Error keeps its name, so the caller that
+ *  awaits the ceremony can still tell an expected stop (the review's payment
+ *  went stale) from a genuine signing failure. */
+export function rejectPrfRequest(id: string, reason: string | Error): void {
   const pending = pendingRequests.get(id);
   if (!pending) return;
   pendingRequests.delete(id);
   if (pending.timer) clearTimeout(pending.timer);
-  pending.reject(new Error(message || "webauthn_prf_request_failed"));
+  pending.reject(
+    reason instanceof Error ? reason : new Error(reason || "webauthn_prf_request_failed"),
+  );
   finishActiveRequest(id);
 }
 

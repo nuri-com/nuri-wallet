@@ -55,6 +55,15 @@ export async function offboardArkadeToOnchain(params: {
   onBeforeBroadcast?: () => void | Promise<void>;
   /** The most the exit may take, fees included (what the review showed). */
   maxDebitSats?: number | null;
+  /** False when the sats are not this wallet's own on-chain money (a swap's
+   * provider deposit): nothing is announced as arriving in the on-chain
+   * wallet, the swap's own order carries the move. */
+  announceArrival?: boolean;
+  /** When the outgoing balance hold is armed: "now" (a send's own flow) or
+   * "beforeBroadcast" (a prepared review: nothing is held while the review is
+   * read, the hold starts at the user's confirmation). The gross correction
+   * after the exit is the same in both. */
+  holdTiming?: "now" | "beforeBroadcast";
 }): Promise<OffboardArkadeToOnchainResult> {
   const toAddress = String(params.toAddress || "").trim();
   const amountSats = Math.max(0, Math.trunc(Number(params.amountSats)));
@@ -63,12 +72,33 @@ export async function offboardArkadeToOnchain(params: {
     throw new Error("amount_sats must be positive");
   }
 
-  bitcoinBalanceStore.holdArkadeOutgoingBalance("btc_rail_offboard", amountSats);
+  const deferredHold = params.holdTiming === "beforeBroadcast";
+  const armHold = (sats = amountSats) =>
+    bitcoinBalanceStore.holdArkadeOutgoingBalance("btc_rail_offboard", sats);
+  if (!deferredHold) armHold();
   try {
     const { txid, debitSats } = await sendArkadeBitcoinOnchain({
       address: toAddress,
       amountSats,
-      ...(params.onBeforeBroadcast ? { onBeforeBroadcast: params.onBeforeBroadcast } : {}),
+      // A prepared review holds nothing until the user confirms. The caller's
+      // callback is what waits for that confirmation, so it runs FIRST and the
+      // hold is armed only after it resolves — still before the exit is
+      // submitted. A send passes its callback through untouched.
+      ...(deferredHold
+        ? {
+            onBeforeBroadcast: async () => {
+              await params.onBeforeBroadcast?.();
+              // What leaves is the deposit plus the exit's fees: hold the
+              // reviewed total, never less than the deposit. A smaller hold
+              // would overwrite the anchor the review established and show fee
+              // sats as spendable while the exit runs.
+              const reviewed = Number(params.maxDebitSats);
+              armHold(Number.isFinite(reviewed) && reviewed > amountSats ? reviewed : amountSats);
+            },
+          }
+        : params.onBeforeBroadcast
+          ? { onBeforeBroadcast: params.onBeforeBroadcast }
+          : {}),
       ...(params.maxDebitSats != null ? { maxDebitSats: params.maxDebitSats } : {}),
     });
     // The exit adds its fees (the onchain output's and the settled coins'),
@@ -79,7 +109,7 @@ export async function offboardArkadeToOnchain(params: {
       bitcoinBalanceStore.holdArkadeOutgoingBalance("btc_rail_offboard_gross", debitSats);
     }
     bitcoinBalanceStore.clearArkadeOutgoingBalanceHold("btc_rail_offboard_success");
-    if (txid) {
+    if (txid && params.announceArrival !== false) {
       void PendingBitcoinSendsStore.add({
         txid,
         amountSats,

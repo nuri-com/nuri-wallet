@@ -12,6 +12,11 @@ const keychainWebShim = path.resolve(__dirname, "lib/web/ReactNativeKeychainWeb.
 // Node's `ws` needs `stream`, which native bundles cannot resolve; native builds
 // get React Native's global WebSocket under that name instead.
 const wsNativeShim = path.resolve(__dirname, "lib/native/wsReactNative.ts");
+// Trim two barrels that pull ~800 KB of dead source into every bundle:
+// viem/chains (all ~300 chains, app uses 9) and viem's accounts wordlists
+// (ten BIP-39 languages, app only reads English).
+const viemChainsShim = path.resolve(__dirname, "lib/shims/viemChains.js");
+const viemWordlistsShim = path.resolve(__dirname, "lib/shims/viemWordlists.js");
 
 // Enable package exports so Metro can resolve @bufbuild/protobuf/wire.
 config.resolver.unstable_enablePackageExports = true;
@@ -40,10 +45,28 @@ const NODE_ONLY_STUBS = new Set(["node:worker_threads"]);
 // These packages' `exports` and `browser` maps send Metro to a subpath they
 // do not export, so every start warned and fell back to the file anyway.
 // Resolving them by file directly is that same fallback, without the noise.
-const FILE_RESOLVED = /^(@noble\/hashes|multiformats|uint8arrays)(\/|$)/;
+const FILE_RESOLVED = /^(@noble\/hashes|multiformats|uint8arrays|viem\/_esm)(\/|$)/;
+
+// The debug tree is dev-only UI (gated behind __DEV__ in
+// lib/debug/debugComponents.ts), but Metro bundles require() targets anyway.
+// `expo export` and EAS release builds run with NODE_ENV=production, so resolve
+// anything under the debug dirs to an empty module there. Dev servers keep
+// NODE_ENV=development and are unaffected. The requires sit behind a runtime
+// guard, so the empty modules are never executed in release builds.
+const PRODUCTION = process.env.NODE_ENV === "production";
+const DEBUG_DIRS = ["screens/debug", "services/arkade/debug", "lib/debug"].map(
+  (dir) => path.resolve(__dirname, dir) + path.sep,
+);
 
 const defaultResolveRequest = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (PRODUCTION && moduleName.startsWith(".") && context.originModulePath) {
+    const target = path.resolve(path.dirname(context.originModulePath), moduleName);
+    if (DEBUG_DIRS.some((dir) => target.startsWith(dir))) {
+      return { type: "empty" };
+    }
+  }
+
   if (FILE_RESOLVED.test(moduleName)) {
     return context.resolveRequest(
       { ...context, unstable_enablePackageExports: false },
@@ -75,6 +98,18 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
       type: "sourceFile",
       filePath: wsNativeShim,
     };
+  }
+
+  if (moduleName === "viem/chains") {
+    return { type: "sourceFile", filePath: viemChainsShim };
+  }
+
+  // Only viem's accounts barrel: other `./wordlists.js` importers keep theirs.
+  if (
+    moduleName === "./wordlists.js" &&
+    context.originModulePath.endsWith("/viem/_esm/accounts/index.js")
+  ) {
+    return { type: "sourceFile", filePath: viemWordlistsShim };
   }
 
   if (moduleName === "punycode") {

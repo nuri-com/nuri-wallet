@@ -125,6 +125,8 @@ type Read = {
   failed: boolean;
   /** The bank history could not be read in full. */
   bankFailed: boolean;
+  /** Why the bank history could not be read (null when it could). */
+  bankReadError: unknown | null;
 };
 
 const EMPTY: Read = {
@@ -135,6 +137,7 @@ const EMPTY: Read = {
   bank: [],
   failed: false,
   bankFailed: false,
+  bankReadError: null,
 };
 const FRESH_MS = 60_000;
 
@@ -205,8 +208,22 @@ async function readCached(): Promise<Partial<Read>> {
   return out;
 }
 
-/** The Wirex bank routes cap a page at 100. */
-const BANK_PAGE_SIZE = 100;
+/**
+ * Wirex's activity feed takes at most 50 rows a page — a bigger page is refused
+ * upstream with a 400, which is what emptied the bank feed (#2291). The bank
+ * routes clamp to the same number, so the page size the server answers with is
+ * this one.
+ */
+const BANK_PAGE_SIZE = 50;
+
+/** One bank read: the rows, whether the read was complete, and why not. */
+type BankRead = {
+  rows: ActivityItem[];
+  failed: boolean;
+  retry: boolean;
+  /** What went wrong (null when nothing did). */
+  error: unknown | null;
+};
 
 /**
  * Every page of the bank history, with the read session already cached only:
@@ -215,15 +232,17 @@ const BANK_PAGE_SIZE = 100;
  * later try may succeed on its own; an account still loading, or no session,
  * is read again when it is ready instead.
  */
-async function readBank(onSendAgain?: (counterparty: WirexBankCounterparty) => void) {
+async function readBank(
+  onSendAgain?: (counterparty: WirexBankCounterparty) => void,
+): Promise<BankRead> {
   const account = wirexAccountService.getSnapshot();
   // Still loading, or its last read failed: nothing is known about the account.
   if (account.loading || (account.error !== null && account.error !== "no_wallet")) {
-    return { rows: [] as ActivityItem[], failed: true, retry: false };
+    return { rows: [], failed: true, retry: false, error: null };
   }
   const wallet = account.wallet;
   if (!wallet || !account.isApproved || !isWirexBankReady(account)) {
-    return { rows: [] as ActivityItem[], failed: false, retry: false };
+    return { rows: [], failed: false, retry: false, error: null };
   }
   const read = await readAllPagesKept<WirexActivityItem>(
     (page) =>
@@ -242,7 +261,14 @@ async function readBank(onSendAgain?: (counterparty: WirexBankCounterparty) => v
   );
   const noSession =
     read.error instanceof Error && read.error.message === WIREX_NO_READ_SESSION_ERROR;
-  return { rows, failed: !read.complete, retry: !read.complete && !noSession };
+  return {
+    rows,
+    failed: !read.complete,
+    retry: !read.complete && !noSession,
+    // What went wrong, so the page can say "could not load" instead of showing
+    // an empty list as if there were no payments (#2291).
+    error: read.error ?? null,
+  };
 }
 
 /** What the bank history's next read depends on: it reads again when this changes. */
@@ -301,18 +327,24 @@ export function useContactActivity(
       };
       let incomplete = false;
       let bankIncomplete = false;
+      let bankError: unknown | null = null;
       const settle = <T>(promise: Promise<T>, apply: (value: T) => void) =>
         promise.then(apply, () => {
           incomplete = true;
         });
       const bank = settle(
         readBank((counterparty) => handlersRef.current.onSendAgainBank?.(counterparty)).catch(
-          () => ({ rows: [] as ActivityItem[], failed: true, retry: true }),
+          (): BankRead => ({ rows: [], failed: true, retry: true, error: null }),
         ),
         (r) => {
           bankIncomplete = r.failed;
+          bankError = r.failed ? (r.error ?? null) : null;
           // A page that failed keeps the bank rows already known.
-          update((prev) => ({ ...prev, bank: keepKnownRows(prev.bank, r.rows, !r.failed) }));
+          update((prev) => ({
+            ...prev,
+            bank: keepKnownRows(prev.bank, r.rows, !r.failed),
+            bankReadError: bankError,
+          }));
           if (!current()) return;
           const retry = bankRetry.current;
           if (!r.failed) {
@@ -332,7 +364,12 @@ export function useContactActivity(
       );
       if (scope === "bank") {
         await bank;
-        if (current()) update((prev) => ({ ...prev, bankFailed: bankIncomplete }));
+        if (current())
+          update((prev) => ({
+            ...prev,
+            bankFailed: bankIncomplete,
+            bankReadError: bankError,
+          }));
         return { complete: !bankIncomplete };
       }
       // The device copy only fills a history this open has not read yet: rows
@@ -371,7 +408,12 @@ export function useContactActivity(
         }),
         bank,
       ]);
-      update((prev) => ({ ...prev, failed: incomplete, bankFailed: bankIncomplete }));
+      update((prev) => ({
+        ...prev,
+        failed: incomplete,
+        bankFailed: bankIncomplete,
+        bankReadError: bankError,
+      }));
       // An incomplete read is not kept as fresh: the next contact reads again.
       return { complete: !incomplete && !bankIncomplete };
     },
@@ -526,5 +568,14 @@ export function useContactActivity(
     return list.concat(read.bank);
   }, [read, swapLegs, homeSym, inFlight]);
 
-  return { items, loading, failed: read.failed || read.bankFailed, load };
+  return {
+    items,
+    loading,
+    failed: read.failed || read.bankFailed,
+    // The bank history could not be read: the page says so instead of showing an
+    // empty list as if the contact had no payments (#2291).
+    bankError:
+      read.bankFailed && read.bankReadError ? t("common.bankTransactionsLoadFailed") : null,
+    load,
+  };
 }

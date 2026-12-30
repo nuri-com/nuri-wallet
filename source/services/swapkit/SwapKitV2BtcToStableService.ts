@@ -17,7 +17,8 @@ import { markPreparationStep } from "../../lib/preparationSteps";
 import { newOp, LOG_EMOJI } from "../../lib/OperationLogUtils";
 import { t } from "../../lib/i18n";
 import { isValidEvmAddress } from "../../lib/validation";
-import { getArkadeReceiveAddress } from "../arkade/ArkadeAddressService";
+import { getArkadeBoardingAddress, getArkadeReceiveAddress } from "../arkade/ArkadeAddressService";
+import { offboardArkadeToOnchain } from "../bitcoin/BtcRailTransferService";
 import {
   getBitcoinOnchainSendAddress,
   getBitcoinReceiveAddress,
@@ -79,12 +80,17 @@ export type BtcSendSource = "arkade" | "onchain";
 // corridor funds with send_asset, pay_lightning_invoice or Arkade Intents.
 // send_bitcoin_psbt only for the onchain rail: it is the one wallet that can
 // sign a provider's Bitcoin deposit transaction (LI.FI, swapkit #466).
-const btcToStableCapabilities = (rail: string) =>
+const btcToStableCapabilities = (rail: string, sendSource: BtcSendSource = "onchain") =>
   SWAPKIT_V2_ACTION_KINDS.filter(
     (kind) =>
       kind !== "sign_typed_data" &&
       kind !== "execute_evm_call" &&
-      (kind !== "send_bitcoin_psbt" || rail === BTC_ONCHAIN_ASSET),
+      // send_bitcoin_psbt needs the MuSig2 on-chain wallet to sign the
+      // provider's deposit transaction. An Arkade-funded deposit pays a
+      // server-named address through a collaborative exit, so it cannot sign a
+      // PSBT: those options are priced out as missing_capability instead of
+      // being offered and failing at funding time.
+      (kind !== "send_bitcoin_psbt" || (rail === BTC_ONCHAIN_ASSET && sendSource === "onchain")),
   );
 
 export type V2BtcToStableQuote = {
@@ -131,6 +137,13 @@ export async function btcRailRefundAddress(
     // declaring another address would fund from one and declare another.
     if (sendSource === "onchain") {
       const addr = getBitcoinOnchainSendAddress();
+      return addr && isValidBitcoinAddressMainnet(addr) ? addr : null;
+    }
+    // An Arkade-funded on-chain deposit refunds to the Arkade BOARDING address,
+    // so a failed swap boards back into Arkade instead of landing on a plain
+    // on-chain address the wallet does not surface.
+    if (sendSource === "arkade") {
+      const addr = await getArkadeBoardingAddress();
       return addr && isValidBitcoinAddressMainnet(addr) ? addr : null;
     }
     const addr = await getBitcoinReceiveAddress();
@@ -196,6 +209,8 @@ export async function quoteV2BtcToStable(args: {
   owner: string;
   settleTarget: string;
   refundAddress: string;
+  /** Which local wallet pays an on-chain BTC deposit (BTC rail only). */
+  sendSource?: BtcSendSource;
   /**
    * An exact stable amount the target must receive (a payout order's price).
    * The server then prices the deposit for it instead of the other way round.
@@ -216,7 +231,7 @@ export async function quoteV2BtcToStable(args: {
     owner,
     settleTarget,
     refundAddress: args.refundAddress,
-    capabilities: btcToStableCapabilities(args.rail),
+    capabilities: btcToStableCapabilities(args.rail, args.sendSource ?? "onchain"),
     signerClass: btcToStableSignerClass(args.rail),
   });
   return {
@@ -253,6 +268,11 @@ export type ExecuteV2BtcToStableArgs = {
   settleExact?: string;
   /** BTC rail only: which local wallet pays the on-chain deposit. */
   sendSource?: BtcSendSource;
+  /** BTC rail + Arkade send source only: what leaves the Arkade balance — the
+   * deposit plus the exit's fees, the figure the review showed. The exit is
+   * locked to it exactly as a Bitcoin send locks its own debit; an exit is
+   * never sent unpriced, so without it no funder is built. */
+  maxDebitSats?: number | null;
   onStatus?: (text: string) => void;
   onOrderId?: (orderId: string) => void;
   /** Prepared ahead of the user's confirmation (see V2CommitConsent). */
@@ -301,7 +321,6 @@ export async function executeV2BtcToStable(
           : "Bitcoin refund address is missing or invalid.",
       );
     }
-
     // The on-chain wallet pays the deposit AND the miner fee on top. Prove the
     // PSBT can be built BEFORE the commit: committing first opened a provider
     // order the wallet then could not fund ("could not build PSBT (insufficient
@@ -331,7 +350,7 @@ export async function executeV2BtcToStable(
       // and never overwrites them with a later execution value.
       acceptedDepositAmount: String(amountBtc),
       minimumSettleAmount: args.settleExact ?? String(args.quotedReceiveStable),
-      capabilities: btcToStableCapabilities(args.rail),
+      capabilities: btcToStableCapabilities(args.rail, args.sendSource ?? "onchain"),
       optionId: args.optionId,
       ...(args.quoteId ? { quoteId: args.quoteId } : {}),
       ...(args.destination === "external" ? {} : { destination: args.destination }),
@@ -341,6 +360,7 @@ export async function executeV2BtcToStable(
         sats: args.sats,
         expectedUsdc: args.expectedUsdc ?? null,
         sendSource: args.sendSource ?? null,
+        maxDebitSats: args.maxDebitSats ?? null,
       },
       loopOptions: { executors: buildExecutors(args, stable) },
       onOrderId: args.onOrderId,
@@ -398,6 +418,7 @@ function buildExecutors(
     sats: args.sats,
     expectedUsdc: args.expectedUsdc ?? null,
     sendSource: args.sendSource ?? null,
+    maxDebitSats: args.maxDebitSats ?? null,
   });
 }
 
@@ -410,6 +431,7 @@ export function buildBtcToStableExecutorsFromSpec(spec: {
   sats?: number | null;
   expectedUsdc?: number | null;
   sendSource?: "arkade" | "onchain" | null;
+  maxDebitSats?: number | null;
 }): SwapKitV2Executors {
   // No EVM authority: nothing here can bind a raw call to an exact route, so
   // the set carries none (see btcToStableCapabilities). `expectedUsdc`
@@ -417,11 +439,6 @@ export function buildBtcToStableExecutorsFromSpec(spec: {
   void spec.expectedUsdc;
   const executors = makeStandardV2Executors({});
   if (spec.rail === BTC_ONCHAIN_ASSET) {
-    // An on-chain deposit is paid by the on-chain wallet, never by moving
-    // Arkade sats on-chain first. An order that names Arkade here was made by
-    // a build that still offered that detour: it gets no funder, so a ready
-    // funding action fails closed instead of moving money that way.
-    if (spec.sendSource !== "onchain") return executors;
     const boundSats = Number(spec.sats);
     if (!Number.isFinite(boundSats) || boundSats <= 0) {
       // Without a bound sats ceiling the funder cannot be safely reconstructed;
@@ -429,6 +446,45 @@ export function buildBtcToStableExecutorsFromSpec(spec: {
       // rather than moving an unbounded amount.
       return executors;
     }
+    if (spec.sendSource === "arkade") {
+      // The deposit is a plain Bitcoin payment to the server-named address, paid
+      // from Arkade through the same collaborative exit a "send to a Bitcoin
+      // address" uses. The executor already validated the asset, the mainnet
+      // destination and that the amount equals the accepted quote's boundSats,
+      // so exactly those sats are deposited — never a fee-inflated figure. The
+      // exit's own fees are debited from Arkade on top of them, exactly as a
+      // plain offboard does, and the exit is locked to the reviewed total the
+      // same way a Bitcoin send locks its own. An exit is never sent unpriced:
+      // without that figure no funder is built.
+      const maxDebitSats = Number(spec.maxDebitSats);
+      if (!Number.isFinite(maxDebitSats) || maxDebitSats <= 0) return executors;
+      executors.send_asset = makeV2SendAsset({
+        expectedAsset: BTC_ONCHAIN_ASSET,
+        boundSats,
+        validateDestination: (address) => isValidBitcoinAddressMainnet(address),
+        fund: async (address, sats, onBeforeBroadcast) => {
+          // The very service a Bitcoin send to an address runs: the address
+          // gets exactly `sats`, the exit's fees are debited from Arkade on top.
+          const payment = await offboardArkadeToOnchain({
+            toAddress: address,
+            amountSats: sats,
+            onBeforeBroadcast,
+            maxDebitSats,
+            // The sats go to the provider, not to this wallet: no incoming
+            // on-chain transfer is announced for them.
+            announceArrival: false,
+            // Nothing is held while the review is read: the hold starts at the
+            // user's confirmation and is corrected with the real debit after
+            // the exit, exactly as a send's own hold is.
+            holdTiming: "beforeBroadcast",
+          });
+          return String(payment.txid || "");
+        },
+      });
+      return executors;
+    }
+    // sendSource "onchain" (or an older row without one): the MuSig2 wallet pays.
+    if (spec.sendSource !== "onchain") return executors;
     executors.send_asset = makeV2SendAsset({
       expectedAsset: BTC_ONCHAIN_ASSET,
       boundSats,

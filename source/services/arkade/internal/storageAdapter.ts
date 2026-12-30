@@ -13,10 +13,7 @@ import {
 } from "@arkade-os/sdk";
 // SDK 0.5 removed `WalletRepositoryImpl`; ported locally (same storage keys).
 import { AsyncStorageWalletRepository } from "./asyncStorageWalletRepository";
-import { AsyncStorageTaskQueue } from "@arkade-os/sdk/worker/expo";
 import type { BoltzSwap, BoltzSwapStatus, SwapRepository } from "./legacySwapTypes";
-import { bytesToHex } from "../../../lib/bytes";
-import { sha256 } from "../../../lib/crypto";
 import {
   ARKADE_V4_STORAGE_PREFIX,
   isArkadeV4StorageKey,
@@ -44,48 +41,8 @@ function normalizeSwapOwnerKey(ownerKey: string): string {
     .toLowerCase();
 }
 
-function swapOwnerHash(ownerKey: string): string {
-  return bytesToHex(sha256(new TextEncoder().encode(ownerKey))).slice(0, 16);
-}
-
 function currentSwapCollectionKey(ownerKey: string): string {
   return `collection:swaps:${ARKADE_CURRENT_SWAP_STORE_VERSION}:${ownerKey}`;
-}
-
-function legacySwapCollectionKeys(ownerKey: string): string[] {
-  return [
-    "collection:swaps",
-    "collection:reverseSwaps",
-    "collection:submarineSwaps",
-    `collection:swaps:${ownerKey}`,
-  ];
-}
-
-function legacySwapTaskQueueKeys(ownerKey: string): string[] {
-  const ownerHash = swapOwnerHash(ownerKey);
-  const legacyPrefix = `${ARKADE_V4_STORAGE_PREFIX}swap-task:${ownerHash}`;
-  return [`${legacyPrefix}:inbox`, `${legacyPrefix}:outbox`];
-}
-
-async function removeExistingAsyncStorageKeys(
-  keys: string[],
-  archivePrefix?: string,
-): Promise<number> {
-  const uniqueKeys = Array.from(new Set(keys.map(String).filter(Boolean)));
-  if (uniqueKeys.length === 0) return 0;
-  const pairs = await AsyncStorage.multiGet(uniqueKeys);
-  const existing = pairs.filter(([, value]) => value !== null);
-  if (existing.length === 0) return 0;
-  if (archivePrefix) {
-    // Legacy swap rows can hold the only local handle to an unsettled swap
-    // from a previous app version (refund/settle evidence). Park them under
-    // an archive key instead of destroying them.
-    await AsyncStorage.multiSet(
-      existing.map(([key, value]) => [`${archivePrefix}${key}`, value as string]),
-    );
-  }
-  await AsyncStorage.multiRemove(existing.map(([key]) => key));
-  return existing.length;
 }
 
 class ArkadeV4StorageAdapter {
@@ -345,8 +302,6 @@ export type ArkadeStorageAdapterBundle = {
 let cachedStorage: ArkadeStorageAdapterBundle | null = null;
 let cachedSwapRepository: SwapRepository | null = null;
 let cachedSwapRepositoryOwnerKey: string | null = null;
-let cachedSwapTaskQueue: AsyncStorageTaskQueue | null = null;
-let cachedSwapTaskQueueOwnerKey: string | null = null;
 
 export function getArkadeStorageAdapter(): ArkadeStorageAdapterBundle {
   if (cachedStorage) return cachedStorage;
@@ -379,33 +334,6 @@ export function getArkadeSwapRepository(ownerKey: string): SwapRepository {
   });
   return cachedSwapRepository;
 }
-
-export function getArkadeSwapTaskQueue(ownerKey: string): AsyncStorageTaskQueue {
-  const normalizedOwner = normalizeSwapOwnerKey(ownerKey);
-  if (cachedSwapTaskQueue && cachedSwapTaskQueueOwnerKey === normalizedOwner) {
-    return cachedSwapTaskQueue;
-  }
-  const ownerHash = swapOwnerHash(normalizedOwner);
-  cachedSwapTaskQueue = new AsyncStorageTaskQueue(
-    AsyncStorage,
-    `${ARKADE_V4_STORAGE_PREFIX}swap-task:${ARKADE_CURRENT_SWAP_STORE_VERSION}:${ownerHash}`,
-  );
-  cachedSwapTaskQueueOwnerKey = normalizedOwner;
-  logArkadeWalletSignTrace("swap_task_queue_ready", {
-    namespace: ARKADE_V4_STORAGE_PREFIX,
-    owner_hash: ownerHash,
-    store_version: ARKADE_CURRENT_SWAP_STORE_VERSION,
-    storage_kind: "async_swap_task_queue",
-    expected_next: "expo_boltz_swap_manager",
-  });
-  return cachedSwapTaskQueue;
-}
-
-export function getArkadeSwapRepositoryOwnerKey(): string | null {
-  return cachedSwapRepositoryOwnerKey;
-}
-
-const LEGACY_SWAP_ARCHIVE_PREFIX = `${ARKADE_V4_STORAGE_PREFIX}legacy-swap-archive:`;
 
 // Union of the SDK's submarine/reverse/chain final statuses. Anything outside
 // this set is a swap the SwapManager would still monitor or act on.
@@ -447,31 +375,8 @@ export async function hasPersistedNonFinalArkadeSwaps(): Promise<boolean> {
   return false;
 }
 
-export async function deleteLegacyArkadeSwapRuntimeState(ownerKey: string): Promise<number> {
-  const normalizedOwner = normalizeSwapOwnerKey(ownerKey);
-  if (!normalizedOwner) return 0;
-  const legacySwapKeys = legacySwapCollectionKeys(normalizedOwner).map(scopeArkadeV4StorageKey);
-  const legacyTaskQueueKeys = legacySwapTaskQueueKeys(normalizedOwner);
-  // Swap collections are archived (they may hold the only refund handle for
-  // an in-flight swap from a prior version); task queues are transient and
-  // are removed outright.
-  const archived = await removeExistingAsyncStorageKeys(legacySwapKeys, LEGACY_SWAP_ARCHIVE_PREFIX);
-  const removed = await removeExistingAsyncStorageKeys(legacyTaskQueueKeys);
-  logArkadeWalletSignTrace("legacy_swap_runtime_deleted", {
-    namespace: ARKADE_V4_STORAGE_PREFIX,
-    owner: truncateForLog(normalizedOwner, 18),
-    archived,
-    removed,
-    store_version: ARKADE_CURRENT_SWAP_STORE_VERSION,
-    expected_next: "only_current_boltz_main_api_swap_store_remains",
-  });
-  return archived + removed;
-}
-
 export function resetArkadeStorageAdapterCache(): void {
   cachedStorage = null;
   cachedSwapRepository = null;
   cachedSwapRepositoryOwnerKey = null;
-  cachedSwapTaskQueue = null;
-  cachedSwapTaskQueueOwnerKey = null;
 }

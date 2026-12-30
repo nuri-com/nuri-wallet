@@ -44,6 +44,9 @@ export function usePreparedReview(options: {
   subject: string;
   /** Runs the payment against the consent; settles when it ended either way. */
   start: (consent: ReviewConsent) => Promise<void>;
+  /** The tap is refused when this says no: the prepared payment went stale
+   *  (its quote expired), so nothing is confirmed and nothing continues. */
+  canConfirm?: () => boolean;
   onGiveUp: () => void;
 }): {
   consent: ReviewConsent | null;
@@ -85,7 +88,11 @@ export function usePreparedReview(options: {
       const handle = setTimeout(() => latest.current.onGiveUp(), REDO_AFTER_MS);
       return () => clearTimeout(handle);
     }
-    const armed = armReviewConsent();
+    const armed = armReviewConsent({
+      // Read at the tap, not now: the screen's own answer to "may this still
+      // be confirmed" is what decides.
+      canConfirm: () => latest.current.canConfirm?.() ?? true,
+    });
     consentRef.current = armed;
     setState(armed.state());
     const off = armed.subscribe(() => {
