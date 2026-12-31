@@ -1,7 +1,17 @@
+import { isValidArkAddress } from "@arkade-os/sdk";
 import { bech32 } from "@scure/base";
-import { bytesToUtf8 } from "../../lib/crypto";
+import { decode as decodeBolt11 } from "light-bolt11-decoder";
+import { bytesToHex, bytesToUtf8, sha256, utf8ToBytes } from "../../lib/crypto";
 import { lnurlFetchUrl } from "../../lib/web/apiProxy";
 import { log } from "../logging/LoggerService";
+
+export type LnurlPaymentOption = {
+  id: string;
+  type: string;
+  available: boolean;
+  minSendableMsats: number | null;
+  maxSendableMsats: number | null;
+};
 
 export type LnurlPayParams = {
   callback: string;
@@ -10,6 +20,8 @@ export type LnurlPayParams = {
   metadata: string;
   description: string | null;
   domain: string | null;
+  commentAllowed: number;
+  paymentOptions: LnurlPaymentOption[];
 };
 
 const LNURL_FETCH_SOURCE = "services/bitcoin/LnurlService.ts#fetchLnurlJson";
@@ -70,6 +82,60 @@ export function isLnurlUrl(raw: string): boolean {
   return /^https?:\/\//i.test(raw);
 }
 
+/** LUD-01 serves LNURL over HTTPS. HTTP is kept only for local and onion hosts. */
+export function isAllowedLnurlUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.protocol === "https:") return true;
+    if (url.protocol !== "http:") return false;
+    const host = url.hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host.endsWith(".onion");
+  } catch {
+    return false;
+  }
+}
+
+function asMsats(value: unknown): number | null {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+function parsePaymentOptions(raw: unknown): LnurlPaymentOption[] {
+  if (!Array.isArray(raw)) return [];
+  const options: LnurlPaymentOption[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    const id = typeof record.id === "string" ? record.id.trim() : "";
+    const type = typeof record.type === "string" ? record.type.trim().toLowerCase() : "";
+    if (!id || !type) continue;
+    options.push({
+      id,
+      type,
+      available: record.available !== false,
+      minSendableMsats: asMsats(record.minSendable),
+      maxSendableMsats: asMsats(record.maxSendable),
+    });
+  }
+  return options;
+}
+
+/** The direct-pay option a pay request offers, if a payer can select it.
+ * The wire type stays `arkade`: that is the payment-option name the callback expects. */
+export function lnurlDirectPayOption(params: LnurlPayParams): LnurlPaymentOption | null {
+  return (
+    params.paymentOptions.find((option) => option.available && option.type === "arkade") ?? null
+  );
+}
+
+function callbackUrl(callback: string, params: Record<string, string>): string {
+  const url = new URL(callback);
+  for (const [key, value] of Object.entries(params)) {
+    url.searchParams.set(key, value);
+  }
+  return url.toString();
+}
+
 export function isLnurlPaymentInput(raw: string): boolean {
   const normalized = normalizeLightningInput(raw);
   if (!normalized) return false;
@@ -117,6 +183,9 @@ async function lnurlErrorReason(response: Response): Promise<string | null> {
 }
 
 async function fetchLnurlJson(url: string): Promise<unknown> {
+  if (!isAllowedLnurlUrl(url)) {
+    throw new Error("LNURL URL must be HTTPS.");
+  }
   // On web this becomes the same-origin /api/lnurl forwarder — the browser must
   // not connect to arbitrary LNURL hosts itself (see lib/web/apiProxy).
   const response = await fetch(lnurlFetchUrl(url), {
@@ -185,6 +254,9 @@ export async function resolveLnurlPayRequest(raw: string): Promise<LnurlPayParam
   if (!url) {
     throw new Error("Invalid LNURL.");
   }
+  if (!isAllowedLnurlUrl(url)) {
+    throw new Error("LNURL URL must be HTTPS.");
+  }
 
   let data: Record<string, unknown> | null;
   try {
@@ -218,6 +290,11 @@ export async function resolveLnurlPayRequest(raw: string): Promise<LnurlPayParam
     throw new Error("Missing LNURL callback.");
   }
 
+  if (!isAllowedLnurlUrl(callback)) {
+    throw new Error("LNURL callback must be HTTPS.");
+  }
+
+  const commentAllowedRaw = Number(data?.commentAllowed);
   const params: LnurlPayParams = {
     callback,
     minSendableMsats,
@@ -225,6 +302,11 @@ export async function resolveLnurlPayRequest(raw: string): Promise<LnurlPayParam
     metadata,
     description,
     domain: getDomainFromUrl(url),
+    commentAllowed:
+      Number.isFinite(commentAllowedRaw) && commentAllowedRaw > 0
+        ? Math.trunc(commentAllowedRaw)
+        : 0,
+    paymentOptions: parsePaymentOptions(data?.paymentOptions),
   };
 
   // Evict expired entries and cap size so the cache can't grow unbounded over a
@@ -251,12 +333,85 @@ export async function requestLnurlInvoice(callback: string, amountSats: number):
   if (!Number.isFinite(amountMsats) || amountMsats <= 0) {
     throw new Error("Invalid amount.");
   }
-  const separator = callback.includes("?") ? "&" : "?";
-  const url = `${callback}${separator}amount=${amountMsats}`;
-  const data = (await fetchLnurlJson(url)) as Record<string, unknown> | null;
+  const data = (await fetchLnurlJson(
+    callbackUrl(callback, { amount: String(amountMsats) }),
+  )) as Record<string, unknown> | null;
   const invoice = data?.pr ? String(data.pr) : "";
   if (!invoice) {
     throw new Error("Missing LNURL invoice.");
   }
   return invoice;
+}
+
+/** LUD-06: when the invoice carries a description hash, it must be SHA-256 of
+ * the pay-request metadata. A plain description is left alone: some live
+ * LNURL servers, including nuri.com, still issue those invoices. */
+export function assertLnurlInvoiceMatchesMetadata(invoice: string, metadata: string): void {
+  const hash = bolt11DescriptionHash(invoice);
+  if (!hash) return;
+  const expected = bytesToHex(sha256(utf8ToBytes(metadata)));
+  if (hash !== expected) {
+    throw new Error("LNURL invoice does not match the payment request.");
+  }
+}
+
+function destinationFromCallback(data: Record<string, unknown> | null): string | null {
+  if (!data) return null;
+  if (typeof data.paymentDestinationTag === "string" && data.paymentDestinationTag.trim()) {
+    // A memo this wallet cannot attach would pay the wrong account.
+    return null;
+  }
+  const destination =
+    typeof data.paymentDestination === "string" ? data.paymentDestination.trim() : "";
+  if (!destination || !isValidArkAddress(destination)) return null;
+  const expiresAt = Number(data.expiresAt);
+  if (Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now() / 1000) return null;
+  return destination;
+}
+
+/** Ask an LNURL for a direct-pay address. Null means pay Lightning. */
+export async function resolveLnurlDestination(
+  raw: string,
+  amountSats: number,
+): Promise<string | null> {
+  const params = await resolveLnurlPayRequest(raw);
+  const option = lnurlDirectPayOption(params);
+  if (!option) return null;
+  const minMsats = option.minSendableMsats ?? params.minSendableMsats;
+  const maxMsats = option.maxSendableMsats ?? params.maxSendableMsats;
+  const amountMsats = Math.round(amountSats * 1000);
+  if (amountMsats < minMsats || amountMsats > maxMsats) return null;
+  try {
+    const data = (await fetchLnurlJson(
+      callbackUrl(params.callback, {
+        amount: String(amountMsats),
+        paymentOption: option.id,
+      }),
+    )) as Record<string, unknown> | null;
+    // A callback that answers with an invoice stayed on Lightning.
+    if (data?.pr) return null;
+    return destinationFromCallback(data);
+  } catch (error) {
+    log(
+      `🌐 LNURL direct pay unavailable host=${params.domain || "unknown"} err=${String((error as Error)?.message || error).slice(0, 120)} src=services/bitcoin/LnurlService.ts#resolveLnurlDestination`,
+    );
+    return null;
+  }
+}
+
+function bolt11DescriptionHash(invoice: string): string | null {
+  try {
+    const decoded = decodeBolt11(String(invoice || "").trim().toLowerCase());
+    const sections: Array<{ name?: unknown; value?: unknown }> = Array.isArray(decoded?.sections)
+      ? decoded.sections
+      : [];
+    const value = String(
+      sections.find((section) => String(section?.name || "") === "description_hash")?.value || "",
+    )
+      .trim()
+      .toLowerCase();
+    return /^[0-9a-f]{64}$/.test(value) ? value : null;
+  } catch {
+    return null;
+  }
 }

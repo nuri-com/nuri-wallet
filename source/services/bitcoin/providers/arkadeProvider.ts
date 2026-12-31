@@ -132,7 +132,12 @@ export const arkadeProvider: BtcL2Provider = {
         ...(target.invoice ? { lnurlInvoice: target.invoice } : {}),
       });
       emitPostSendRefresh();
-      return { kind: "lnurl", paymentHash: result.paymentHash, raw: result };
+      return {
+        kind: "lnurl",
+        txid: result.id,
+        paymentHash: result.paymentHash,
+        raw: result,
+      };
     }
     if (target.kind === "ark_send") {
       const txid = await sendArkadeToArk({

@@ -1,3 +1,4 @@
+import { isValidArkAddress } from "@arkade-os/sdk";
 import { canonicalizeBitcoinAddress } from "./address";
 import { SATS_PER_BTC } from "./convert";
 
@@ -18,7 +19,14 @@ export function parseBitcoinUri(
     let ark: string | undefined;
     if (queryString) {
       try {
-        const params = new URLSearchParams(queryString);
+        // BIP21 query keys are case-insensitive. All-capital QR payloads
+        // (`AMOUNT`, `LIGHTNING`, `ARK`) otherwise drop the instant rails and
+        // fall through to the on-chain address.
+        const params = new Map<string, string>();
+        for (const [key, value] of new URLSearchParams(queryString)) {
+          const name = key.toLowerCase();
+          if (!params.has(name)) params.set(name, value);
+        }
         const amountStr = params.get("amount");
         if (amountStr != null) {
           const btcAmount = Number(amountStr);
@@ -34,12 +42,15 @@ export function parseBitcoinUri(
           const trimmedLn = lightningParam.trim();
           if (trimmedLn) lightning = trimmedLn;
         }
-        // BIP21 extension: an `ark=<ark1…>` param carries an Ark address the
-        // caller can route through instead of falling back to on-chain.
+        // BIP21 extension: an `ark=` param carries an address the caller can
+        // pay instead of falling back to on-chain.
         const arkParam = params.get("ark");
         if (arkParam) {
           const trimmedArk = arkParam.trim();
-          if (trimmedArk) ark = trimmedArk;
+          // An all-capitals QR carries the address in capitals too.
+          const candidate =
+            trimmedArk === trimmedArk.toUpperCase() ? trimmedArk.toLowerCase() : trimmedArk;
+          if (candidate && isValidArkAddress(candidate)) ark = candidate;
         }
       } catch {
         // Ignore parse errors and treat as address-only

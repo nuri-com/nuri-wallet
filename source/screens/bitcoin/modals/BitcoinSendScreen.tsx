@@ -57,7 +57,11 @@ import {
   bitcoinBalanceStore,
   OUTGOING_ARKADE_SEND_HOLD_TTL_MS,
 } from "../../../services/bitcoin/BitcoinBalanceStore";
-import { isArkAddress, isValidBitcoinAddressMainnet } from "../../../lib/bitcoin/address";
+import {
+  haveSameOperatorKey,
+  isArkAddress,
+  isValidBitcoinAddressMainnet,
+} from "../../../lib/bitcoin/address";
 import { parseBitcoinUri } from "../../../lib/bitcoin/uri";
 import { sendBitcoin, type BitcoinSendTarget } from "../../../services/bitcoin/BitcoinSendService";
 import {
@@ -88,6 +92,7 @@ import { isUserCancelledAuth } from "../../../lib/support/isUserCancelledAuth";
 import { isArkadeMaxSendAmountError } from "../../../services/arkade/internal/maxSendAmount";
 import { isArkadeVtxoTooFreshError } from "../../../services/arkade/internal/settlementExpiryGap";
 import { getArkadeWalletSummary } from "../../../services/arkade/ArkadeWalletService";
+import { getArkadeReceiveAddress } from "../../../services/arkade/ArkadeAddressService";
 import {
   getArkadeArkSendMinimumSats,
   readSendChangeCoins,
@@ -130,6 +135,7 @@ import {
   isLnurlPaymentInput,
   normalizeLightningInput,
   requestLnurlInvoice,
+  resolveLnurlDestination,
   resolveLnurlPayRequest,
 } from "../../../services/bitcoin/LnurlService";
 import { isNuriLightningAddress, toNuriUsername } from "../../../lib/pay/nuriUsername";
@@ -223,6 +229,7 @@ export default function BitcoinSendScreen({
     invoice: string;
     paySats: number;
     receiveSats: number;
+    address?: string;
   } | null>(null);
   const addressQuoteRef = useRef(addressQuote);
   addressQuoteRef.current = addressQuote;
@@ -849,9 +856,14 @@ export default function BitcoinSendScreen({
   // created the order and then failed the service's own funding check.
   // A Bitcoin address paid from Arkade leaves by a collaborative exit, which
   // costs the operator's exit fees on top.
+  const paysDirect =
+    isRecipientLnurl &&
+    addressQuote?.recipient === normalizedRecipient &&
+    addressQuote.sats === currentSats &&
+    Boolean(addressQuote.address);
   const spendRoute = useMemo<SendSpendRoute>(
     () => ({
-      lightning: isRecipientBolt11 || isRecipientLnurl,
+      lightning: isRecipientBolt11 || (isRecipientLnurl && !paysDirect),
       arkadeToBitcoinAddress: isArkadeToBitcoinAddress,
       exitSpend:
         isArkadeToBitcoinAddress && exitCost
@@ -860,7 +872,14 @@ export default function BitcoinSendScreen({
       exitMaxSats:
         isArkadeToBitcoinAddress && exitCost ? exitMaxSats(trimmedToAddress, exitCost) : null,
     }),
-    [isRecipientBolt11, isRecipientLnurl, isArkadeToBitcoinAddress, exitCost, trimmedToAddress],
+    [
+      isRecipientBolt11,
+      isRecipientLnurl,
+      paysDirect,
+      isArkadeToBitcoinAddress,
+      exitCost,
+      trimmedToAddress,
+    ],
   );
   const spendForAmount = useCallback(
     (sats: number): number => sendSpendSats(sats, spendRoute),
@@ -1197,7 +1216,7 @@ export default function BitcoinSendScreen({
       }
       // An ark recipient gets a new VTXO, which the node refuses below its floor.
       // Say the floor here instead of after the passkey prompt.
-      if (isArk && isBelowVtxoMinimum(currentSats, arkMinSats)) {
+      if ((isArk || paysDirect) && isBelowVtxoMinimum(currentSats, arkMinSats)) {
         log(
           `🔐 STEP Arkade_v4=1 step=wallet_send_confirm_blocked status=blocked why=below_vtxo_minimum sats=${currentSats} min_sats=${arkMinSats} target=ark_send expected_next=user_enters_minimum_amount src=screens/bitcoin/modals/BitcoinSendScreen.tsx#handleConfirm`,
         );
@@ -1213,11 +1232,11 @@ export default function BitcoinSendScreen({
       // than the corridor has already declared a larger amount invalid.
       // A Bitcoin address is paid by a collaborative exit, which this ceiling
       // does not bind.
-      if ((isBolt11 || isLnurl) && lightningSendUnavailable) {
+      if ((isBolt11 || (isLnurl && !paysDirect)) && lightningSendUnavailable) {
         setErrorMessage(t("screen.BitcoinSendScreen.errorLightningUnavailable"));
         return;
       }
-      if (isBolt11 || isLnurl) {
+      if (isBolt11 || (isLnurl && !paysDirect)) {
         const ceiling = Math.min(
           isLnurl ? (lnurlMaxSats ?? lightningSendMaxSats) : lightningSendMaxSats,
           lightningSendMaxSats,
@@ -1348,13 +1367,23 @@ export default function BitcoinSendScreen({
           quoted &&
           quoted.recipient === lightningRequest &&
           quoted.sats === currentSats &&
+          quoted.invoice &&
           decodeBolt11Facts(quoted.invoice).expiresAt - Date.now() / 1000 > 60
             ? quoted.invoice
             : null;
+        const reviewedAddress =
+          quoted &&
+          quoted.recipient === lightningRequest &&
+          quoted.sats === currentSats &&
+          quoted.address
+            ? quoted.address
+            : null;
         const target: BitcoinSendTarget = isArk
           ? { kind: "ark_send", address: addr, amountSats: currentSats }
-          : isBolt11
-            ? { kind: "bolt11", invoice: lightningRequest }
+          : reviewedAddress
+            ? { kind: "ark_send", address: reviewedAddress, amountSats: currentSats }
+            : isBolt11
+              ? { kind: "bolt11", invoice: lightningRequest }
             : isLnurl
               ? {
                   kind: "lnurl",
@@ -1700,6 +1729,7 @@ export default function BitcoinSendScreen({
     bitcoinAddressMinSats,
     arkMinSats,
     lnurlMaxSats,
+    paysDirect,
     lightningSendMaxSats,
     lightningSendUnavailable,
     spendForAmount,
@@ -1756,7 +1786,8 @@ export default function BitcoinSendScreen({
     !isRecipientLnurl &&
     currentSats > 0 &&
     currentSats < bitcoinAddressMinSats;
-  const isBelowArkSendMinimum = isRecipientArk && isBelowVtxoMinimum(currentSats, arkMinSats);
+  const isBelowArkSendMinimum =
+    (isRecipientArk || paysDirect) && isBelowVtxoMinimum(currentSats, arkMinSats);
 
   // Pull the LNURL pay request when the recipient is a lightning address /
   // LNURL, then enforce max(LNURL min, our floor) and pre-fill the amount to
@@ -1867,16 +1898,17 @@ export default function BitcoinSendScreen({
   // keypad, the CTA and the confirm path alike — three copies of this rule is
   // three places for them to disagree about what is payable.
   const lightningBounds = resolveLightningBounds({
-    corridorMinSats: isRecipientLnurl
-      ? Math.max(BITCOIN_LNURL_MIN_SEND_SATS, lightningSendMinSats)
-      : lightningSendMinSats,
+    corridorMinSats:
+      isRecipientLnurl && !paysDirect
+        ? Math.max(BITCOIN_LNURL_MIN_SEND_SATS, lightningSendMinSats)
+        : lightningSendMinSats,
     corridorMaxSats: lightningSendMaxSats,
     // A BOLT11 states an amount rather than a band, so only an LNURL recipient
-    // contributes one.
-    providerMinSats: isRecipientLnurl ? lnurlMinSats : null,
-    providerMaxSats: isRecipientLnurl ? lnurlMaxSats : null,
+    // contributes one. A reviewed direct pay is an address send, not Lightning.
+    providerMinSats: isRecipientLnurl && !paysDirect ? lnurlMinSats : null,
+    providerMaxSats: isRecipientLnurl && !paysDirect ? lnurlMaxSats : null,
   });
-  const onLightningBand = isRecipientLnurl || isRecipientBolt11;
+  const onLightningBand = isRecipientBolt11 || (isRecipientLnurl && !paysDirect);
   const lnurlMinFloorSats = onLightningBand ? lightningBounds.minSats : null;
   const isBelowLnurlMinimum =
     lnurlMinFloorSats != null && currentSats > 0 && currentSats < lnurlMinFloorSats;
@@ -2084,13 +2116,29 @@ export default function BitcoinSendScreen({
     void (async () => {
       let quote: typeof addressQuote = null;
       try {
-        const params = await resolveLnurlPayRequest(recipient);
-        const invoice = await requestLnurlInvoice(params.callback, sats);
-        const cost =
-          decodeBolt11Facts(invoice).amountSats === sats
-            ? await prefetchArkadeLightningQuote(invoice)
-            : null;
-        if (cost) quote = { recipient, sats, invoice, ...cost };
+        const destination = await resolveLnurlDestination(recipient, sats);
+        if (destination) {
+          const ownAddress = await getArkadeReceiveAddress();
+          if (haveSameOperatorKey(destination, ownAddress)) {
+            quote = {
+              recipient,
+              sats,
+              invoice: "",
+              paySats: sats,
+              receiveSats: sats,
+              address: destination,
+            };
+          }
+        }
+        if (!quote) {
+          const params = await resolveLnurlPayRequest(recipient);
+          const invoice = await requestLnurlInvoice(params.callback, sats);
+          const cost =
+            decodeBolt11Facts(invoice).amountSats === sats
+              ? await prefetchArkadeLightningQuote(invoice)
+              : null;
+          if (cost) quote = { recipient, sats, invoice, ...cost };
+        }
       } catch {}
       // Closed, or the amount or recipient edited meanwhile: not this review.
       if (pricingRunRef.current !== run) return;
@@ -2162,7 +2210,9 @@ export default function BitcoinSendScreen({
   // Paid through a third-party swap (the same split the send itself takes):
   // every Lightning payment out of Arkade. Onchain, Ark to Ark and the exit
   // are no swap.
-  const viaSwap = effectiveSendSource !== "onchain" && (isRecipientBolt11 || isRecipientLnurl);
+  const viaSwap =
+    effectiveSendSource !== "onchain" &&
+    (isRecipientBolt11 || (isRecipientLnurl && !paysDirect));
   const gotSats = invoiceCost
     ? invoiceCost.receiveSats
     : exitDebit !== null || estimatedFeeSats > 0
