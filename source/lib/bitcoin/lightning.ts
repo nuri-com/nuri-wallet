@@ -113,6 +113,29 @@ export function decodeBolt11Facts(invoiceRaw: string): Bolt11Facts {
   return { raw, paymentHash, amountSats, expiresAt };
 }
 
+/** BOLT11 `h` tag, lowercase hex, or null when the invoice carries a plain
+ * description instead. LNURL-pay invoices must use the hash (LUD-06). */
+export function decodeBolt11DescriptionHash(invoiceRaw: string): string | null {
+  const raw = String(invoiceRaw || "")
+    .trim()
+    .toLowerCase();
+  if (!raw) return null;
+  try {
+    const decoded = decode(raw);
+    const sections: Array<{ name: string; value?: unknown }> = Array.isArray(decoded?.sections)
+      ? decoded.sections
+      : [];
+    const value = sections.find((section) => String(section?.name || "") === "description_hash")
+      ?.value;
+    const hash = String(value || "")
+      .trim()
+      .toLowerCase();
+    return /^[0-9a-f]{64}$/.test(hash) ? hash : null;
+  } catch {
+    return null;
+  }
+}
+
 export function decodeBolt11Debug(invoiceRaw: string): {
   ok: boolean;
   network: string;

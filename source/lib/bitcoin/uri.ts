@@ -18,7 +18,14 @@ export function parseBitcoinUri(
     let ark: string | undefined;
     if (queryString) {
       try {
-        const params = new URLSearchParams(queryString);
+        // BIP21 query keys are case-insensitive. All-capital QR payloads
+        // (`AMOUNT`, `LIGHTNING`, `ARK`) otherwise drop the instant rails and
+        // fall through to the on-chain address.
+        const params = new Map<string, string>();
+        for (const [key, value] of new URLSearchParams(queryString)) {
+          const name = key.toLowerCase();
+          if (!params.has(name)) params.set(name, value);
+        }
         const amountStr = params.get("amount");
         if (amountStr != null) {
           const btcAmount = Number(amountStr);
@@ -39,7 +46,10 @@ export function parseBitcoinUri(
         const arkParam = params.get("ark");
         if (arkParam) {
           const trimmedArk = arkParam.trim();
-          if (trimmedArk) ark = trimmedArk;
+          // An all-capitals QR carries the Ark address in capitals too.
+          if (trimmedArk) {
+            ark = trimmedArk === trimmedArk.toUpperCase() ? trimmedArk.toLowerCase() : trimmedArk;
+          }
         }
       } catch {
         // Ignore parse errors and treat as address-only

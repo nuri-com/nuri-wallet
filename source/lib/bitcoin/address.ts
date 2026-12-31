@@ -36,6 +36,28 @@ export function isArkAddress(addr: string): boolean {
   }
 }
 
+function arkServerPubKeyHex(addr: string): string | null {
+  try {
+    const decoded = ArkAddress.decode(addr.trim());
+    const key = decoded.serverPubKey;
+    if (!key || key.length === 0) return null;
+    return Array.from(key)
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return null;
+  }
+}
+
+/** True when both Ark addresses name the same operator signer. An Ark send
+ * cannot settle across operators, so a Lightning address that resolves to a
+ * foreign Ark address has to stay on the Lightning rail. */
+export function haveSameArkServer(addr1: string, addr2: string): boolean {
+  const left = arkServerPubKeyHex(addr1);
+  const right = arkServerPubKeyHex(addr2);
+  return Boolean(left && right && left === right);
+}
+
 // Bech32 is case-insensitive but mixed case is forbidden by BIP-173 (substitution
 // risk). Lowercase only when uniformly cased; leave mixed-case bech32 untouched
 // so validation rejects it. Base58 is case-sensitive — pass through unchanged.

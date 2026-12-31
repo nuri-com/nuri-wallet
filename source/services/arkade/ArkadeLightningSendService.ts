@@ -16,14 +16,21 @@ import { provisionRefundKey } from "@arkade-os/sdk";
 import { errMsg } from "../../lib/errorMessage";
 import { bytesToHex } from "../../lib/bytes";
 import { decodeBolt11Facts } from "../../lib/bitcoin/lightning";
+import { haveSameArkServer } from "../../lib/bitcoin/address";
 import { logger } from "../../lib/log";
 import { shortTime } from "../../lib/logShared";
 import {
+  assertLnurlInvoiceMatchesMetadata,
   isLnurlPaymentInput,
+  lnurlPayBoundsSats,
   normalizeLightningInput,
-  requestLnurlInvoice,
+  pollLnurlVerify,
+  requestLnurlInvoiceDetails,
+  resolveLnurlArkadeDestination,
   resolveLnurlPayRequest,
 } from "../bitcoin/LnurlService";
+import { getArkadeReceiveAddress } from "./ArkadeAddressService";
+import { sendArkadeToArk } from "./ArkadeSendService";
 import {
   ARKADE_INTENTS_LIGHTNING_ROUTE_ID,
   LightningPaymentAlreadyStartedError,
@@ -278,6 +285,7 @@ async function payArkadeLightningInvoiceTimed(
   });
   let invoice = rawRequest;
   let requestKind = "invoice";
+  let lnurlVerifyUrl: string | null = null;
   if (isLnurlPaymentInput(rawRequest)) {
     const requestedAmountSats = Math.trunc(Number(_params.amountSats || 0));
     if (!Number.isFinite(requestedAmountSats) || requestedAmountSats <= 0) {
@@ -291,8 +299,39 @@ async function payArkadeLightningInvoiceTimed(
         expected_next: "fetch_lnurl_pay_request",
       });
       const lnurl = await resolveLnurlPayRequest(rawRequest);
-      const minSendableSats = Math.ceil(lnurl.minSendableMsats / 1000);
-      const maxSendableSats = Math.floor(lnurl.maxSendableMsats / 1000);
+      // A reviewed Lightning invoice means the screen already chose that rail.
+      // Without one, an Arkade destination on this operator is the cheaper pay.
+      if (!String(_params.lnurlInvoice || "").trim()) {
+        const arkade = await resolveLnurlArkadeDestination(rawRequest, requestedAmountSats);
+        if (arkade) {
+          const ownAddress = await getArkadeReceiveAddress();
+          if (haveSameArkServer(arkade.address, ownAddress)) {
+            logArkadeWalletSignTrace("ln_pay_lnurl_arkade", {
+              status: "ok",
+              sats: requestedAmountSats,
+              domain: lnurl.domain || "unknown",
+              expected_next: "ark_send",
+            });
+            const txid = await sendArkadeToArk({
+              address: arkade.address,
+              amountSats: requestedAmountSats,
+              onBeforeBroadcast: _params.onBeforeBroadcast,
+            });
+            return {
+              id: txid || undefined,
+              status: "settled",
+              amountSats: requestedAmountSats,
+            };
+          }
+        }
+      }
+      const bounds = lnurlPayBoundsSats({
+        ...lnurl,
+        // Lightning bounds: ignore an Arkade option the send did not take.
+        paymentOptions: lnurl.paymentOptions.filter((option) => option.type !== "arkade"),
+      });
+      const minSendableSats = bounds.minSats;
+      const maxSendableSats = bounds.maxSats;
       logArkadeWalletSignTrace("ln_pay_lnurl_resolve", {
         status: "ok",
         sats: requestedAmountSats,
@@ -307,9 +346,15 @@ async function payArkadeLightningInvoiceTimed(
       if (requestedAmountSats > maxSendableSats) {
         throw new Error(`lightning address amount must be <= ${maxSendableSats} sats`);
       }
-      invoice =
-        String(_params.lnurlInvoice || "").trim() ||
-        (await requestLnurlInvoice(lnurl.callback, requestedAmountSats));
+      const reviewedInvoice = String(_params.lnurlInvoice || "").trim();
+      if (reviewedInvoice) {
+        invoice = reviewedInvoice;
+      } else {
+        const issued = await requestLnurlInvoiceDetails(lnurl.callback, requestedAmountSats);
+        invoice = issued.invoice;
+        lnurlVerifyUrl = issued.verify;
+      }
+      assertLnurlInvoiceMatchesMetadata(invoice, lnurl.metadata);
       const lnurlInvoiceSats = decodeBolt11Facts(invoice).amountSats;
       if (!lnurlInvoiceSats || lnurlInvoiceSats !== requestedAmountSats) {
         logArkadeWalletSignTrace("ln_pay_lnurl_invoice", {
@@ -884,6 +929,16 @@ async function payArkadeLightningInvoiceTimed(
     why: "manual_settle_required",
     expected_next: "payment_success_without_post_send_prompt",
   });
+
+  if (lnurlVerifyUrl) {
+    void pollLnurlVerify({ verifyUrl: lnurlVerifyUrl, invoice }).then((settled) => {
+      logArkadeWalletSignTrace("ln_pay_lnurl_verify", {
+        status: settled ? "settled" : "unconfirmed",
+        payment_hash: invoiceFacts.paymentHash.slice(0, 16),
+        expected_next: "activity_refresh",
+      });
+    });
+  }
 
   return {
     id: txid || undefined,
