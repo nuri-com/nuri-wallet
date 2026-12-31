@@ -1,3 +1,4 @@
+import { isValidArkAddress } from "@arkade-os/sdk";
 import { canonicalizeBitcoinAddress } from "./address";
 import { SATS_PER_BTC } from "./convert";
 
@@ -41,15 +42,15 @@ export function parseBitcoinUri(
           const trimmedLn = lightningParam.trim();
           if (trimmedLn) lightning = trimmedLn;
         }
-        // BIP21 extension: an `ark=<ark1…>` param carries an Ark address the
-        // caller can route through instead of falling back to on-chain.
+        // BIP21 extension: an `ark=` param carries an address the caller can
+        // pay instead of falling back to on-chain.
         const arkParam = params.get("ark");
         if (arkParam) {
           const trimmedArk = arkParam.trim();
-          // An all-capitals QR carries the Ark address in capitals too.
-          if (trimmedArk) {
-            ark = trimmedArk === trimmedArk.toUpperCase() ? trimmedArk.toLowerCase() : trimmedArk;
-          }
+          // An all-capitals QR carries the address in capitals too.
+          const candidate =
+            trimmedArk === trimmedArk.toUpperCase() ? trimmedArk.toLowerCase() : trimmedArk;
+          if (candidate && isValidArkAddress(candidate)) ark = candidate;
         }
       } catch {
         // Ignore parse errors and treat as address-only

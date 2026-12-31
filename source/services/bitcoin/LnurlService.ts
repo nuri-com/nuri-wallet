@@ -1,7 +1,7 @@
+import { isValidArkAddress } from "@arkade-os/sdk";
 import { bech32 } from "@scure/base";
 import { decode as decodeBolt11 } from "light-bolt11-decoder";
 import { bytesToHex, bytesToUtf8, sha256, utf8ToBytes } from "../../lib/crypto";
-import { isArkAddress } from "../../lib/bitcoin/address";
 import { lnurlFetchUrl } from "../../lib/web/apiProxy";
 import { log } from "../logging/LoggerService";
 
@@ -13,11 +13,6 @@ export type LnurlPaymentOption = {
   maxSendableMsats: number | null;
 };
 
-export type LnurlTransferAmount = {
-  method: string;
-  available: boolean;
-};
-
 export type LnurlPayParams = {
   callback: string;
   minSendableMsats: number;
@@ -27,20 +22,6 @@ export type LnurlPayParams = {
   domain: string | null;
   commentAllowed: number;
   paymentOptions: LnurlPaymentOption[];
-  transferAmounts: LnurlTransferAmount[];
-  /** The URL the pay request was fetched from, used for the legacy `method=ark` probe. */
-  payRequestUrl: string;
-};
-
-export type LnurlInvoiceResult = {
-  invoice: string;
-  verify: string | null;
-};
-
-export type LnurlArkadeDestination = {
-  address: string;
-  verify: string | null;
-  expiresAt: number | null;
 };
 
 const LNURL_FETCH_SOURCE = "services/bitcoin/LnurlService.ts#fetchLnurlJson";
@@ -139,49 +120,12 @@ function parsePaymentOptions(raw: unknown): LnurlPaymentOption[] {
   return options;
 }
 
-function parseTransferAmounts(raw: unknown): LnurlTransferAmount[] {
-  if (!Array.isArray(raw)) return [];
-  const amounts: LnurlTransferAmount[] = [];
-  for (const entry of raw) {
-    if (!entry || typeof entry !== "object") continue;
-    const record = entry as Record<string, unknown>;
-    const method = typeof record.method === "string" ? record.method.trim() : "";
-    if (!method) continue;
-    amounts.push({ method, available: record.available === true });
-  }
-  return amounts;
-}
-
-/** The Arkade rail a pay request offers, if a payer can select it. */
-export function lnurlArkadePaymentOption(params: LnurlPayParams): LnurlPaymentOption | null {
+/** The direct-pay option a pay request offers, if a payer can select it.
+ * The wire type stays `arkade`: that is the payment-option name the callback expects. */
+export function lnurlDirectPayOption(params: LnurlPayParams): LnurlPaymentOption | null {
   return (
-    params.paymentOptions.find(
-      (option) =>
-        option.available && (option.type === "arkade" || option.id.toLowerCase() === "arkade"),
-    ) ?? null
+    params.paymentOptions.find((option) => option.available && option.type === "arkade") ?? null
   );
-}
-
-export function lnurlLegacyArkAvailable(params: LnurlPayParams): boolean {
-  return params.transferAmounts.some(
-    (entry) => entry.method.toLowerCase() === "ark" && entry.available,
-  );
-}
-
-export function lnurlOffersArkadeRail(params: LnurlPayParams): boolean {
-  return Boolean(lnurlArkadePaymentOption(params) || lnurlLegacyArkAvailable(params));
-}
-
-/** Whole-sat bounds for the rail this wallet would pay. Arkade option bounds
- * win over the top-level pair, which describes the default Lightning rail. */
-export function lnurlPayBoundsSats(params: LnurlPayParams): { minSats: number; maxSats: number } {
-  const option = lnurlArkadePaymentOption(params);
-  const minMsats = option?.minSendableMsats ?? params.minSendableMsats;
-  const maxMsats = option?.maxSendableMsats ?? params.maxSendableMsats;
-  return {
-    minSats: Math.ceil(minMsats / 1000),
-    maxSats: Math.floor(maxMsats / 1000),
-  };
 }
 
 function callbackUrl(callback: string, params: Record<string, string>): string {
@@ -189,12 +133,6 @@ function callbackUrl(callback: string, params: Record<string, string>): string {
   for (const [key, value] of Object.entries(params)) {
     url.searchParams.set(key, value);
   }
-  return url.toString();
-}
-
-function withQueryParam(rawUrl: string, key: string, value: string): string {
-  const url = new URL(rawUrl);
-  url.searchParams.set(key, value);
   return url.toString();
 }
 
@@ -369,8 +307,6 @@ export async function resolveLnurlPayRequest(raw: string): Promise<LnurlPayParam
         ? Math.trunc(commentAllowedRaw)
         : 0,
     paymentOptions: parsePaymentOptions(data?.paymentOptions),
-    transferAmounts: parseTransferAmounts(data?.transferAmounts),
-    payRequestUrl: url,
   };
 
   // Evict expired entries and cap size so the cache can't grow unbounded over a
@@ -392,38 +328,26 @@ export async function resolveLnurlPayRequest(raw: string): Promise<LnurlPayParam
 }
 
 export async function requestLnurlInvoice(callback: string, amountSats: number): Promise<string> {
-  return (await requestLnurlInvoiceDetails(callback, amountSats)).invoice;
-}
-
-export async function requestLnurlInvoiceDetails(
-  callback: string,
-  amountSats: number,
-  options?: { paymentOption?: string },
-): Promise<LnurlInvoiceResult> {
   if (!callback) throw new Error("Missing LNURL callback.");
   const amountMsats = Math.round(amountSats * 1000);
   if (!Number.isFinite(amountMsats) || amountMsats <= 0) {
     throw new Error("Invalid amount.");
   }
-  const query: Record<string, string> = { amount: String(amountMsats) };
-  if (options?.paymentOption) query.paymentOption = options.paymentOption;
-  const data = (await fetchLnurlJson(callbackUrl(callback, query))) as Record<string, unknown> | null;
+  const data = (await fetchLnurlJson(
+    callbackUrl(callback, { amount: String(amountMsats) }),
+  )) as Record<string, unknown> | null;
   const invoice = data?.pr ? String(data.pr) : "";
   if (!invoice) {
     throw new Error("Missing LNURL invoice.");
   }
-  const verify = typeof data?.verify === "string" && data.verify.trim() ? data.verify.trim() : null;
-  if (verify && !isAllowedLnurlUrl(verify)) {
-    throw new Error("LNURL verify URL must be HTTPS.");
-  }
-  return { invoice, verify };
+  return invoice;
 }
 
 /** LUD-06: when the invoice carries a description hash, it must be SHA-256 of
  * the pay-request metadata. A plain description is left alone: some live
  * LNURL servers, including nuri.com, still issue those invoices. */
 export function assertLnurlInvoiceMatchesMetadata(invoice: string, metadata: string): void {
-  const hash = bolt11Section(invoice, "description_hash");
+  const hash = bolt11DescriptionHash(invoice);
   if (!hash) return;
   const expected = bytesToHex(sha256(utf8ToBytes(metadata)));
   if (hash !== expected) {
@@ -431,118 +355,58 @@ export function assertLnurlInvoiceMatchesMetadata(invoice: string, metadata: str
   }
 }
 
-function arkadeDestinationFromCallback(
-  data: Record<string, unknown> | null,
-): LnurlArkadeDestination | null {
+function destinationFromCallback(data: Record<string, unknown> | null): string | null {
   if (!data) return null;
   if (typeof data.paymentDestinationTag === "string" && data.paymentDestinationTag.trim()) {
     // A memo this wallet cannot attach would pay the wrong account.
     return null;
   }
   const destination =
-    (typeof data.paymentDestination === "string" && data.paymentDestination.trim()) ||
-    (typeof data.address === "string" && data.address.trim()) ||
-    "";
-  if (!destination || !isArkAddress(destination)) return null;
-  const verify = typeof data.verify === "string" && data.verify.trim() ? data.verify.trim() : null;
-  if (verify && !isAllowedLnurlUrl(verify)) return null;
-  const expiresAtRaw = Number(data.expiresAt);
-  return {
-    address: destination,
-    verify,
-    expiresAt: Number.isFinite(expiresAtRaw) && expiresAtRaw > 0 ? expiresAtRaw : null,
-  };
+    typeof data.paymentDestination === "string" ? data.paymentDestination.trim() : "";
+  if (!destination || !isValidArkAddress(destination)) return null;
+  const expiresAt = Number(data.expiresAt);
+  if (Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now() / 1000) return null;
+  return destination;
 }
 
-/** Ask an Arkade LNURL for a same-operator Ark address. Null means pay Lightning. */
-export async function resolveLnurlArkadeDestination(
+/** Ask an LNURL for a direct-pay address. Null means pay Lightning. */
+export async function resolveLnurlDestination(
   raw: string,
   amountSats: number,
-): Promise<LnurlArkadeDestination | null> {
+): Promise<string | null> {
   const params = await resolveLnurlPayRequest(raw);
-  const option = lnurlArkadePaymentOption(params);
-  if (option) {
-    const bounds = lnurlPayBoundsSats(params);
-    if (amountSats < bounds.minSats || amountSats > bounds.maxSats) return null;
-    try {
-      const data = (await fetchLnurlJson(
-        callbackUrl(params.callback, {
-          amount: String(Math.round(amountSats * 1000)),
-          paymentOption: option.id,
-        }),
-      )) as Record<string, unknown> | null;
-      const destination = arkadeDestinationFromCallback(data);
-      if (destination) {
-        if (destination.expiresAt != null && destination.expiresAt <= Date.now() / 1000) {
-          return null;
-        }
-        return destination;
-      }
-    } catch (error) {
-      log(
-        `🌐 LNURL arkade rail unavailable host=${params.domain || "unknown"} err=${String((error as Error)?.message || error).slice(0, 120)} src=services/bitcoin/LnurlService.ts#resolveLnurlArkadeDestination`,
-      );
-    }
-  }
-  if (!lnurlLegacyArkAvailable(params)) return null;
+  const option = lnurlDirectPayOption(params);
+  if (!option) return null;
+  const minMsats = option.minSendableMsats ?? params.minSendableMsats;
+  const maxMsats = option.maxSendableMsats ?? params.maxSendableMsats;
+  const amountMsats = Math.round(amountSats * 1000);
+  if (amountMsats < minMsats || amountMsats > maxMsats) return null;
   try {
     const data = (await fetchLnurlJson(
-      withQueryParam(params.payRequestUrl, "method", "ark"),
+      callbackUrl(params.callback, {
+        amount: String(amountMsats),
+        paymentOption: option.id,
+      }),
     )) as Record<string, unknown> | null;
-    return arkadeDestinationFromCallback(data);
+    // A callback that answers with an invoice stayed on Lightning.
+    if (data?.pr) return null;
+    return destinationFromCallback(data);
   } catch (error) {
     log(
-      `🌐 LNURL method=ark unavailable host=${params.domain || "unknown"} err=${String((error as Error)?.message || error).slice(0, 120)} src=services/bitcoin/LnurlService.ts#resolveLnurlArkadeDestination`,
+      `🌐 LNURL direct pay unavailable host=${params.domain || "unknown"} err=${String((error as Error)?.message || error).slice(0, 120)} src=services/bitcoin/LnurlService.ts#resolveLnurlDestination`,
     );
     return null;
   }
 }
 
-const LNURL_VERIFY_INTERVAL_MS = 1_000;
-const LNURL_VERIFY_TIMEOUT_MS = 120_000;
-
-/** LUD-21: poll until the receiver reports settlement. Never throws to the caller. */
-export async function pollLnurlVerify(params: {
-  verifyUrl: string;
-  invoice: string;
-  timeoutMs?: number;
-}): Promise<boolean> {
-  const verifyUrl = String(params.verifyUrl || "").trim();
-  if (!verifyUrl || !isAllowedLnurlUrl(verifyUrl)) return false;
-  const paymentHash = bolt11Section(params.invoice, "payment_hash");
-  if (!paymentHash) return false;
-  const deadline = Date.now() + (params.timeoutMs ?? LNURL_VERIFY_TIMEOUT_MS);
-  while (Date.now() < deadline) {
-    try {
-      const data = (await fetchLnurlJson(verifyUrl)) as Record<string, unknown> | null;
-      if (data?.settled === true) {
-        const preimage = typeof data.preimage === "string" ? data.preimage.trim().toLowerCase() : "";
-        if (!/^[0-9a-f]{64}$/.test(preimage)) return false;
-        const hashed = bytesToHex(sha256(hexToBytesLocal(preimage)));
-        return hashed === paymentHash;
-      }
-    } catch {
-      // Keep polling: a transient verify miss is not a failed payment.
-    }
-    await new Promise((resolve) => setTimeout(resolve, LNURL_VERIFY_INTERVAL_MS));
-  }
-  return false;
-}
-
-function hexToBytesLocal(hex: string): Uint8Array {
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  return out;
-}
-
-function bolt11Section(invoice: string, name: string): string | null {
+function bolt11DescriptionHash(invoice: string): string | null {
   try {
     const decoded = decodeBolt11(String(invoice || "").trim().toLowerCase());
     const sections: Array<{ name?: unknown; value?: unknown }> = Array.isArray(decoded?.sections)
       ? decoded.sections
       : [];
     const value = String(
-      sections.find((section) => String(section?.name || "") === name)?.value || "",
+      sections.find((section) => String(section?.name || "") === "description_hash")?.value || "",
     )
       .trim()
       .toLowerCase();

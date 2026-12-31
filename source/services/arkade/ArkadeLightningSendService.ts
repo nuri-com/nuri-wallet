@@ -16,17 +16,15 @@ import { provisionRefundKey } from "@arkade-os/sdk";
 import { errMsg } from "../../lib/errorMessage";
 import { bytesToHex } from "../../lib/bytes";
 import { decodeBolt11Facts } from "../../lib/bitcoin/lightning";
-import { haveSameArkServer } from "../../lib/bitcoin/address";
+import { haveSameOperatorKey } from "../../lib/bitcoin/address";
 import { logger } from "../../lib/log";
 import { shortTime } from "../../lib/logShared";
 import {
   assertLnurlInvoiceMatchesMetadata,
   isLnurlPaymentInput,
-  lnurlPayBoundsSats,
   normalizeLightningInput,
-  pollLnurlVerify,
-  requestLnurlInvoiceDetails,
-  resolveLnurlArkadeDestination,
+  requestLnurlInvoice,
+  resolveLnurlDestination,
   resolveLnurlPayRequest,
 } from "../bitcoin/LnurlService";
 import { getArkadeReceiveAddress } from "./ArkadeAddressService";
@@ -285,7 +283,6 @@ async function payArkadeLightningInvoiceTimed(
   });
   let invoice = rawRequest;
   let requestKind = "invoice";
-  let lnurlVerifyUrl: string | null = null;
   if (isLnurlPaymentInput(rawRequest)) {
     const requestedAmountSats = Math.trunc(Number(_params.amountSats || 0));
     if (!Number.isFinite(requestedAmountSats) || requestedAmountSats <= 0) {
@@ -300,20 +297,20 @@ async function payArkadeLightningInvoiceTimed(
       });
       const lnurl = await resolveLnurlPayRequest(rawRequest);
       // A reviewed Lightning invoice means the screen already chose that rail.
-      // Without one, an Arkade destination on this operator is the cheaper pay.
+      // Without one, a same-operator address is the cheaper pay.
       if (!String(_params.lnurlInvoice || "").trim()) {
-        const arkade = await resolveLnurlArkadeDestination(rawRequest, requestedAmountSats);
-        if (arkade) {
+        const destination = await resolveLnurlDestination(rawRequest, requestedAmountSats);
+        if (destination) {
           const ownAddress = await getArkadeReceiveAddress();
-          if (haveSameArkServer(arkade.address, ownAddress)) {
-            logArkadeWalletSignTrace("ln_pay_lnurl_arkade", {
+          if (haveSameOperatorKey(destination, ownAddress)) {
+            logArkadeWalletSignTrace("ln_pay_lnurl_direct", {
               status: "ok",
               sats: requestedAmountSats,
               domain: lnurl.domain || "unknown",
               expected_next: "ark_send",
             });
             const txid = await sendArkadeToArk({
-              address: arkade.address,
+              address: destination,
               amountSats: requestedAmountSats,
               onBeforeBroadcast: _params.onBeforeBroadcast,
             });
@@ -325,13 +322,8 @@ async function payArkadeLightningInvoiceTimed(
           }
         }
       }
-      const bounds = lnurlPayBoundsSats({
-        ...lnurl,
-        // Lightning bounds: ignore an Arkade option the send did not take.
-        paymentOptions: lnurl.paymentOptions.filter((option) => option.type !== "arkade"),
-      });
-      const minSendableSats = bounds.minSats;
-      const maxSendableSats = bounds.maxSats;
+      const minSendableSats = Math.ceil(lnurl.minSendableMsats / 1000);
+      const maxSendableSats = Math.floor(lnurl.maxSendableMsats / 1000);
       logArkadeWalletSignTrace("ln_pay_lnurl_resolve", {
         status: "ok",
         sats: requestedAmountSats,
@@ -346,14 +338,9 @@ async function payArkadeLightningInvoiceTimed(
       if (requestedAmountSats > maxSendableSats) {
         throw new Error(`lightning address amount must be <= ${maxSendableSats} sats`);
       }
-      const reviewedInvoice = String(_params.lnurlInvoice || "").trim();
-      if (reviewedInvoice) {
-        invoice = reviewedInvoice;
-      } else {
-        const issued = await requestLnurlInvoiceDetails(lnurl.callback, requestedAmountSats);
-        invoice = issued.invoice;
-        lnurlVerifyUrl = issued.verify;
-      }
+      invoice =
+        String(_params.lnurlInvoice || "").trim() ||
+        (await requestLnurlInvoice(lnurl.callback, requestedAmountSats));
       assertLnurlInvoiceMatchesMetadata(invoice, lnurl.metadata);
       const lnurlInvoiceSats = decodeBolt11Facts(invoice).amountSats;
       if (!lnurlInvoiceSats || lnurlInvoiceSats !== requestedAmountSats) {
@@ -929,16 +916,6 @@ async function payArkadeLightningInvoiceTimed(
     why: "manual_settle_required",
     expected_next: "payment_success_without_post_send_prompt",
   });
-
-  if (lnurlVerifyUrl) {
-    void pollLnurlVerify({ verifyUrl: lnurlVerifyUrl, invoice }).then((settled) => {
-      logArkadeWalletSignTrace("ln_pay_lnurl_verify", {
-        status: settled ? "settled" : "unconfirmed",
-        payment_hash: invoiceFacts.paymentHash.slice(0, 16),
-        expected_next: "activity_refresh",
-      });
-    });
-  }
 
   return {
     id: txid || undefined,

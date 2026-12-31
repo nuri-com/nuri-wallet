@@ -1,4 +1,4 @@
-import { ArkAddress } from "@arkade-os/sdk";
+import { ArkAddress, isValidArkAddress } from "@arkade-os/sdk";
 import * as btc from "@scure/btc-signer";
 
 const addressCoder = btc.Address(btc.NETWORK);
@@ -21,41 +21,28 @@ export function isValidBitcoinAddressMainnet(addr: string): boolean {
   }
 }
 
-// Pure format check for Ark addresses. ArkAddress.decode() enforces the bech32m
-// encoding and throws on malformed input, so a clean decode of a non-empty string
-// means the address is well-formed. No network/hrp arg needed here.
+// Pure format check for addresses. The SDK decode enforces the bech32m
+// encoding, so a clean decode of a non-empty string means the address is
+// well-formed. No network/hrp arg needed here.
 export function isArkAddress(addr: string): boolean {
   const trimmed = addr.trim();
-  if (!trimmed) return false;
+  return Boolean(trimmed) && isValidArkAddress(trimmed);
+}
 
+/** True when both addresses name the same operator on the same network.
+ * A send cannot settle across operators, so a Lightning address that
+ * resolves to a foreign address stays on the Lightning rail. */
+export function haveSameOperatorKey(addr1: string, addr2: string): boolean {
   try {
-    ArkAddress.decode(trimmed);
-    return true;
+    const left = ArkAddress.decode(addr1.trim());
+    const right = ArkAddress.decode(addr2.trim());
+    if (left.hrp !== right.hrp || left.serverPubKey.length !== right.serverPubKey.length) {
+      return false;
+    }
+    return left.serverPubKey.every((byte, index) => byte === right.serverPubKey[index]);
   } catch {
     return false;
   }
-}
-
-function arkServerPubKeyHex(addr: string): string | null {
-  try {
-    const decoded = ArkAddress.decode(addr.trim());
-    const key = decoded.serverPubKey;
-    if (!key || key.length === 0) return null;
-    return Array.from(key)
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("");
-  } catch {
-    return null;
-  }
-}
-
-/** True when both Ark addresses name the same operator signer. An Ark send
- * cannot settle across operators, so a Lightning address that resolves to a
- * foreign Ark address has to stay on the Lightning rail. */
-export function haveSameArkServer(addr1: string, addr2: string): boolean {
-  const left = arkServerPubKeyHex(addr1);
-  const right = arkServerPubKeyHex(addr2);
-  return Boolean(left && right && left === right);
 }
 
 // Bech32 is case-insensitive but mixed case is forbidden by BIP-173 (substitution
